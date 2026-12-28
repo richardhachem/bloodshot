@@ -5,6 +5,7 @@
 #endif
 #include "packet.h"
 #include "tile_policy.h"
+#include "../../gpu_cards.h"
 #include "../../rows.h"
 #include <stdatomic.h>
 #include <stdio.h>
@@ -539,7 +540,8 @@ const char *pt_gpu(Scene *s,Exposure *e,bool *active) {
   if (err) return refuse(err,force);
   Compute *g=bs_compute();
   if (!g->device || g->software) {
-    if (!force) {
+    // BLOODSHOT_GPU names a card, so failing to open it is an error too.
+    if (!force && (g->device || !bs_gpu_asked())) {
       if (!g->device) note_cpu_fallback("no hardware GPU adapter",g->error);
       else note_cpu_fallback("software adapter",g->adapter);
       return NULL;

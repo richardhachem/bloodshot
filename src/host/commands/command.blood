@@ -36,10 +36,12 @@ pub struct FilmCli {
     pub scout: bool
     @cli.Command(long: "fail-fast", help: "Stop --lint at the first frame that records a defect")
     pub fail_fast: bool
-    @cli.Command(long: "json", help: "Emit machine-readable single-object JSON for --params, --stills, --lint, --pick or --dump-layout")
+    @cli.Command(long: "json", help: "Emit machine-readable single-object JSON for --params, --gpus, --stills, --lint, --pick or --dump-layout")
     pub json: bool
     @cli.Command(long: "params", help: "List editable film parameters and their resolved values, then exit")
     pub params: bool
+    @cli.Command(long: "gpus", help: "List the graphics cards that BLOODSHOT_GPU can choose, then exit")
+    pub gpus: bool
     @cli.Command(long: "set", value_name: "NAME=VALUE", help: "Edit a cue (e.g. CUT=1500ms or CUT=+500ms); repeat in order")
     pub sets: Vec<str>
     @cli.Command(

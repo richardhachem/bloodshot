@@ -34,6 +34,7 @@
 #include <webgpu/webgpu.h>
 #include <webgpu/wgpu.h>
 #include "../linux/compute.h"
+#include "../linux/gpu_cards.h"
 #include "../linux/shader_cache.h"
 #include "../mac/err_shared.h"
 #include "png_write.h"
@@ -253,6 +254,7 @@ static WGPUInstance win_create_instance(WGPUInstanceBackend backends,
 }
 static WGPUAdapter win_request_adapter(WGPUInstance instance, WGPUBackendType backend,
                                        char *err, size_t err_cap) {
+  if (bs_gpu_asked()) return bs_gpu_adapter(instance, backend, err, err_cap);
   WinRequest *r = calloc(1, sizeof *r);
   if (!r) {
     bs_err_set(err, err_cap, "cannot allocate a wgpu-native adapter request");

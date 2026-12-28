@@ -356,3 +356,8 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+## wgpu-native (`wgpu_native.dll` in packaged films and CLI archives)
+
+[wgpu-native](https://github.com/gfx-rs/wgpu-native) v29.0.1.1, `Copyright (c) 2021 The gfx-rs developers`, optionally built with the changes in `scripts/patches/`.
+License: **MIT License** (reproduced below) or Apache License, Version 2.0, at your option.
+
