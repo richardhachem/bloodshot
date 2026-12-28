@@ -146,7 +146,7 @@ pub struct Material3D {
     /// variance and 8-bit normals add a false floor to polished surfaces. `0.0` keeps the older,
     /// much weaker roughness-space term.
     pub specular_aa: f32 = 0.0
-    /// Two-yarn woven cloth (`MatExt` side-table, MetalRT and Linux/Windows CPU; inactive while `weave.warp` is unbound).
+    /// Two-yarn woven cloth (`MatExt` side-table; inactive while `weave.warp` is unbound).
     pub weave: Weave = Weave {}
     /// Surface radiance on opaque emitters; radiance per unit length inside a dielectric.
     pub emission: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }

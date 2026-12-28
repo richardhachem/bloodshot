@@ -35,6 +35,26 @@ static const char hearth[]={
 static const char query[]={
 #embed "query.wgsl.inc"
 ,0};
+static const char cloth[]={
+#embed "cloth.wgsl.inc"
+,0};
+// The same names for a scene without a Weave.
+static const char bare[]=
+  "const hasCloth=false;struct Cloth {on:bool, fiber:bool, fwd:vec2f,}\n"
+  "struct Tint {specular:vec3f, tail:f32, d0:f32, wet:f32, coat:f32,}\n"
+  "struct ClothGloss {pdf:f32, gloss:vec3f, scale:vec3f,}\n"
+  "fn clothOn(id:u32)->bool {return false;}\n"
+  "fn clothForward(id:u32)->vec2f {return vec2f(0);}\n"
+  "fn clothMasks(id:u32)->vec4u {return vec4u(0);}\n"
+  "fn weftRough(id:u32)->f32 {return 0.;}\n"
+  "fn maskUv(ref0:u32,uv:UV,scale:f32)->UV {return uv;}\n"
+  "fn clothMask(s:ptr<function,Surface>,id:u32,k:u32,texel:vec3f) {}\n"
+  "fn clothFinish(l:ptr<function,Closure>,s:Surface,alpha:f32,aniso:f32,t:Tint)->vec3f {return vec3f(0);}\n"
+  "fn clothGloss(l:Closure,d:vec3f,h:vec3f,p5:f32)->ClothGloss {return ClothGloss();}\n"
+  "fn clothSample(l:Closure,z:f32,a:f32,b:f32)->vec3f {return vec3f(0);}\n"
+  "fn forwardPdf(v:vec3f,d:vec3f,g:f32)->f32 {return 0.;}\n"
+  "fn forwardSample(v:vec3f,g:f32,a:f32,b:f32)->vec3f {return vec3f(0);}\n"
+  "fn sheerGap(h:Hit,d:vec3f,time:f32)->f32 {return 0.;}\n";
 static const char kernels[]={
 #embed "film.wgsl.inc"
 ,
@@ -78,7 +98,7 @@ static const char kernels[]={
 enum { MapsOn=1, GlossOn=2, GlassOn=4, DetailOn=8, CoatOn=16, AirOn=32, DiOn=64, GridOn=128,
        PaneOn=256, StarOn=512, PaintOn=1024, LocalOn=2048, SkinOn=4096, FiberOn=8192, FuzzOn=16384, PomOn=32768, Paged=65536,
            FireOn=131072, MediaOn=262144, QueryOn=524288, MotionOn=1048576,
-       AlphaOn=1<<24, Cache=12, HeadBytes=768 };
+       AlphaOn=1<<24, ClothOn=1<<25, SheerOn=1<<26, Cache=12, HeadBytes=768 };
 typedef struct {
   uint64_t used;
   unsigned key;
@@ -136,6 +156,13 @@ static unsigned capability(const Exposure *e) {
   if (c[BS_CAM_AIR_SIGMA_S] || c[BS_CAM_AIR_SIGMA_A]) key|=AirOn;
   for (unsigned j=0;j<w->count;j++) {
     const Material *m=&w->objects[j].m;
+    const BsMatExt *ext=m->finish.w ? NULL : w->objects[j].ext;
+    if (pt_cloth_on(ext)) {
+      key|=ClothOn|GlossOn;
+      if (ext->weave_warp || ext->present_bits) key|=MapsOn;
+      if (ext->present_bits&(1u<<BS_MAT_EXT_FUZZ_WEIGHT)) key|=FuzzOn;
+      if (ext->sheer&BS_MAT_EXT_SHEER_COVER_MASK) key|=SheerOn;
+    }
     if (w->bank->meshes[w->objects[j].mesh].span.count&PaintBit) key|=PaintOn;
     if (m->finish.w==BS_DRAW_FOG) continue;
     if (m->finish.w==BS_DRAW_PLUME) { key|=FireOn; continue; }
@@ -211,17 +238,18 @@ static Kernels *compile(Compute *g,SharedCache *sc,unsigned key,bool seed,bool b
     static const char *const flags[]={"Maps","Gloss","Glass","Detail","Coat","Air","DI","Grid","Pane","Star","Paint","Local",
         "Skin","Fiber","Fuzz","Pom"};
     const char *thermal=key&FireOn ? hearth : "const hasFire=false;fn sampleVolume(p:vec3f)->vec4f {return vec4f(0); }\n";
+    const char *yarns=key&ClothOn ? cloth : bare;
     const char *media_hdr=key&MediaOn ? "const hasMedia=true;\n" : "const hasMedia=false;\n";
     const char *header=key&Paged ? pages : tables;
     // WGSL wants its enable directives before any declaration.
     const char *walk=key&QueryOn ? query :
       "fn hardware(r:Ray,mask:u32,start:f32,end:f32,cover:u32)->Hit {return Hit(end,vec2f(0),none,none);}\n";
-    size_t tlen=strlen(thermal),mlen=strlen(media_hdr),hlen=strlen(header),wlen=strlen(walk);
-    char *source=malloc(HeadBytes+tlen+mlen+hlen+wlen+sizeof kernels);
+    size_t tlen=strlen(thermal),clen=strlen(yarns),mlen=strlen(media_hdr),hlen=strlen(header),wlen=strlen(walk);
+    char *source=malloc(HeadBytes+tlen+clen+mlen+hlen+wlen+sizeof kernels);
     if (!source) return NULL;
-    int n=snprintf(source,HeadBytes,"%sconst hasQuery=%s;\nconst hasMotion=%s;\nconst hasAlpha=%s;\n",
+    int n=snprintf(source,HeadBytes,"%sconst hasQuery=%s;\nconst hasMotion=%s;\nconst hasAlpha=%s;\nconst hasSheer=%s;\n",
                    key&QueryOn ? "enable wgpu_ray_query;\n" : "",key&QueryOn ? "true" : "false",
-                   key&MotionOn ? "true" : "false",key&AlphaOn ? "true" : "false");
+                   key&MotionOn ? "true" : "false",key&AlphaOn ? "true" : "false",key&SheerOn ? "true" : "false");
     for (unsigned i=0;i<sizeof flags/sizeof flags[0];i++) {
       int written=snprintf(source+n,HeadBytes-n,"const has%s=%s;\n",flags[i],key&(1u<<i) ? "true" : "false");
       if (written<0 || n+written>=HeadBytes) { free(source); return NULL; }
@@ -230,6 +258,8 @@ static Kernels *compile(Compute *g,SharedCache *sc,unsigned key,bool seed,bool b
     size_t pos=(size_t)n;
     memcpy(source+pos,thermal,tlen);
     pos+=tlen;
+    memcpy(source+pos,yarns,clen);
+    pos+=clen;
     memcpy(source+pos,media_hdr,mlen);
     pos+=mlen;
     memcpy(source+pos,header,hlen);
@@ -338,6 +368,7 @@ static const char *trace(Compute *g,TraceBuffers *b,unsigned key,Exposure *e,con
   err=pt_volume(g,b,w,&packet,&extra);
   if (!err && key&QueryOn) err=pt_query(g,b,w,&extra);
   if (err) return err;
+  pt_cloth(g,b,w,&packet);
   // Keep Pixel at 96 bytes: store the optional glossy lobe plane right after
   // the diffuse strip, and the optional eye-media AOV plane right after that.
   bool split=c[BS_CAM_DENOISE_PASSES]!=0;

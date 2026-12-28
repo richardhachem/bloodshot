@@ -77,18 +77,14 @@ test "bloodshot.verify: flags Metal-only cryo, plume exclude box, and extended p
     assert win.len() == 3 && win[0].contains("Windows") && win[1].contains("Windows") && win[2].contains("Windows")
 }
 
-test "bloodshot.verify: flags MatExt weft words 53-54 and scans past lens plus light_group" {
+test "bloodshot.verify: keeps MatExt weft words quiet and scans past lens plus light_group" {
     let panel = MeshId { index: 0u32 }
     let s = plume_lint_scene()
     s.mat_exts.data = Vec.filled<u32>(MAT_EXT_WORDS, 0u32)
-    // Word 54 (weft_anisotropy) ignores -0.0 and flags non-zero; word 53 (weft_finish) flags any non-zero.
-    s.mat_exts.data[54] = 0x8000_0000u32
-    assert scene3d_metal_only_bits(s) == 0u32
+    // Every tracer has words 53 (weft_finish) and 54 (weft_anisotropy).
     s.mat_exts.data[54] = std.f32.to_bits(0.5f32)
-    assert scene3d_metal_only_bits(s) == SKIP_MAT_EXT_OTHER
-    s.mat_exts.data[54] = 0u32
     s.mat_exts.data[53] = 0x80FF_FFFFu32
-    assert scene3d_metal_only_bits(s) == SKIP_MAT_EXT_OTHER
+    assert scene3d_metal_only_bits(s) == 0u32
 
     // Early break must not stop after DRAW_KIND_LENS + light_group before seeing cryo/plume draws.
     let all = plume_lint_scene()

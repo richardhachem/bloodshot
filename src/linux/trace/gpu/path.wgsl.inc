@@ -45,6 +45,8 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
     var inside=none;
     var media=MediumStack();
     var thinCross=0u;
+    var gaps=0u; // sheer cloth that the ray went through before its first surface
+    var gapped=0.;
     var lambda=0.;
     var caustic=false;
     var receiver=false;
@@ -69,6 +71,7 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
     }
     for(var depth=branch;depth<=maxDepth;depth++) {
         let terminal=depth==maxDepth;
+        let first=depth==gaps;
         let key=depth*12u;
         var hit=traverse(r,time,mask,start,far);
         start=0.;
@@ -99,26 +102,26 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
             if(hasMedia && depth==0u) {sample.vol+=tail.vol;}
             if(depth==0u && mask==4u) {sample.id=paneImage;lastGloss=vec3f(1);}
         }
-        if(hasMedia && depth==0u && mask==1u) {sample.trans=weight;}
+        if(hasMedia && first && mask==1u) {sample.trans=weight;}
         if(hit.id==none) {
             var esc:vec3f;
             if(terminal) {
                 esc=weight*escapeDirect(r.d,pdf);
             } else {
                 var back=none;
-                if(depth==0u && cam.backdrop!=none) {
+                if(first && cam.backdrop!=none) {
                     back=cam.backdrop+(p.y-cam.origin)*cam.size.x+p.x;
                 }
                 esc=weight*escape(r.d,pdf,back);
             }
             sample.light+=esc;
-            if(hasMedia && depth==0u && mask==1u) {sample.sky=esc;}
+            if(hasMedia && first && mask==1u) {sample.sky=esc;}
             break;
         }
-        if(depth==0u) {
+        if(first) {
             if(sample.id!=paneImage) {sample.id=hit.id;}
-            sample.normalZ.w=hit.t*dot(r.d,lens0.axes[2]);
-        } else if(branch==0u && depth==1u) {sample.second=hit.t;}
+            sample.normalZ.w=(gapped+hit.t)*dot(r.d,lens0.axes[2]);
+        } else if(branch==0u && depth==gaps+1u) {sample.second=hit.t;}
         if(hasLocal && !terminal && fogPath && inside==none && cam.fog0.x>0.) {
             let fog=analyticFog(r.o,r.d,hit.t,fogDist,fogOp);
             if(fog.w>0.) {
@@ -186,6 +189,22 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
                 pdf=0.;
                 mask=4u;
                 receiver=false;
+                continue;
+            }
+        }
+        if(hasSheer && m.finish.w==0. && m.medium.w<=1. && thinCross<16u) {
+            let gap=sheerGap(hit,r.d,time);
+            if(gap>0. && random01((n.seed+key+0x9e3779b9u*n.sample)^0x6d2b79f5u)<gap) {
+                if(first) {
+                    if(sample.id!=paneImage) {sample.id=none;}
+                    gaps++;gapped+=hit.t;
+                }
+                width+=spread*hit.t;
+                if(pdf>0.) {lastDist+=hit.t;}
+                let f=face(hit,time);
+                let q=(1.-hit.uv.x-hit.uv.y)*f.p+hit.uv.x*position(f.b,f.delta,time)+hit.uv.y*position(f.c,f.delta,time);
+                r=Ray(offset(f.pose0.origin+f.pose0.axis*q,select(-f.g,f.g,dot(f.g,r.d)>0.)),r.d);
+                thinCross++;maxDepth++;
                 continue;
             }
         }
@@ -269,14 +288,16 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
         var residual=draw(n,key+11u);
         let clear=select(0.,m.lamp.w,hasGlass && m.medium.w>1.);
         let glass=hasGlass && m.medium.w>1. && (clear>=1. || (!s.front && inside!=none) || mediumHas(&media,hit.id) || residual<clear);
-        if(depth==0u) {
+        if(first) {
             sample.normalZ=vec4f(s.axes[2],sample.normalZ.w);
             var ga=s.base;
             if(!glass) {
                 if(s.ao<1.) {ga*=mix(s.ao,1.,s.metal);}
-                if(hasFuzz && m.finish.w==0. && m.fuzz.w>0.) {
-                    let ef=fuzzLtcLookup(max(1.e-5,saturate(dot(-r.d,s.axes[2]))),clamp(m.surface.x,.01,1.)).z;
-                    ga=mix(ga,saturate(m.fuzz.xyz),saturate(saturate(m.fuzz.w)*ef));
+                if(hasFuzz && m.finish.w==0. && s.nap.w>0.) {
+                    let ef=fuzzLtcLookup(max(1.e-5,saturate(dot(-r.d,s.axes[2]))),clamp(s.napRough,.01,1.)).z;
+                    var nap=s.nap.xyz;
+                    if(hasCloth && clothOn(hit.id)) {nap*=s.ao;}
+                    ga=mix(ga,nap,saturate(saturate(s.nap.w)*ef));
                 }
             }
             sample.tintRough=select(vec4f(max(ga,vec3f(.002)),s.rough),vec4f(1,1,1,-.5),glass);
@@ -474,9 +495,9 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
             }
         }
         let hasDirect=cam.lights!=0u || cam.envP>0.;
-        let finalMis=depth>0u && depth+1u==maxDepth && hasDirect && (l.ps+l.pc)>0. && probeW<1. && !hasFire;
+        let finalMis=depth>gaps && depth+1u==maxDepth && hasDirect && (l.ps+l.pc)>0. && probeW<1. && !hasFire;
         let last=depth+1u==maxDepth && !finalMis;
-        let primarySplit=split && depth==0u && sample.id!=paneImage;
+        let primarySplit=split && first && sample.id!=paneImage;
         var sun=Split();
         if(hasDirect) {sun=direct(s,l,n,key,time,last,p,hit.t);}
         if(hasFire) {

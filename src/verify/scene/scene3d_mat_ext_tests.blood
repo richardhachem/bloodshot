@@ -163,11 +163,18 @@ test "bloodshot.verify: scene3d_metal_only_bits flags word-26 triplanar_scale an
     let lw = scene3d_skipped_warnings(SKIP_LENS, 0u8)
     assert lw.len() == 1 && lw[0].contains("Linux") && lw[0].contains("DRAW_KIND_LENS") && lw[0].contains("cats_eye")
 
-    // Word 58 (fiber_tint) alone also triggers SKIP_MAT_EXT_OTHER.
+    // Every tracer has the weave (words 52 to 54 and 56 to 58) and the fuzz masks, so they
+    // stay quiet unless a mask is triplanar.
     s.mat_exts.data[26] = 0u32
+    s.mat_exts.data[0] = 1u32 << 9u32
+    s.mat_exts.data[10] = 1u32
+    for word in [52u64, 53u64, 54u64, 56u64, 57u64, 58u64] { s.mat_exts.data[word] = 0x0000_00FFu32 }
     assert scene3d_metal_only_bits(s) == 0u32
-    s.mat_exts.data[58] = 0x0000_00FFu32
-    assert scene3d_metal_only_bits(s) == SKIP_MAT_EXT_OTHER
+    s.mat_exts.data[10] = 1u32 | MASK_TRIPLANAR_BIT
+    assert scene3d_metal_only_bits(s) == SKIP_MAT_MASKS
+    s.mat_exts.data[10] = 1u32
+    s.mat_exts.data[0] = 1u32
+    assert scene3d_metal_only_bits(s) == SKIP_MAT_MASKS
 
     // Non-macOS lens omission sets `lens_skipped` without pushing DRAW_KIND_LENS,
     // stays quiet after `params.clear()`, and resets cleanly on the next `begin`.
