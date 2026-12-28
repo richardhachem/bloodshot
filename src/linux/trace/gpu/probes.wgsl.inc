@@ -101,6 +101,7 @@ fn bake(@builtin(global_invocation_id) id:vec3u) {
         let r=Ray(origin,vec3f(radial.x,y,radial.y));
         let key=hash32(64u*index+i);
         let time=random01(key);
+        if(hasAlpha) {covKey=key;}
         let hit=intersect(r,time,4u,far);
         let dist=min(hit.t,2.5*cam.lattice.w);
         var v=receive(r,hit,time,key);

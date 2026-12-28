@@ -40,6 +40,8 @@ static const char kernels[]={
 ,
 #embed "hit.wgsl.inc"
 ,
+#embed "alpha.wgsl.inc"
+,
 #embed "detail.wgsl.inc"
 ,
 #embed "texture.wgsl.inc"
@@ -75,7 +77,8 @@ static const char kernels[]={
 
 enum { MapsOn=1, GlossOn=2, GlassOn=4, DetailOn=8, CoatOn=16, AirOn=32, DiOn=64, GridOn=128,
        PaneOn=256, StarOn=512, PaintOn=1024, LocalOn=2048, SkinOn=4096, FiberOn=8192, FuzzOn=16384, PomOn=32768, Paged=65536,
-           FireOn=131072, MediaOn=262144, QueryOn=524288, MotionOn=1048576, Cache=12, HeadBytes=768 };
+           FireOn=131072, MediaOn=262144, QueryOn=524288, MotionOn=1048576,
+       AlphaOn=1<<24, Cache=12, HeadBytes=768 };
 typedef struct {
   uint64_t used;
   unsigned key;
@@ -160,6 +163,7 @@ static unsigned capability(const Exposure *e) {
         (m->finish.w==BS_DRAW_REGOLITH && m->lamp.y)) key|=MapsOn;
   }
   if (e->control&Generic) key|=(Paged-1)|MotionOn;
+  if (w->alpha) key|=AlphaOn;
   if (e->media) key|=MediaOn;
   return key;
 }
@@ -211,13 +215,13 @@ static Kernels *compile(Compute *g,SharedCache *sc,unsigned key,bool seed,bool b
     const char *header=key&Paged ? pages : tables;
     // WGSL wants its enable directives before any declaration.
     const char *walk=key&QueryOn ? query :
-      "fn hardware(r:Ray,mask:u32,start:f32,end:f32)->Hit {return Hit(end,vec2f(0),none,none);}\n";
+      "fn hardware(r:Ray,mask:u32,start:f32,end:f32,cover:u32)->Hit {return Hit(end,vec2f(0),none,none);}\n";
     size_t tlen=strlen(thermal),mlen=strlen(media_hdr),hlen=strlen(header),wlen=strlen(walk);
     char *source=malloc(HeadBytes+tlen+mlen+hlen+wlen+sizeof kernels);
     if (!source) return NULL;
-    int n=snprintf(source,HeadBytes,"%sconst hasQuery=%s;\nconst hasMotion=%s;\n",
+    int n=snprintf(source,HeadBytes,"%sconst hasQuery=%s;\nconst hasMotion=%s;\nconst hasAlpha=%s;\n",
                    key&QueryOn ? "enable wgpu_ray_query;\n" : "",key&QueryOn ? "true" : "false",
-                   key&MotionOn ? "true" : "false");
+                   key&MotionOn ? "true" : "false",key&AlphaOn ? "true" : "false");
     for (unsigned i=0;i<sizeof flags/sizeof flags[0];i++) {
       int written=snprintf(source+n,HeadBytes-n,"const has%s=%s;\n",flags[i],key&(1u<<i) ? "true" : "false");
       if (written<0 || n+written>=HeadBytes) { free(source); return NULL; }

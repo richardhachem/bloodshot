@@ -1,0 +1,128 @@
+/// Material3D.alpha_map on the wgpu path tracer, against the CPU tracer. Both
+/// follow the same sample streams, so with a hard edge the pictures must agree
+/// pixel by pixel. A soft mask draws its random number from the bits of the ray,
+/// where rounding differs, so there the means must agree and the gap stay
+/// small. Without a GPU all children take the same path.
+namespace bloodshot
+
+priv const LINUX_CUTOUT_SIZE: u32 = 96u32
+
+/// Round leaves with a soft rim. They let light through, cast shadows on each
+/// other and the ground, and show the red ball behind them where they are cut.
+/// Shot 0 has a soft mask, 1 a hard edge, and 2 looks up at the sun with
+/// `alpha_map` on glass as well.
+priv fn linux_cutout_scene(shot: u32) -> (Geometry3D, Scene3D) fails { Error } {
+    let g = Geometry3D {}
+    let panel = g.add(Mesh3D.panel())
+    let ball = g.add(Mesh3D.sphere(0.4, 3))
+    let mask: Vec<u8> = []
+    for y in 0u32..64u32 {
+        for x in 0u32..64u32 {
+            let dx = (x.to_f32() - 31.5) / 32.0
+            let dy = (y.to_f32() - 31.5) / 32.0
+            let r = std.f32.sqrt(dx * dx + dy * dy) + 0.12 * std.f32.sin(9.0 * dx) * dy
+            let a = ui.clamp01((0.85 - r) * 5.0)
+            for _ in 0u32..3u32 { mask.push((a * 255.0).to_u8()) }
+            mask.push(255u8)
+        }
+    }
+    let cover = g.image(64u32, 64u32, mask)?
+    let s = Scene3D {}
+    let against = shot == 2u32
+    let eye = if against { v3(0.0, 0.3, 4.6) } else { v3(0.4, 3.0, 4.0) }
+    s.begin(Camera3D { eye: eye, target: v3(0.0, 0.7, 0.0), focus_distance: 4.8, fov_y_deg: 34.0 },
+        Trace3D {
+            sample_key: .Some(59u64), spp: 32u32, bounces: 6u32, firefly_limit: 0.0
+            environment: v3(0.2, 0.26, 0.36), candidates: if shot == 1u32 { 8u32 } else { 0u32 }
+        })
+    s.instance(panel, Transform3D {}.pitch(-std.f32.PI * 0.5).scaled(12.0, 12.0, 1.0),
+        Material3D { albedo: v3(0.6, 0.55, 0.5), roughness: 0.8 })
+    s.instance(ball, Transform3D.at(v3(0.1, 0.5, -0.6)), Material3D { albedo: v3(0.8, 0.15, 0.1), roughness: 0.5 })
+    for i in 0u32..9u32 {
+        let k = i.to_f32()
+        let at = v3(-1.2 + 0.3 * k, 0.75 + 0.3 * std.f32.sin(k * 2.1), 0.4 * std.f32.cos(k * 1.3))
+        let tilt = if against { 0.2 * std.f32.sin(k) } else { -1.1 + 0.4 * std.f32.sin(k) }
+        s.instance(panel, Transform3D.at(at).yaw(k).pitch(tilt).scaled(0.7, 0.7, 1.0), Material3D {
+            albedo: v3(0.25, 0.55, 0.12), roughness: 0.4, alpha_map: cover
+            alpha_cutoff: if shot == 1u32 { 0.5 } else { 0.0 }, diffuse_transmission: 0.55
+        })
+    }
+    if against {
+        s.instance(panel, Transform3D.at(v3(0.0, 0.7, 1.2)).scaled(1.2, 1.2, 1.0),
+            Material3D { ior: 1.5, transmission: 1.0, alpha_map: cover })
+    }
+    s.directional(panel, if against { v3(0.1, -0.6, 1.0) } else { v3(0.3, -1.0, -0.4) }, 0.5, v3(3.0, 2.9, 2.7))
+    s.studio_light(panel, v3(-1.0, 3.5, 1.5), v3(1.0, 0.0, 0.0), v3(0.0, 0.5, 1.0), v3(6.0, 5.5, 5.0))
+    (move g, move s)
+}
+
+priv fn linux_cutout_render(path: str) needs { Host, std.sys.Fs } fails { Error, std.sys.IoError } {
+    let out: Vec<u8> = []
+    for shot in 0u32..3u32 {
+        let (g, s) = linux_cutout_scene(shot)?
+        linux_gpu_push(mut out, trace_size(g, s, LINUX_CUTOUT_SIZE, LINUX_CUTOUT_SIZE)?,
+            LINUX_CUTOUT_SIZE, 0u32, LINUX_CUTOUT_SIZE)
+    }
+    std.sys.Fs.write(path, out)?
+}
+
+/// Error of the mean, relative gap and share of pixels apart, for each shot of `size` squared pixels.
+priv fn linux_shot_gaps(label: str, a_path: str, b_path: str, size: u32, shots: u64) -> Vec<(f64, f64, f64)>
+    needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let a = linux_gpu_read(a_path)?
+    let b = linux_gpu_read(b_path)?
+    let count = size.to_u64() * size.to_u64()
+    assert a.len() == 4 * shots * count && b.len() == a.len()
+    let out: Vec<(f64, f64, f64)> = []
+    for shot in 0u64..shots {
+        let sum = 0.0f64
+        let sum_a = 0.0f64
+        let gap = 0.0f64
+        let apart = 0u64
+        for i in (shot * count)..((shot + 1) * count) {
+            let far = false
+            for k in 0..3 {
+                let x = a[4 * i + k]
+                let y = b[4 * i + k]
+                sum += y.to_f64()
+                sum_a += x.to_f64()
+                gap += (x - y).abs().to_f64()
+                if (x - y).abs() > 0.02 * (y.abs() + 0.05) { far = true }
+            }
+            if far { apart += 1 }
+        }
+        std.sys.Stdio.eprintln("$label $shot: mean ratio=${sum_a / sum} relative gap=${gap / sum} pixels apart=$apart/$count")
+        assert sum / count.to_f64() > 0.05
+        out.push(((sum_a / sum - 1.0).abs(), gap / sum, apart.to_f64() / count.to_f64()))
+    }
+    move out
+}
+
+test "bloodshot.gpu: Linux alpha_map cutouts match between the wgpu and CPU tracers" {
+    if std.os.target_os() == 1u8 { return }
+    provide { Host, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio } {
+        let role = std.sys.Env.var("BLOODSHOT_LINUX_GPU_OUT") ?? ""
+        if role.len() > 0 {
+            linux_cutout_render(role)?
+            return
+        }
+        std.sys.Fs.make_dir_all("target") ?? ()
+        let hard = linux_gpu_spawn("", "", "target/linux_cutout_hard.bin")?
+        let soft = linux_gpu_spawn("BLOODSHOT_RAY_QUERY", "0", "target/linux_cutout_soft.bin")?
+        let _ = linux_gpu_spawn("BLOODSHOT_TRACE", "cpu", "target/linux_cutout_cpu.bin")?
+        assert linux_rays_ok(hard)
+        assert !hard.contains("unsupported on wgpu") && !soft.contains("unsupported on wgpu")
+        for (label, path) in [("cutout, hardware rays", "target/linux_cutout_hard.bin"),
+            ("cutout, shader rays", "target/linux_cutout_soft.bin")] {
+            let shots = linux_shot_gaps(label, path, "target/linux_cutout_cpu.bin", LINUX_CUTOUT_SIZE, 3u64)?
+            for (off, gap, _) in shots {
+                assert off < 0.003
+                assert gap < 0.03
+            }
+            // Rounding at an edge may send one path elsewhere.
+            let (_, gap, apart) = shots[1]
+            assert gap < 0.001
+            assert apart < 0.01
+        }
+    }
+}

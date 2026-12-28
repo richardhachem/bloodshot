@@ -101,10 +101,12 @@ fn normal(id:u32,delta:u32,t:f32)->vec3f {
 }
 fn traverse(r:Ray,t:f32,mask:u32,start:f32,end:f32)->Hit {
     var h=Hit(end,vec2f(0),none,none);
+    var cover=0u;
+    if(hasAlpha) {cover=coverageKey(r);}
     if(hasQuery) {
         // The rest of this function then adds only what moves, and is not
         // compiled at all when nothing does.
-        h=hardware(r,mask,start,end);
+        h=hardware(r,mask,start,end,cover);
         if(!hasMotion || cam.top==none || (mask==2u && h.id!=none)) {return h;}
     }
     let inv=inverseDirection(r.d);
@@ -155,6 +157,7 @@ fn traverse(r:Ray,t:f32,mask:u32,start:f32,end:f32)->Hit {
                     let dist=(u0*(sz*va[kz])+u1*(sz*vb[kz])+u2*(sz*vc[kz]))/det;
                     if(!(dist>start && dist<=h.t)) {continue;}
                     if(dist==h.t && (id>h.id || (id==h.id && indexAt(ix+3u)>=indexAt(h.index+3u)))) {continue;}
+                    if(hasAlpha && !alphaCovered(id,ix,indexAt(ix+3u),vec2f(u1/det,u2/det),cover)) {continue;}
                     h=Hit(dist,vec2f(u1/det,u2/det),id,ix);
                     if(mask==2u) {return h;}
                 }

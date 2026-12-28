@@ -26,6 +26,7 @@ fn filterGlossyAlpha(prev:f32,lobeAlpha:f32,fg:f32)->f32 {
 
 fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
     var n=n0;
+    if(hasAlpha) {covKey=hash32(n0.seed+n0.sample*0x85ebca6bu);}
     var sample=Sample(vec3f(0),vec3f(0),none,vec4f(0,0,0,60000),vec4f(1,1,1,-1),0.,0.,vec3f(0),vec3f(0),vec3f(0));
     let split=cam.quality.z>0.;
     var diffPart=vec3f(0);
@@ -164,7 +165,8 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
                     }
                 }
             } else {
-                if(medium.optic.w>0.) {flight=min(flight,-log(draw(n,key+4u))/medium.optic.w);}
+                let rate=scatterRate(inside);
+                if(rate>0.) {flight=min(flight,-log(draw(n,key+4u))/rate);}
                 let att=exp(-sigmaA*flight);
                 let integral=select(vec3f(flight),(1.-att)/max(sigmaA,vec3f(1.e-6)),
                                     sigmaA>vec3f(1.e-6));
@@ -553,6 +555,7 @@ fn budget(p:vec2u)->u32 {
     let cap=u32(cam.limits.z);
     if(cap==0u || cap>=count) {return count;}
     if(hasGlass || hasPane) {
+        if(hasAlpha) {covKey=hash32(p.y*cam.size.x+p.x+u32(cam.history.x)*0x9e3779b9u);}
         for(var i=0u;i<cam.pilots;i++) {
             let t=select(.125+.75*f32(i),.5,cam.pilots==1u);
             let h=intersect(pinhole(lens(t),p),t,1u,far);

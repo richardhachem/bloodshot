@@ -98,6 +98,8 @@ static bool same(const float *v,const uint32_t *a,const uint32_t *b) {
 }
 // The mesh's indices, with later copies of a triangle collapsed to a point.
 // They keep their place, because the hit's triangle number is an index.
+// An alpha_map without a cutoff then lets through a little more than on the CPU,
+// which draws a number for each copy.
 static uint32_t *unique(const Bank *bank,Span s) {
   size_t n=s.length/3;
   const float *v=bank->vertices+8ull*s.start;
