@@ -139,6 +139,73 @@ static void spread(Spread *s,void (*fn)(void *,unsigned)) {
   s->src=s->dst;
   s->dst=tmp;
 }
+// One half-size row of the meter owns two rows of the plate and sums them in a fixed order.
+typedef struct { double x,y,rr,k; bool lit; } Moments;
+typedef struct {
+  Raster p;
+  V4 *energy;
+  Moments *rows;
+  bool stellar;
+} Meter;
+static void meter(void *ctx,unsigned row) {
+  const Meter *t=ctx;
+  const Raster p=t->p;
+  Moments m={0};
+  for (unsigned y=2*row;y<p.h && y<2*row+2;y++)
+    for (unsigned x=0;x<p.w;x++) {
+    V4 c=p.px[(size_t)y*p.w+x];
+    V rgb_c=bs_finite_rgb(c.xyz);
+    float l=peak(rgb_c);
+    if (!t->stellar && !(l>4.f)) continue;
+    float a=t->stellar ? c.w : fmaxf(l-4,0)*smooth(4,10,l);
+    if (isfinite(a) && a>0) {
+      if (t->energy) {
+        V4 *cell=t->energy+(size_t)row*(p.w/2+(p.w&1))+x/2;
+        float next=(*cell)[0]+.25f*a;
+        if (isfinite(next)) *cell=(V4)next;
+      }
+      m.lit=true;
+    }
+    float k=t->stellar ? c.w : fmaxf(0,dot(rgb_c,v3(.38f,.52f,.1f))-4);
+    if (isfinite(k) && k>0) {
+      double u=x+.5-.5*p.w,v=y+.5-.5*p.h;
+      m.x+=u*k;
+      m.y+=v*k;
+      m.rr+=(u*u+v*v)*k;
+      m.k+=k;
+    }
+  }
+  t->rows[row]=m;
+}
+bool bs_meter(Stop *stop,Raster p,const float *g,bool stellar,V4 *energy) {
+  *stop=(Stop){.scale=1080.f/p.h,.stellar=stellar,.size={p.w,p.h}};
+  unsigned h=p.h/2+(p.h&1);
+  Meter t={p,energy,malloc(h*sizeof(Moments)),stellar};
+  if (!t.rows) return false;
+  bs_rows(h,meter,&t);
+  Moments m={0};
+  for (unsigned y=0;y<h;y++) {
+    const Moments *r=t.rows+y;
+    m.x+=r->x; m.y+=r->y; m.rr+=r->rr; m.k+=r->k;
+    m.lit|=r->lit;
+  }
+  free(t.rows);
+  stop->lit=m.lit;
+  if (m.lit && m.k>0 && isfinite(m.k) && isfinite(m.x) && isfinite(m.y) && isfinite(m.rr)) {
+    double mx=m.x/m.k,my=m.y/m.k;
+    stop->centre=(V2){mx,my};
+    float variance=fmaxf(0.f,(float)(m.rr/m.k-mx*mx-my*my));
+    float pitch2=stellar ? sq(stop->scale) : 1;
+    float flux=m.k*pitch2;
+    float stock=fminf(1.f,fmaxf(0.f,g[BS_CINEMA_STOCK]));
+    stop->flux=m.k*sq(stop->scale);
+    stop->rms=sqrtf(variance)*stop->scale;
+    float denom=flux+lerp(27,2.6f,stock);
+    stop->core=expf(-variance*pitch2/83)*(isfinite(denom) && denom>0 ? flux/denom : 1.f);
+    stop->bundle=stock*(1-stop->core)*expf(-stop->flux/31000);
+  }
+  return true;
+}
 bool bs_stop(Stop *stop,Raster p,const float *g,bool stellar) {
   if (!stop) return false;
   *stop=(Stop){0};
@@ -148,32 +215,9 @@ bool bs_stop(Stop *stop,Raster p,const float *g,bool stellar) {
   size_t n=(size_t)w*h;
   V4 *energy=calloc(n,sizeof(V4));
   if (!energy) return false;
-  double mx=0,my=0,m2=0,total=0;
-  bool lit=false;
-  for (unsigned y=0;y<p.h;y++)
-    for (unsigned x=0;x<p.w;x++) {
-    V4 c=p.px[(size_t)y*p.w+x];
-    V rgb_c=bs_finite_rgb(c.xyz);
-    float l=peak(rgb_c);
-    if (!stellar && !(l>4.f)) continue;
-    float a=stellar ? c.w : fmaxf(l-4,0)*smooth(4,10,l);
-    if (isfinite(a) && a>0) {
-      size_t idx=(size_t)(y/2)*w+x/2;
-      float next=energy[idx][0]+.25f*a;
-      if (isfinite(next)) energy[idx]=(V4)next;
-      lit=true;
-    }
-    float k=stellar ? c.w : fmaxf(0,dot(rgb_c,v3(.38f,.52f,.1f))-4);
-    if (isfinite(k) && k>0) {
-      double u=x+.5-.5*p.w,v=y+.5-.5*p.h;
-      mx+=u*k;
-      my+=v*k;
-      m2+=(u*u+v*v)*k;
-      total+=k;
-    }
-  }
-  if (!lit) { free(energy); return true; }
-  float radius=fmaxf(4,42.f*h/540),stretch=fminf(6.f,fmaxf(0.f,g[BS_CINEMA_PYRAMID]-1.f));
+  bool ok=bs_meter(stop,p,g,stellar,energy);
+  if (!ok || !stop->lit) { free(energy); return ok; }
+  float radius=bs_stop_radius(h),stretch=fminf(6.f,fmaxf(0.f,g[BS_CINEMA_PYRAMID]-1.f));
   Spread s={.src={energy,w,h},.dst={malloc(n*sizeof(V4)),w,h}};
   if (!s.dst.px) { free(energy); return false; }
   if (stellar)
@@ -188,20 +232,7 @@ bool bs_stop(Stop *stop,Raster p,const float *g,bool stellar) {
     spread(&s,blades);
   }
   free(s.dst.px);
-  *stop=(Stop){.spread=s.src,.scale=1080.f/p.h,.stellar=stellar,.size={p.w,p.h}};
-  if (total>0 && isfinite(total) && isfinite(mx) && isfinite(my) && isfinite(m2)) {
-    mx/=total; my/=total;
-    stop->centre=(V2){mx,my};
-    float variance=fmaxf(0.f,(float)(m2/total-mx*mx-my*my));
-    float pitch2=stellar ? sq(stop->scale) : 1;
-    float flux=total*pitch2;
-    float stock=fminf(1.f,fmaxf(0.f,g[BS_CINEMA_STOCK]));
-    stop->flux=total*sq(stop->scale);
-    stop->rms=sqrtf(variance)*stop->scale;
-    float denom=flux+lerp(27,2.6f,stock);
-    stop->core=expf(-variance*pitch2/83)*(isfinite(denom) && denom>0 ? flux/denom : 1.f);
-    stop->bundle=stock*(1-stop->core)*expf(-stop->flux/31000);
-  }
+  stop->spread=s.src;
   return true;
 }
 static float pupil(V2 p,V2 axis,float radius,float softness) {

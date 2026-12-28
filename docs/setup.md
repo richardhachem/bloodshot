@@ -99,7 +99,9 @@ blood run tools/linux_proof.blood
   memory on both paths.
 * The Vulkan canvas draws text, images, video, triangles, particles and puppet
   meshes, transforms and blends layers, and applies a lens and a linear-light
-  shutter. Some effects and grades still use CPU passes. The custom stamp path
+  shutter. A hardware GPU also develops the film grade; `BLOODSHOT_GPU_GRADE=0`
+  keeps that on the CPU, which software adapters always use (`1` overrides).
+  Some effects still use CPU passes. The custom stamp path
   translates the project's rectangular kernel subset to GLSL for `glslc`;
   it doesn't compile arbitrary Metal programs.
 * Under WSL2, set `WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER=1` (or `true`) to
@@ -202,6 +204,7 @@ source target/win/env.sh
   explicitly. They require a compatible driver and an FFmpeg build that exposes
   the selected encoder. The project equivalents are `h264_nvenc`, `hevc_nvenc`,
   `h264_mf` and `hevc_mf`.
+- **Film grade.** A hardware GPU develops it; `BLOODSHOT_GPU_GRADE=0` keeps it on the CPU.
 - **Linear EXR.** Use `--engine linear --codec exr` for signed scene-linear
   sequences. This is the CPU reference path shared with Linux. The proof checks
   ZIP/HALF under a Unicode path, shuffled resident seeks, byte-exact

@@ -1,0 +1,219 @@
+/// The film grade on the canvas GPU against its CPU reference, for 2D frames and scene-linear
+/// plates, 8 and 16 bits a channel. A software adapter grades on the CPU, where there is nothing
+/// to compare. BLOODSHOT_GPU_GRADE=1 runs the GPU passes there too, and fails if they can't run.
+namespace bloodshot
+
+priv extern service GradeTestHost {
+    fn fail_next_encoders(n: u32) -> u64 = "bloodshot_gpu_fail_next_encoders"
+}
+
+priv struct GradeCase {
+    w: u32
+    h: u32
+    plate: bool
+    deep: bool
+    look: CinemaPacket
+}
+
+priv fn GradeCase.shader() -> bloodshot.gpu.CustomShaderSpec {
+    // Ramps, saturated bars, a hard black field, a small sun and a hot corner that a lens can
+    // smear. The plate has the same picture with up to 24 times the light.
+    bloodshot.gpu.CustomShaderSpec {
+        id: 997u32
+        name: "grade_chart"
+        entry: "chart"
+        msl: "
+float3 chart_at(float2 uv,float2 size) {
+    float3 c=float3(uv.x,uv.y,.5f*(1.f-uv.x));
+    if(uv.y<.2f){c=float3(uv.x);}
+    if(uv.y>.8f){c=float3(uv.x<.33f ? .95f : .04f,uv.x>=.33f && uv.x<.66f ? .9f : .05f,uv.x>=.66f ? .97f : .03f);}
+    if(uv.x>.4f && uv.x<.7f && uv.y>.3f && uv.y<.7f){c=float3(0.f);}
+    if(length((uv-float2(.55f,.47f))*size)<.035f*size.y){c=float3(1.f,.93f,.8f);}
+    if(uv.x<.03f && uv.y<.05f){c=float3(1.f);}
+    return c;
+}
+kernel void chart(device uchar4 *dst [[buffer(0)]],constant BmCustomUni &u [[buffer(1)]],
+                  uint2 p [[thread_position_in_grid]]) {
+    float2 size=float2(float(u.w),float(u.h));
+    float3 c=chart_at((float2(p)+.5f)/size,size);
+    dst[p.y*u.stride+p.x]=uchar4(uint(c.z*255.f+.5f),uint(c.y*255.f+.5f),uint(c.x*255.f+.5f),255);
+}
+kernel void plate(device half4 *dst [[buffer(0)]],constant BmCustomUni &u [[buffer(1)]],
+                  uint2 p [[thread_position_in_grid]]) {
+    float2 size=float2(float(u.w),float(u.h));
+    float3 c=chart_at((float2(p)+.5f)/size,size);
+    float m=max(c.x,max(c.y,c.z));
+    dst[p.y*u.stride+p.x]=half4(half3(c*(m>.99f ? 24.f : 1.6f*m)),1.h);
+}"
+    }
+}
+
+/// One finished frame, 4 or 8 bytes a pixel. With `reference`, an injected encoder fault sends
+/// the grade to the CPU. `.None`: the CPU was grading already, and the fault failed its 2D grade.
+priv fn GradeCase.frame(c: GradeCase, mut shell: ui.Window, kernel: u64, reference: bool) -> Option<buf<u8>>
+    needs { Host, ui.WindowHost, GradeTestHost } fails { Error } {
+    let rects: Vec<f32> = Vec.filled(32, 0.0)
+    rects[0] = bloodshot.gpu.SHADER_KIND_CUSTOM
+    rects[3] = c.w.to_f32()
+    rects[4] = c.h.to_f32()
+    rects[6] = 1.0
+    rects[7] = kernel.to_f32()
+    rects[16] = bloodshot.gpu.SHADER_KIND_CUSTOM_PAYLOAD
+    let blank: [f32; 16] = [0.0; 16]
+    let tape: Vec<u8> = []
+    // The encoder that paints the chart passes; the next one is the grade's. A plate has only that one.
+    let _ = GradeTestHost.fail_next_encoders(if !reference { 0u32 } else if c.plate { 1u32 } else { 0x10001u32 })
+    defer { let _ = GradeTestHost.fail_next_encoders(0u32) }
+    assert Host.canvas_begin(0, 0u32, 1.0, if c.deep { CANVAS_DEEP } else { 0u32 }) == 1
+    assert Host.canvas_arm_base(shell.host_handle(), c.w, c.h, 1.0, rects, 2u32,
+        CANVAS_TAIL_GRADE, 1u32, blank, c.look.params[0..c.look.count], 77u32) == 1
+    shell.core.fb.clear()
+    clear_png_backing(mut shell, c.w.to_f32(), c.h.to_f32())
+    let _ = shell.flush_offscreen(tape.view_of(), ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Open }, false)
+    if Host.canvas_finish() == 0 {
+        fail err(ErrorKind.Host, host_err_text(HostErrorChannel.Canvas, "graded frame failed"))
+    }
+    let n = c.w.to_u64() * c.h.to_u64() * (if c.deep { 8u64 } else { 4u64 })
+    let frame = std.buf.filled<u8>(n, 0u8)
+    let out = std.buf.slice_mut<u8>(mut frame, 0, n)
+    let ok = if c.deep { Host.canvas_read_rgba16(mut out, c.w, c.h) } else { Host.canvas_read_bgra(mut out, c.w, c.h) }
+    if reference && !c.plate && ok == 0 { return .None }
+    if reference && c.plate {
+        // The CPU's own 2D grade would now fail if the plate's grade had left the fault behind.
+        let probe = std.buf.filled<u8>(64, 0u8)
+        let px = std.buf.slice_mut<u8>(mut probe, 0, 64)
+        assert Host.cinema_post(mut px, 4u32, 4u32, c.look.params[0..42], 0u32) == 1
+    }
+    assert ok == 1
+    .Some(move frame)
+}
+
+/// The chart is in the frame, not only the window's dark backing.
+priv fn GradeCase.lit(c: GradeCase, px: [u8]) -> bool {
+    let step = if c.deep { 2u64 } else { 1u64 }
+    for i in 0..px.len() / step {
+        if i % 4 != 3 && px[step * i + step - 1] > 128u8 { return true }
+    }
+    false
+}
+
+@derive(Copy)
+priv struct GradeGap {
+    /// Red, green, blue and alpha.
+    codes: [u32; 4] = [0u32; 4]
+    count: u64 = 0
+}
+
+priv fn GradeCase.gap(c: GradeCase, a: [u8], b: [u8]) -> GradeGap {
+    let worst = GradeGap {}
+    let step = if c.deep { 2u64 } else { 1u64 }
+    for i in 0..a.len() / step {
+        let x = if c.deep { a[2 * i].to_u32() | (a[2 * i + 1].to_u32() << 8) } else { a[i].to_u32() }
+        let y = if c.deep { b[2 * i].to_u32() | (b[2 * i + 1].to_u32() << 8) } else { b[i].to_u32() }
+        let d = if x > y { x - y } else { y - x }
+        if d > 0u32 { worst.count += 1 }
+        // 8-bit frames are BGRA, deep ones are RGBA.
+        let channel = if c.deep || i % 2 == 1 { i % 4 } else { 2 - i % 4 }
+        if d > worst.codes[channel] { worst.codes[channel] = d }
+    }
+    worst
+}
+
+/// The last two ask for the most: a print over a lens, and every control at once.
+priv fn GradeCase.looks() -> Vec<(str, bloodshot.gpu.CinemaGrade)> {
+    [
+        ("apple_dark", bloodshot.gpu.CinemaGrade.apple_dark()),
+        ("crimson_halation", bloodshot.gpu.CinemaGrade.crimson_halation()),
+        ("neon_dark", bloodshot.gpu.CinemaGrade.neon_dark()),
+        ("crimson_cinema", bloodshot.gpu.CinemaGrade.crimson_cinema()),
+        ("studio_neutral", bloodshot.gpu.CinemaGrade.studio_neutral()),
+        ("film_35mm", bloodshot.gpu.CinemaGrade.film_35mm()),
+        ("editorial_print", bloodshot.gpu.CinemaGrade.editorial_print()),
+        ("kodak_5247_1980", bloodshot.gpu.CinemaGrade.kodak_5247_1980()),
+        ("kodak_2383_warm", bloodshot.gpu.CinemaGrade.kodak_2383_warm()),
+        ("kodak_2383_cool", bloodshot.gpu.CinemaGrade.kodak_2383_cool()),
+        ("super16_grain", bloodshot.gpu.CinemaGrade.super16_grain()),
+        ("clean_digital", bloodshot.gpu.CinemaGrade.clean_digital()),
+        ("print_optics", bloodshot.gpu.CinemaGrade { layered_halation: true, spectral_ca: true, diffraction: 0.8,
+            diffraction_blades: 6u32, ..bloodshot.gpu.CinemaGrade.crimson_halation() }),
+        ("wide_gauss", bloodshot.gpu.CinemaGrade { bloom_radius_px: 180.0, bloom_intensity: 0.5, halation_intensity: 0.4,
+            halation_threshold: 0.4, halation_spread: 0.8, print_tooth: 0.5, star_intensity: 1.0 }),
+        ("kodak_5219_35mm", bloodshot.gpu.CinemaGrade.kodak_5219_35mm()),
+        ("every_control", bloodshot.gpu.CinemaGrade { print_65mm: 0.6, veiling_glare: 0.5, coating: 0.7, diffusion: 0.3,
+            star_intensity: 0.8, anamorphic_stretch: 2.5, bloom_intensity: 0.4, halation_intensity: 0.5,
+            halation_threshold: 0.7, halation_spread: 0.6, mtf_softness_px: 2.4, corner_softness_px: 3.0,
+            distortion_k1: -0.12, ca_px: 3.0, ambient_strength: 0.8, vignette: 0.4, print_tooth: 0.7,
+            grain: 0.05, grain_size_px: 2.0, grain_chroma: 0.5, toe_lift: 0.06, toe_warmth: -0.5,
+            subtractive_sat: 0.4, print_warmth: 0.5, gate_weave_px: 3.0, exposure_flicker: 0.04, log_contrast: 1.2,
+            ..bloodshot.gpu.CinemaGrade.kodak_5219_35mm() }),
+    ]
+}
+
+/// Largest gap between the GPU and the CPU over the looks from `from` on and `modes`
+/// (bit 0: deep, bit 1: a plate), or `.None` where the CPU grades anyway.
+priv fn grade_gap(w: u32, h: u32, from: u64, modes: [u32]) -> Option<(u32, u32)>
+    needs { Host, ui.WindowHost, GradeTestHost, std.sys.Env, std.sys.Stdio } fails { Error } {
+    let shell = ui.Window.open(w.to_f32(), h.to_f32(), "Grade", ui.tokens.Theme.Dark,
+        ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
+    defer shell.close()
+    let source = GradeCase.shader()
+    let chart = Host.shader_compile_msl(source.source(), "chart")
+    let plate = Host.shader_compile_msl(source.source(), "plate")
+    assert chart != 0 && plate != 0 && Host.shader_is_linear(plate) == 1 && Host.shader_is_linear(chart) == 0
+    let worst: [u32; 2] = [0u32; 2]
+    let compared = false
+    let looks = GradeCase.looks()
+    for i in from..looks.len() {
+        let (name, look) = looks[i]
+        for m in 0..modes.len() {
+            let mode = modes[m]
+            let c = GradeCase { w, h, plate: mode >= 2u32, deep: mode % 2u32 == 1u32, look: cinema_packet(look, h.to_f32()) }
+            let kernel = if c.plate { plate } else { chart }
+            let .Some(first) = c.frame(mut shell, kernel, false)? else { assert false; return .None }
+            let .Some(again) = c.frame(mut shell, kernel, false)? else { assert false; return .None }
+            assert first == again
+            let .Some(cpu) = c.frame(mut shell, kernel, true)? else {
+                assert !compared && (std.sys.Env.var("BLOODSHOT_GPU_GRADE") ?? "") != "1"
+                return .None
+            }
+            compared = true
+            assert c.lit(std.buf.slice<u8>(first, 0, first.len()))
+            let gap = c.gap(std.buf.slice<u8>(first, 0, first.len()), std.buf.slice<u8>(cpu, 0, cpu.len()))
+            let bits = if c.deep { 1u64 } else { 0u64 }
+            for k in 0u64..4 {
+                if gap.codes[k] > worst[bits] { worst[bits] = gap.codes[k] }
+            }
+            if std.sys.Env.var("BLOODSHOT_GPU_INFO") is .Some(_) {
+                std.sys.Stdio.eprintln("grade ${w}x${h} $name plate=${c.plate} deep=${c.deep}: ${gap.codes[0]} ${gap.codes[1]} ${gap.codes[2]} codes at most in R G B, ${gap.count} samples differ")
+            }
+        }
+    }
+    .Some((worst[0], worst[1]))
+}
+
+test "bloodshot.gpu: every grade on the canvas GPU matches the CPU at an odd size, twice over" {
+    if std.os.target_os() == 1u8 { return }
+    provide { Host, ui.WindowHost, GradeTestHost, std.sys.SystemEnv, std.sys.SystemStdio } {
+        let modes = [0u32, 1u32, 2u32, 3u32]
+        let .Some((codes, deep)) = grade_gap(321u32, 181u32, 0, modes[0..4])? else { return }
+        assert codes <= 1u32 && deep <= 32u32
+    }
+}
+
+test "bloodshot.gpu: graded 1080p frames on the canvas GPU match the CPU" {
+    if std.os.target_os() == 1u8 { return }
+    provide { Host, ui.WindowHost, GradeTestHost, std.sys.SystemEnv, std.sys.SystemStdio } {
+        let modes = [0u32, 1u32, 2u32, 3u32]
+        let .Some((codes, deep)) = grade_gap(1920u32, 1080u32, 14, modes[0..4])? else { return }
+        assert codes <= 1u32 && deep <= 32u32
+    }
+}
+
+test "bloodshot.gpu: a graded 4K frame on the canvas GPU matches the CPU" {
+    if std.os.target_os() == 1u8 { return }
+    provide { Host, ui.WindowHost, GradeTestHost, std.sys.SystemEnv, std.sys.SystemStdio } {
+        let modes = [1u32, 2u32]
+        let .Some((codes, deep)) = grade_gap(3840u32, 2160u32, 15, modes[0..2])? else { return }
+        assert codes <= 1u32 && deep <= 32u32
+    }
+}

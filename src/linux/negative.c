@@ -1,6 +1,6 @@
 // The UI is a second, display-linear exposure. Do not put lettering through
 // the plate's lens or the display transform. The wgpu shutter owns the OVER.
-#include "negative.h"
+#include "grade.h"
 #include "../gpu/color_transfer_abi.h"
 #include "trace/print.h"
 #include "trace/sampling.h"
@@ -14,16 +14,6 @@ typedef struct {
   uint32_t seed;
 } Print;
 
-static uint32_t neg_hash(uint32_t x) {
-  x ^= x >> 16; x *= 0x7feb352du;
-  x ^= x >> 15; x *= 0x846ca68bu;
-  return x ^ (x >> 16);
-}
-static float neg_seed_tri(uint32_t seed, uint32_t a, uint32_t b) {
-  float fa = (neg_hash(seed ^ a) >> 8) * (1.f / 16777216.f);
-  float fb = (neg_hash(seed ^ b) >> 8) * (1.f / 16777216.f);
-  return fa + fb - 1.f;
-}
 static float neg_clamp(float v, float lo_v, float hi_v) {
   return !isfinite(v) ? lo_v : (v < lo_v ? lo_v : (v > hi_v ? hi_v : v));
 }
@@ -316,10 +306,10 @@ static void develop(void *ptr,unsigned y) {
   float ssat=neg_clamp(g[BS_CINEMA_SUB_SAT],0.f,BS_CINEMA_SUB_SAT_MAX),pw=neg_clamp_s(g[BS_CINEMA_PRINT_WARMTH],-1.f,1.f),
       hs=neg_clamp(g[BS_CINEMA_HAL_SPREAD],0.f,1.f);
   float wamp=(f->seed!=0u) ? neg_clamp(g[BS_CINEMA_GATE_WEAVE],0.f,BS_CINEMA_GATE_WEAVE_MAX)*wscale : 0.f;
-  float wx=wamp>0.f ? neg_seed_tri(f->seed,0xA511E9B3u,0x63D83595u)*wamp : 0.f;
-  float wy=wamp>0.f ? neg_seed_tri(f->seed,0xD1B54A35u,0x94D049BBu)*wamp : 0.f;
+  float wx=wamp>0.f ? bs_seed_tri(f->seed,0xA511E9B3u,0x63D83595u)*wamp : 0.f;
+  float wy=wamp>0.f ? bs_seed_tri(f->seed,0xD1B54A35u,0x94D049BBu)*wamp : 0.f;
   float flk=neg_clamp(g[BS_CINEMA_FLICKER],0.f,BS_CINEMA_FLICKER_MAX);
-  float fg=(flk>0.f && f->seed!=0u) ? fmaxf(1.f+neg_seed_tri(f->seed,0x3C6EF372u,0xBB67AE85u)*flk,.5f) : 1.f;
+  float fg=(flk>0.f && f->seed!=0u) ? fmaxf(1.f+bs_seed_tri(f->seed,0x3C6EF372u,0xBB67AE85u)*flk,.5f) : 1.f;
   for (unsigned x=0;x<p.w;x++) {
     float u=(x+.5f)/p.w,v=(y+.5f)/p.h,dx=(u-.5f)*aspect,dy=v-.5f;
     float r2=(dx*dx+dy*dy)*4/(1+aspect*aspect);
@@ -391,7 +381,7 @@ static void develop(void *ptr,unsigned y) {
 }
 // The last ink consumer has now read sample. Reuse it for display light;
 // leave the full shutter integral untouched for EXR and float readback.
-static const char *develop_plate(Negative *film,const float *g,bool has_print,uint32_t seed) {
+static const char *develop_plate(Negative *film,const float *g,bool has_print,uint32_t seed,GradePlate *to) {
   if (!film || !g || !film->sum.px || !film->sum.w || !film->sum.h || !film->sample.px ||
       film->sum.w!=film->sample.w || film->sum.h!=film->sample.h ||
       film->sum.w>(1u<<30) || film->sum.h>(1u<<30))
@@ -408,6 +398,10 @@ static const char *develop_plate(Negative *film,const float *g,bool has_print,ui
     if (printed.px) p=printed;
     g=prefix;
   }
+  if (to && (to->done=bs_grade_plate(to,p,film->stellar,g,seed))) {
+    free(printed.px);
+    return NULL;
+  }
   Print f={.src=p,.dst=film->sample,.g=g,.falloff=1.f/sqrtf(1.f-fminf(BS_CINEMA_VIGNETTE_MAX,fmaxf(0.f,g[BS_CINEMA_VIGNETTE])))-1.f,
            .contrast=g[BS_CINEMA_CONTRAST]>0 ?
                fminf(BS_CINEMA_CONTRAST_MAX,fmaxf(BS_CINEMA_CONTRAST_MIN,g[BS_CINEMA_CONTRAST])) : 1.f,.seed=seed};
@@ -415,9 +409,7 @@ static const char *develop_plate(Negative *film,const float *g,bool has_print,ui
     free(printed.px);
     return "cannot allocate bloom optics";
   }
-  float star=g[BS_CINEMA_STAR]>=0.f ? fminf(BS_CINEMA_STAR_MAX,g[BS_CINEMA_STAR]) : fmaxf(0.f,g[BS_CINEMA_BLOOM]);
-  if ((g[BS_CINEMA_PYRAMID]>=1 || star>0.f) && (star>0.f || g[BS_CINEMA_VEIL]>0 || g[BS_CINEMA_COATING]>0) &&
-      !bs_stop(&f.aperture,p,g,film->stellar)) {
+  if (bs_has_stop(g) && !bs_stop(&f.aperture,p,g,film->stellar)) {
     free(f.light.px);
     free(printed.px);
     return "cannot allocate aperture";
@@ -429,10 +421,24 @@ static const char *develop_plate(Negative *film,const float *g,bool has_print,ui
   return NULL;
 }
 const char *bs_develop(Negative *film,const float *g,uint32_t seed) {
-  return develop_plate(film,g,false,seed);
+  return develop_plate(film,g,false,seed,NULL);
 }
-const char *bs_develop_print(Negative *film,const float *g,uint32_t seed) {
-  return develop_plate(film,g,true,seed);
+const char *bs_develop_print(Negative *film,const float *g,uint32_t seed,GradePlate *to) {
+  return develop_plate(film,g,true,seed,to);
+}
+typedef struct {
+  Raster src,dst;
+  float weight;
+  bool first,tagged;
+} Shutter;
+static void add_sample(void *ctx,unsigned y) {
+  const Shutter *s=ctx;
+  size_t at=(size_t)y*s->src.w;
+  for (size_t i=at;i<at+s->src.w;i++) {
+    V4 v=s->src.px[i];
+    if (!s->tagged) v.w=0; // Never integrate variance into the flare meter.
+    s->dst.px[i]=s->weight*v+(s->first ? (V4){0} : s->dst.px[i]);
+  }
 }
 const char *bs_expose(Negative *film,unsigned w,unsigned h,unsigned flags,float weight,
                       const float *backdrop) {
@@ -450,18 +456,13 @@ const char *bs_expose(Negative *film,unsigned w,unsigned h,unsigned flags,float 
     if (!p) return "cannot allocate Scene3D shutter";
     film->sample=(Raster){p,w,h}; film->sum=(Raster){p+n,w,h};
   }
-  V4 *src=film->sample.px,*dst=film->sum.px;
   if (film->traced) {
-    const char *err=pt_render(&film->scene,w,h,backdrop,(float *)src);
+    const char *err=pt_render(&film->scene,w,h,backdrop,(float *)film->sample.px);
     if (err) return err;
-  } else memcpy(src,backdrop,n*sizeof(V4));
+  } else memcpy(film->sample.px,backdrop,n*sizeof(V4));
   bool tagged=film->traced && film->scene.stellar;
   if (flags&1) film->stellar=false;
   film->stellar|=tagged;
-  for (size_t i=0;i<n;i++) {
-    V4 v=src[i];
-    if (!tagged) v.w=0; // Never integrate variance into the flare meter.
-    dst[i]=weight*v+((flags&1) ? (V4){0} : dst[i]);
-  }
+  bs_rows(h,add_sample,&(Shutter){film->sample,film->sum,weight,flags&1,tagged});
   return NULL;
 }

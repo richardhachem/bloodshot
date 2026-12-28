@@ -1,6 +1,6 @@
 #define _GNU_SOURCE
 #include "../mac/err_shared.h"
-#include "negative.h"
+#include "grade.h"
 #include "../mac/negative_exr.h"
 #include "../gpu/pathtrace_overrides.h"
 #include "../gpu/pathtrace_mat_ext_abi.h"
@@ -35,6 +35,7 @@ typedef struct {
   WGPUBuffer sum, output, params, canvas, plate, filtered, staging;
   uint32_t w, h;
   Routes routes;
+  Grade *grade;
 } Resources;
 static _Thread_local Resources devices[ChildMax+1];
 #define gpu (devices[selected])
@@ -93,6 +94,7 @@ static void reset(void) {
   drop_pictures();
   clear_pipelines();
   release_routes(&gpu.routes);
+  bs_grade_close(&gpu.grade);
   const WGPUBuffer bufs[] = {gpu.staging, gpu.filtered, gpu.plate, gpu.canvas,
                              gpu.sum, gpu.output, gpu.params};
   bs_canvas_release_wgpu(gpu.warp, gpu.pipeline, bufs,
@@ -184,12 +186,13 @@ static void draw(void *ctx, void *device, void *encoder, void *target,
   }
   bool print = frame.film.active &&
                (frame.params.flags & BS_CANVAS_RESOLVE_MASK) == BS_CANVAS_RESOLVE_MASK;
+  GradePlate plate = {.state = &gpu.grade, .device = device, .plate = gpu.plate};
   if (print) {
-    const char *error = bs_develop_print(&frame.film,frame.cinema,frame.params.seed);
+    const char *error = bs_develop_print(&frame.film,frame.cinema,frame.params.seed,&plate);
     if (error) { fail(error); return; }
   }
   WGPUQueue q = wgpuDeviceGetQueue(device);
-  if (print)
+  if (print && !plate.done)
     wgpuQueueWriteBuffer(q, gpu.plate, 0, frame.film.sample.px, 16ull * w * h);
   if (frame.deep) frame.params.flags |= BS_CANVAS_DEEP_OUT;
   wgpuQueueWriteBuffer(q, gpu.params, 0, &frame.params, sizeof frame.params);
@@ -516,7 +519,13 @@ uint64_t bloodshot_canvas_read_bgra(uint8_t *out, uint64_t n, uint32_t w,
                                        uint32_t h) {
   if (!out || !w || !h || (uint64_t)w * h > n / 4u)
     return fail("GPU canvas output BGRA slice too small");
-  bool ok = frame.finished && frame.w == w && frame.h == h &&
+  const bool finished = frame.finished && frame.w == w && frame.h == h;
+  if (finished && frame.grade &&
+      bs_grade_sheet(&(GradeSheet){.state = &gpu.grade, .device = gpu.device, .pixels = gpu.output,
+                                   .params = gpu.params, .w = w, .h = h,
+                                   .stride = frame.params.stride, .grade = frame.cinema}, out))
+    return 1;
+  bool ok = finished &&
             (frame.high
                  ? ui_gpu_read_pixels(high, out, n)
                  : blood_linux_read_pixels(frame.host, out, n)) == 4ull * w * h;
@@ -532,6 +541,7 @@ uint64_t bloodshot_canvas_read_rgba16(uint8_t *out, uint64_t n, uint32_t w,
       .grade = bs_canvas_has_grade(frame.grade, frame.params.grade),
       .fw = frame.w, .fh = frame.h, .w = w, .h = h, .seed = frame.params.seed,
       .instance = NULL, .device = gpu.device, .sum = gpu.sum,
+      .params = gpu.params, .state = &gpu.grade,
       .staging = &gpu.staging, .cinema = frame.cinema, .out = out, .n = n,
       .err = frame.error, .err_cap = sizeof frame.error});
 }

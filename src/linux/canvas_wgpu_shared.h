@@ -4,7 +4,7 @@
 #include "../gpu/cinema_abi.h"
 #include "../gpu/color_transfer_abi.h"
 #include "../mac/err_shared.h"
-#include "compute.h"
+#include "grade.h"
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -376,7 +376,8 @@ typedef struct {
   uint32_t fw, fh, w, h, seed;
   WGPUInstance instance;
   WGPUDevice device;
-  WGPUBuffer sum;
+  WGPUBuffer sum, params;
+  Grade **state;
   WGPUBuffer *staging;
   const float *cinema;
   uint8_t *out;
@@ -425,6 +426,11 @@ static inline uint64_t bs_canvas_read_rgba16(const BsCanvasReadRgba16Spec *s) {
                "cannot allocate 16-bit float canvas readback");
     return 0;
   }
+  if (s->grade && !s->film &&
+      bs_grade_sheet(&(GradeSheet){.state = s->state, .instance = s->instance, .device = s->device,
+                                   .pixels = s->sum, .params = s->params,
+                                   .w = s->w, .h = s->h, .grade = s->cinema}, rgba))
+    goto encode;
   WGPUQueue q = wgpuDeviceGetQueue(s->device);
   WGPUCommandEncoder enc =
       q ? wgpuDeviceCreateCommandEncoder(s->device, NULL) : NULL;
@@ -474,6 +480,7 @@ static inline uint64_t bs_canvas_read_rgba16(const BsCanvasReadRgba16Spec *s) {
       bs_err_set(s->err, s->err_cap, "CinemaGrade float post failed");
     return 0;
   }
+encode:
   for (uint64_t i = 0; i < pixels; ++i) {
     const float *px = rgba + (size_t)i * 4u;
     bs_encode_rgba16_linear(s->out + (size_t)i * 8u, px[0], px[1], px[2],

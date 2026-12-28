@@ -17,6 +17,7 @@ typedef struct {
 } Plane;
 static _Thread_local char diagnostic[BS_ERROR_CAP];
 static _Thread_local unsigned faults;
+// The high half of `n` counts encoders that still pass before the low half's failures.
 uint64_t bloodshot_gpu_fail_next_encoders(uint32_t n) {
   faults = n;
   return 1;
@@ -31,8 +32,9 @@ static bool reject(const char *msg) {
 bool bs_consume_fault(void) {
   if (!faults)
     return false;
-  faults--;
-  return true;
+  bool fail = faults < 0x10000u;
+  faults -= fail ? 1u : 0x10000u;
+  return fail;
 }
 static float unit(float a) { return fminf(1, fmaxf(0, a)); }
 static const float k_srgb_lin[256] = {
