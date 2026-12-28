@@ -34,6 +34,8 @@
 #include <webgpu/webgpu.h>
 #include <webgpu/wgpu.h>
 #include "../linux/compute.h"
+#include "../linux/gpu_cards.h"
+#include "../linux/shader_cache.h"
 #include "../mac/err_shared.h"
 #include "png_write.h"
 
@@ -252,6 +254,7 @@ static WGPUInstance win_create_instance(WGPUInstanceBackend backends,
 }
 static WGPUAdapter win_request_adapter(WGPUInstance instance, WGPUBackendType backend,
                                        char *err, size_t err_cap) {
+  if (bs_gpu_asked()) return bs_gpu_adapter(instance, backend, err, err_cap);
   WinRequest *r = calloc(1, sizeof *r);
   if (!r) {
     bs_err_set(err, err_cap, "cannot allocate a wgpu-native adapter request");
@@ -356,11 +359,11 @@ static WGPUDevice win_request_device(const WinCandidate *c, bool rays, bool rais
     return NULL;
   }
   WGPUDeviceDescriptor descriptor = WGPU_DEVICE_DESCRIPTOR_INIT;
-  const WGPUFeatureName feature = (WGPUFeatureName)WGPUNativeFeature_RayQuery;
-  if (rays) {
-    descriptor.requiredFeatures = &feature;
-    descriptor.requiredFeatureCount = 1;
-  }
+  WGPUFeatureName features[2];
+  descriptor.requiredFeatures = features;
+  if (rays) features[descriptor.requiredFeatureCount++] = (WGPUFeatureName)WGPUNativeFeature_RayQuery;
+  if (raise && bs_shader_cache_wanted(c->adapter))
+    features[descriptor.requiredFeatureCount++] = (WGPUFeatureName)WGPUNativeFeature_PipelineCache;
   WGPULimits limits = WGPU_LIMITS_INIT;
   if (raise) bs_raise(c->adapter, &limits);
   descriptor.requiredLimits = &limits;

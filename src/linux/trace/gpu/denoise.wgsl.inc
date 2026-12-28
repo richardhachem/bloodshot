@@ -72,9 +72,9 @@ fn surface(p:u32,at:vec2i)->array<vec4f,2> {
     let scale=max(.01,lum(g.tint));
     var cap=1.e30;
     if(f.history==0u && g.rough<0.) {cap=.08+2.*glum+sqrt(gw);}
-    let lobed=f.wide==0u && g.rough>=0. && g.rough<.5 && key.second>0.;
+    let lobed=f.wide==0u && g.rough>=0. && g.rough<.5;
     let unit2=select(0.,sq(f32(f.step)*f.cone*g.z),lobed);
-    let c2=select(0.,sq(key.second*sq(g.rough)),lobed);
+    let r4=select(0.,sq(sq(g.rough)),lobed);
     let size=vec2i(i32(f.width),i32(f.rows));
     var diffuse=Sum();
     var glossy=Sum();
@@ -85,8 +85,11 @@ fn surface(p:u32,at:vec2i)->array<vec4f,2> {
             let q=u32(b.y)*f.width+u32(b.x);
             if(keys[q].id!=key.id) {continue;}
             var lobe=1.;
-            if(lobed) {
-                let d2=f32(i*i+j*j)*unit2;
+            // The nearer reflection rules; where one ray missed, the other's does.
+            let far=keys[q].second;
+            let second=select(max(key.second,far),min(key.second,far),key.second>0. && far>0.);
+            if(lobed && second>0.) {
+                let d2=f32(i*i+j*j)*unit2;let c2=sq(second)*r4;
                 lobe=select(1./sq(1.+d2/max(1.e-12,c2)),0.,d2>19.*c2);
             }
             let h=surfaces[q];

@@ -6,6 +6,7 @@
 #include "packet.h"
 #include "tile_policy.h"
 #include "../mat_ext.h"
+#include "../../gpu_cards.h"
 #include "../../rows.h"
 #include <stdatomic.h>
 #include <stdio.h>
@@ -84,7 +85,8 @@ static const char kernels[]={
 
 enum { MapsOn=1, GlossOn=2, GlassOn=4, DetailOn=8, CoatOn=16, AirOn=32, DiOn=64, GridOn=128,
        PaneOn=256, StarOn=512, PaintOn=1024, LocalOn=2048, SkinOn=4096, FiberOn=8192, FuzzOn=16384, PomOn=32768, Paged=65536,
-           FireOn=131072, MediaOn=262144, QueryOn=524288, PrioOn=2097152, VolumeOn=4194304, Cache=12 };
+           FireOn=131072, MediaOn=262144, QueryOn=524288, FilmOn=1048576, PrioOn=2097152, VolumeOn=4194304,
+           MotionOn=8388608, Cache=12, HeadBytes=768 };
 typedef struct {
   uint64_t used;
   unsigned key;
@@ -170,10 +172,35 @@ static unsigned capability(const Exposure *e) {
         (m->finish.w==BS_DRAW_INSTANCE && (m->aux_maps.x || m->aux_maps.y || m->aux_maps.z)) ||
         (m->finish.w==BS_DRAW_REGOLITH && m->lamp.y)) key|=MapsOn;
   }
-  if (e->control&Generic) key|=Paged-1;
+  if (e->control&Generic) key|=(Paged-1)|MotionOn;
   if (e->media) key|=MediaOn;
   if (w->mediums) key|=VolumeOn;
+  if (e->film) key|=FilmOn;
   return key;
+}
+// What the shader's own traversal and moving transforms are for. A scene that holds
+// still under hardware ray queries leaves both out: a third of the compile time.
+static bool moves(const World *w,bool queries) {
+  for (unsigned j=0;j<w->count;j++) {
+    const Object *o=w->objects+j;
+    if (o->moves || o->canopy || o->m.close_origin.w!=0 || (queries && o->rope) ||
+        (w->bank->meshes[o->mesh].span.count&MotionBit)) return true;
+  }
+  return false;
+}
+// Monotonic wall clock, to size the next GPU submission under the OS watchdog
+// and to report how long a shader took. Never feeds sample indices, RNG, or pixel values.
+static double now_ms(void) {
+#ifdef _WIN32
+  LARGE_INTEGER freq,counter;
+  if (!QueryPerformanceFrequency(&freq) || freq.QuadPart<=0 || !QueryPerformanceCounter(&counter))
+    return NAN;
+  return ((double)counter.QuadPart/(double)freq.QuadPart)*1000.0;
+#else
+  struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC,&ts)!=0) return NAN;
+  return (double)ts.tv_sec*1000.0+(double)ts.tv_nsec*1e-6;
+#endif
 }
 // A bounded LRU of entry points. A generic spatial PSO may include grid
 // and DI code but must never issue or compile these passes on an empty grid.
@@ -197,19 +224,20 @@ static Kernels *compile(Compute *g,SharedCache *sc,unsigned key,bool seed,bool b
     const char *thermal=key&FireOn ? hearth : "const hasFire=false;fn sampleVolume(p:vec3f)->vec4f {return vec4f(0); }\n";
     const char *murk=key&VolumeOn ? volume : empty;
     const char *media_hdr=key&MediaOn ? "const hasMedia=true;\n" : "const hasMedia=false;\n";
+    const char *film_hdr=key&FilmOn ? "const hasFilm=true;\n" : "const hasFilm=false;\n";
     const char *header=key&Paged ? pages : tables;
     // WGSL wants its enable directives before any declaration.
     const char *walk=key&QueryOn ? query :
       "fn hardware(r:Ray,mask:u32,start:f32,end:f32)->Hit {return Hit(end,vec2f(0),none,none);}\n";
     size_t tlen=strlen(thermal),vlen=strlen(murk),mlen=strlen(media_hdr),hlen=strlen(header),wlen=strlen(walk);
-    char *source=malloc(640+tlen+vlen+mlen+hlen+wlen+sizeof kernels);
+    char *source=malloc(HeadBytes+tlen+vlen+mlen+hlen+wlen+sizeof kernels);
     if (!source) return NULL;
-    int n=snprintf(source,640,"%sconst hasQuery=%s;\nconst hasPrio=%s;\n",
-                   key&QueryOn ? "enable wgpu_ray_query;\n" : "",key&QueryOn ? "true" : "false",
-                   key&PrioOn ? "true" : "false");
+    int n=snprintf(source,HeadBytes,"%s%sconst hasQuery=%s;\nconst hasMotion=%s;\nconst hasPrio=%s;\n",
+                   key&QueryOn ? "enable wgpu_ray_query;\n" : "",film_hdr,key&QueryOn ? "true" : "false",
+                   key&MotionOn ? "true" : "false",key&PrioOn ? "true" : "false");
     for (unsigned i=0;i<sizeof flags/sizeof flags[0];i++) {
-      int written=snprintf(source+n,640-n,"const has%s=%s;\n",flags[i],key&(1u<<i) ? "true" : "false");
-      if (written<0 || n+written>=640) { free(source); return NULL; }
+      int written=snprintf(source+n,HeadBytes-n,"const has%s=%s;\n",flags[i],key&(1u<<i) ? "true" : "false");
+      if (written<0 || n+written>=HeadBytes) { free(source); return NULL; }
       n+=written;
     }
     size_t pos=(size_t)n;
@@ -224,12 +252,20 @@ static Kernels *compile(Compute *g,SharedCache *sc,unsigned key,bool seed,bool b
     memcpy(source+pos,walk,wlen);
     pos+=wlen;
     memcpy(source+pos,kernels,sizeof kernels);
-    WGPUComputePipeline (*make)(Compute *,const char *,const char *)=key&QueryOn ? bs_wgsl_queries : bs_wgsl;
-    bool ok=(p->path || (p->path=make(g,source,"trace"))!=NULL) &&
-            (!seed || p->seed || (p->seed=make(g,source,"seed"))!=NULL) &&
-            (!bake || p->bake || (p->bake=make(g,source,"bake"))!=NULL);
+    // The driver takes seconds for each, so compile only what this frame dispatches.
+    const char *entries[3];
+    WGPUComputePipeline *slots[3],made[3];
+    unsigned count=0;
+    if (!p->path) { entries[count]="trace"; slots[count++]=&p->path; }
+    if (seed && !p->seed) { entries[count]="seed"; slots[count++]=&p->seed; }
+    if (bake && !p->bake) { entries[count]="bake"; slots[count++]=&p->bake; }
+    double start=now_ms();
+    bool ok=bs_kernels(g,source,key&QueryOn,entries,made,count);
     free(source);
     if (!ok) return NULL;
+    for (unsigned j=0;j<count;j++) *slots[j]=made[j];
+    if (getenv("BLOODSHOT_GPU_INFO"))
+      fprintf(stderr,"trace: prepared variant=%u, %u entry points in %.1f s\n",key,count,(now_ms()-start)*1e-3);
   }
   if (!sc->tables.size) {
     size_t bytes;
@@ -243,20 +279,6 @@ static Kernels *compile(Compute *g,SharedCache *sc,unsigned key,bool seed,bool b
     if (!ok) return NULL;
   }
   return p;
-}
-// Monotonic wall clock used solely to size the next GPU submission under the
-// OS watchdog. Never feeds sample indices, RNG, or pixel values.
-static double now_ms(void) {
-#ifdef _WIN32
-  LARGE_INTEGER freq,counter;
-  if (!QueryPerformanceFrequency(&freq) || freq.QuadPart<=0 || !QueryPerformanceCounter(&counter))
-    return NAN;
-  return ((double)counter.QuadPart/(double)freq.QuadPart)*1000.0;
-#else
-  struct timespec ts;
-  if (clock_gettime(CLOCK_MONOTONIC,&ts)!=0) return NAN;
-  return (double)ts.tv_sec*1000.0+(double)ts.tv_nsec*1e-6;
-#endif
 }
 typedef struct {
   const Exposure *e;
@@ -281,6 +303,10 @@ static void unpack(void *ptr,unsigned y) {
     V4 glossy=s->split ? s->in[s->size+j].total : (V4){0};
     if (s->split && e->glossy) { e->output[at]=p->total; e->glossy[at]=glossy; }
     else e->output[at]=s->split ? p->total+glossy : p->total;
+    if (e->film) {
+      const Pixel *gp=s->in+s->size+j;
+      e->film[at]=s->split ? (PtFilm){gp->worst.w,sat(gp->next.w)} : (PtFilm){p->total.w,sat(p->second)};
+    }
     if (e->media) {
       const Pixel *mp=s->in+s->media+j;
       e->media[at]=(PtMedia){mp->total.xyz,mp->normal_z.xyz,mp->tint_rough.xyz};
@@ -542,7 +568,8 @@ const char *pt_gpu(Scene *s,Exposure *e,bool *active) {
   if (err) return refuse(err,force);
   Compute *g=bs_compute();
   if (!g->device || g->software) {
-    if (!force) {
+    // BLOODSHOT_GPU names a card, so failing to open it is an error too.
+    if (!force && (g->device || !bs_gpu_asked())) {
       if (!g->device) note_cpu_fallback("no hardware GPU adapter",g->error);
       else note_cpu_fallback("software adapter",g->adapter);
       return NULL;
@@ -558,6 +585,7 @@ const char *pt_gpu(Scene *s,Exposure *e,bool *active) {
   Layout wide;
   if (g->queries && !pt_layout(e,g->storage,true,&wide)) {
     unsigned hard=key|(wide.paged ? Paged : 0)|(pt_split(e->world) ? QueryOn : 0);
+    if (moves(e->world,hard&QueryOn)) hard|=MotionOn;
     err=trace(g,s->device,hard,e,&wide);
     if (!err) { *active=true; return NULL; }
     // Lost devices and full memory also fail below, with their own message.
@@ -567,6 +595,7 @@ const char *pt_gpu(Scene *s,Exposure *e,bool *active) {
     g->error[0]=0;
   }
   if (layout.paged) key|=Paged;
+  if (moves(e->world,false)) key|=MotionOn;
   err=trace(g,s->device,key,e,&layout);
   *active=!err;
   if (err && out_of_memory(g)) {

@@ -2,6 +2,7 @@
 // vec3/u32 pairs); both implementations use the same bounds and tie order.
 #include "packet4.h"
 #include "sampling.h"
+#include "../rows.h"
 
 static _Thread_local uint32_t cov_key;
 void pt_set_coverage_key(uint32_t key) { cov_key=key; }
@@ -43,7 +44,22 @@ static inline unsigned bin(Box b,unsigned k,float scale,float base) {
   if (!isfinite(x)) return x>0 ? Bins-1 : 0;
   return (unsigned)bound(x,0,Bins-1);
 }
-static void split(Tree *t,const Box *boxes,unsigned node,unsigned first,unsigned n,unsigned depth) {
+// A subtree left for later, when large meshes are split on several cores.
+typedef struct {
+  unsigned node,first,n,depth;
+  Tree tree;
+} Branch;
+typedef struct {
+  Tree *tree;
+  const Box *boxes;
+  unsigned leaf,count,capacity; // Ranges of at most leaf triangles become branches.
+  Branch *list;
+} Crown;
+static void split(Tree *t,const Box *boxes,unsigned node,unsigned first,unsigned n,unsigned depth,Crown *crown) {
+  if (crown && n<=crown->leaf && crown->count<crown->capacity) {
+    crown->list[crown->count++]=(Branch){node,first,n,depth,{0}};
+    return;
+  }
   uint32_t *ids=t->order+first;
   Box box=empty_box(), c=empty_box();
   for (unsigned j=0;j<n;j++) {
@@ -104,8 +120,62 @@ static void split(Tree *t,const Box *boxes,unsigned node,unsigned first,unsigned
   out->count=0;
   out->start=t->used;
   t->used+=2;
-  split(t,boxes,out->start,first,mid,depth+1);
-  split(t,boxes,out->start+1,first+mid,n-mid,depth+1);
+  unsigned next=out->start;
+  split(t,boxes,next,first,mid,depth+1,crown);
+  split(t,boxes,next+1,first+mid,n-mid,depth+1,crown);
+}
+static void grow(void *ptr,unsigned j) {
+  Crown *c=ptr;
+  Branch *b=c->list+j;
+  b->tree=(Tree){.nodes=malloc((2ull*b->n-1)*sizeof(Node)),.order=c->tree->order,.used=1};
+  if (b->tree.nodes) split(&b->tree,c->boxes,0,b->first,b->n,b->depth,NULL);
+}
+// Lays the nodes out as one core would have: a node, its left side, its right side.
+static void graft(const Crown *c,const Node *top,Node *out,unsigned from,unsigned to,uint32_t *used,unsigned *next) {
+  if (*next<c->count && c->list[*next].node==from) {
+    const Tree *t=&c->list[(*next)++].tree;
+    uint32_t shift=*used-1;
+    for (uint32_t k=0;k<t->used;k++) {
+      Node *n=out+(k ? shift+k : to);
+      *n=t->nodes[k];
+      if (!n->count) n->start+=shift;
+    }
+    *used+=t->used-1;
+    return;
+  }
+  out[to]=top[from];
+  if (top[from].count) return;
+  uint32_t at=out[to].start=*used;
+  *used+=2;
+  graft(c,top,out,top[from].start,at,used,next);
+  graft(c,top,out,top[from].start+1,at+1,used,next);
+}
+static bool split_wide(Tree *t,const Box *boxes,uint32_t n) {
+  enum { Branches=256 };
+  Crown c={.tree=t,.boxes=boxes,.leaf=n/64,.capacity=Branches,.list=calloc(Branches,sizeof(Branch))};
+  Node *out=c.list ? malloc((2ull*n-1)*sizeof(Node)) : NULL;
+  bool ok=out!=NULL;
+  if (ok) {
+    split(t,boxes,0,0,n,0,&c);
+    bs_rows(c.count,grow,&c);
+    for (unsigned j=0;j<c.count;j++) ok=ok && c.list[j].tree.nodes;
+  }
+  if (ok) {
+    uint32_t used=1;
+    unsigned next=0;
+    graft(&c,t->nodes,out,0,0,&used,&next);
+    free(t->nodes);
+    t->nodes=out;
+    t->used=used;
+  } else {
+    free(out);
+    // The order may have changed, so start over.
+    for (uint32_t j=0;j<n;j++) t->order[j]=j;
+    t->used=1;
+  }
+  if (c.list) for (unsigned j=0;j<c.count;j++) free(c.list[j].tree.nodes);
+  free(c.list);
+  return ok;
 }
 
 void pt_free_tree(Tree *t) {
@@ -121,7 +191,8 @@ bool pt_build(Tree *t,const Box *boxes,uint32_t n) {
   if (!t->nodes || !t->order) { pt_free_tree(t); return false; }
   for (unsigned j=0;j<n;j++)
     t->order[j]=j;
-  split(t,boxes,0,0,n,0);
+  enum { Wide=1<<15 }; // Fewer triangles take a few milliseconds.
+  if (n<Wide || !split_wide(t,boxes,n)) split(t,boxes,0,0,n,0,NULL);
   return true;
 }
 

@@ -424,15 +424,15 @@ priv fn encode_png_rgba16_le_in_place(move raw: buf<u8>, w: u32, h: u32) -> Vec<
     finish_png_rgba16(w, h, std.buf.slice<u8>(raw, 0, filtered_len))
 }
 
-priv fn write_staged_png_bytes(bytes: Vec<u8>, out_path: str) needs { std.sys.Fs } fails { Error } {
-    let tmp = staged_png_path(out_path, "16-bit PNG")?
+priv fn write_staged_png_bytes(bytes: Vec<u8>, out_path: str, label: str = "16-bit PNG") needs { std.sys.Fs } fails { Error } {
+    let tmp = staged_png_path(out_path, label)?
     let saved = try {
         std.sys.Fs.write(tmp, bytes)?
         true
     } catch {
         std.sys.IoError { .. } => false
     }
-    publish_staged_png(saved, tmp, out_path, "16-bit PNG")?
+    publish_staged_png(saved, tmp, out_path, label)?
 }
 
 /// Writes tightly packed straight-alpha 16-bit RGBA samples (`w * h * 4` `u16` values)

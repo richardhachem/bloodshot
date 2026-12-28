@@ -1,0 +1,77 @@
+/// The graphics cards of this PC and the one that `BLOODSHOT_GPU` asks for
+/// (`src/linux/gpu_cards.c` on Linux and Windows, `src/mac/gpu_cards_mac.m`).
+namespace bloodshot
+
+/// One card. `index` follows the PCI address, so it stays the same between runs and matches
+/// `nvidia-smi` on a PC with only NVIDIA cards.
+@derive(std.Json)
+priv struct GpuCard {
+    priv index: u32
+    priv name: str
+    /// `domain:bus:device.function`, or `.None` when the driver does not say.
+    priv pci_address: Option<str>
+    priv memory_bytes: u64
+    priv driver: str
+    /// The driver's id for this card, as 32 hex digits.
+    priv uuid: Option<str>
+    /// Used when `BLOODSHOT_GPU` is not set.
+    priv is_default: bool
+    /// Chosen by `BLOODSHOT_GPU`.
+    priv is_selected: bool
+}
+
+@derive(std.Json)
+priv struct GpuCardList {
+    priv gpus: Vec<GpuCard>
+}
+
+/// Every hardware card once, in PCI order. Software renderers are left out.
+priv fn list_gpu_cards() -> Vec<GpuCard> needs { Host } {
+    let cards: Vec<GpuCard> = []
+    let index = 0u32
+    while true {
+        let numbers = Vec.filled<u64>(3, 0u64)
+        let text = Vec.filled<u8>(1024, 0u8)
+        if index.to_u64() >= Host.gpu_card(index, mut numbers, mut text) { break }
+        let len = 0u64
+        while len < text.len() && text[len] != 0u8 { len += 1 }
+        let lines = std.text.from_utf8_lossy(text.view_of()[0..len]).split("\n")
+        cards.push(GpuCard {
+            index
+            name: lines[0].clone()
+            pci_address: if lines[1].is_empty() { .None } else { .Some(lines[1].clone()) }
+            memory_bytes: numbers[0]
+            driver: lines[2].clone()
+            uuid: if lines[3].is_empty() { .None } else { .Some(lines[3].clone()) }
+            is_default: numbers[1] != 0
+            is_selected: numbers[2] != 0
+        })
+        index += 1u32
+    }
+    cards
+}
+
+/// Fails when `BLOODSHOT_GPU` names no card of this PC, or several. Also makes NVENC in
+/// child processes use the asked card.
+priv fn check_gpu_choice() needs { Host } fails { Error } {
+    let text = Vec.filled<u8>(HOST_ERR_CAP, 0u8)
+    let n = Host.gpu_check(mut text)
+    if n != 0 { fail err(ErrorKind.Host, std.text.from_utf8_lossy(text.view_of()[0..n])) }
+}
+
+/// `--gpus` and `bloodshot gpus`: prints the cards, then reports a bad `BLOODSHOT_GPU`.
+pub fn print_gpu_cards(json: bool) needs { Host, std.sys.Stdio } fails { Error } {
+    let cards = list_gpu_cards()
+    if json {
+        println_out(std.json.encode(GpuCardList { gpus: cards }))?
+    } else if cards.is_empty() {
+        println_out("No graphics card with a driver. Bloodshot traces on the CPU.")?
+    } else {
+        for c in cards {
+            let mark = if c.is_selected { "  BLOODSHOT_GPU" } else if c.is_default { "  default" } else { "" }
+            let slot = c.pci_address ?? "-"
+            println_out("${c.index}  ${c.name}  $slot  ${c.memory_bytes / 1_048_576} MiB  driver ${c.driver}$mark")?
+        }
+    }
+    check_gpu_choice()?
+}

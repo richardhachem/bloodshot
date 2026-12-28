@@ -213,6 +213,46 @@ priv fn run_cli_stills<Rig: Painter>(
     }
 }
 
+/// Draws small pictures and drops them: a shader depends on what a shot holds, not on its size.
+priv fn run_cli_warm<Rig: Painter>(
+    scene: Scene<Rig>, spec: CanvasSpec, blur: BlurConfig, shutter_ranges: [ShutterRange], at: str,
+) needs { std.sys.Stdio, std.sys.Clock, ui.WindowHost, Host, TextHost } fails { Error } {
+    let total = total_frames_for(scene.duration_ns, spec.fps)
+    let frames: Vec<u64> = []
+    if at != "0ms" || scene.tl.beats.is_empty() {
+        frames = pick_frames(at, spec.fps, total)?
+    } else {
+        for i in 0..scene.tl.beats.len() {
+            let from = scene.tl.beats[i].at_ns
+            let to = if i + 1 < scene.tl.beats.len() { scene.tl.beats[i + 1].at_ns } else { scene.duration_ns }
+            // The start of a beat can still show the shot before it, so look at its middle too.
+            for t_ns in [from, from + (to - from) / 2] {
+                let frame = ns_to_frame(t_ns, spec.fps)
+                if frame < total && (frames.is_empty() || frames[frames.len() - 1] != frame) { frames.push(frame) }
+            }
+        }
+    }
+    let small = CanvasSpec {
+        width_px: EvenPx(std.num.max<u32>(spec.width_px / 16 * 2, 16)), height_px: EvenPx(std.num.max<u32>(spec.height_px / 16 * 2, 16))
+        scale: BackingScale.OneX, ..spec
+    }
+    let started = std.sys.Clock.now()
+    let reader = SceneReader.open(scene, small)?
+    let problem: Option<Error> = try {
+        let pixels = std.buf.filled<u8>(small.frame_bytes(), 0u8)
+        for frame in frames {
+            let dst = std.buf.slice_mut<u8>(mut pixels, 0, small.frame_bytes())
+            reader.read_bgra(scene, frame, blur_for_frame(blur, shutter_ranges, frame), mut dst)?
+        }
+        .None
+    } catch {
+        e => .Some(e)
+    }
+    reader.close()
+    if problem is .Some(failure) { fail failure }
+    println_out("warm: ${frames.len()} frames in ${(std.sys.Clock.now() - started) / 1_000_000} ms")?
+}
+
 priv fn run_cli_render<Rig: Painter>(
     scene: Scene<Rig>, spec: CanvasSpec, blur: BlurConfig, shutter_ranges: [ShutterRange], resolved: ResolvedPreset,
     opts_cli: FilmCli, render_path: str, no_audio: bool, audio_copy: Option<str>,
@@ -332,6 +372,11 @@ pub fn run_scene_cli<Rig: Painter>(scene: Scene<Rig>, move opts_cli: FilmCli) ->
             run_view_worker(scene, vw.0, vw.1)?
             return 0u8
         }
+        if opts_cli.gpus {
+            print_gpu_cards(opts_cli.json)?
+            return 0u8
+        }
+        check_gpu_choice()?
         if opts_cli.views is .Some(_) && !stray_is_set(opts_cli.stills) {
             fail err(ErrorKind.Cli,"--views requires --stills")
         }
@@ -485,6 +530,11 @@ pub fn run_scene_cli<Rig: Painter>(scene: Scene<Rig>, move opts_cli: FilmCli) ->
         if opts_cli.beats is .Some(beats_dir) && beats_dir.len > 0 {
             let summary = render_beats(scene, spec, beats_dir)?
             println_out(summary)?
+            return 0u8
+        }
+
+        if opts_cli.warm {
+            run_cli_warm(scene, spec, blur, shutter_ranges.view_of(), opts_cli.at)?
             return 0u8
         }
 

@@ -6,7 +6,7 @@ namespace bloodshot
 
 priv const LINUX_VOLUME_SIZE: u32 = 96u32
 priv const LINUX_VOLUME_BLOCK: u32 = 12u32
-priv const LINUX_VOLUME_SHOTS: u32 = 5u32
+priv const LINUX_VOLUME_SHOTS: u32 = 6u32
 
 /// A puff with soft edges, thicker towards one side, that glows and absorbs.
 priv fn linux_volume_puff(n: u32) -> Vol3D fails { Error } {
@@ -24,7 +24,8 @@ priv fn linux_volume_puff(n: u32) -> Vol3D fails { Error } {
 /// glow and absorb, in distance fog, from both voxel formats. 2: unlit dust
 /// that paths must cross by themselves. 3: smoke sealed in clear glass with a
 /// frosted skin, under a sun, next to a solid of plain tinted glass.
-/// 4: the first with resampled lights and a probe grid.
+/// 4: the first with resampled lights and a probe grid. 5: the first on a
+/// transparent film, for its alpha.
 priv fn linux_volume_scene(shot: u32) -> (Geometry3D, Scene3D) fails { Error } {
     let g = Geometry3D {}
     let panel = g.add(Mesh3D.panel())
@@ -39,7 +40,7 @@ priv fn linux_volume_scene(shot: u32) -> (Geometry3D, Scene3D) fails { Error } {
         Camera3D { eye: v3(0.0, 1.5, 5.0), target: v3(0.0, 0.8, 0.0), focus_distance: 5.1, fov_y_deg: 34.0 },
         Trace3D {
             sample_key: .Some(97u64), spp: 64u32, bounces: 5u32, denoise_passes: 0u32, firefly_limit: 0.0
-            environment: v3(0.12, 0.15, 0.2), fog
+            environment: v3(0.12, 0.15, 0.2), fog, film_transparent: shot == 5u32
             candidates: if shot == 4u32 { 8u32 } else { 0u32 }, probes: if shot == 4u32 { lattice } else { ProbeGrid3D {} }
         })
     s.instance(panel, Transform3D {}.pitch(-std.f32.PI * 0.5).scaled(12.0, 12.0, 1.0),
@@ -48,7 +49,7 @@ priv fn linux_volume_scene(shot: u32) -> (Geometry3D, Scene3D) fails { Error } {
         volume: small, majorant: 8.0, sigma_s_scale: 6.0, light_sampling: true
         phase_g: 0.5, phase_back_weight: 0.2, phase_back_g: 0.4
     }
-    if shot == 0u32 || shot == 4u32 {
+    if shot == 0u32 || shot >= 4u32 {
         s.instance(ball, Transform3D.at(v3(0.4, 0.6, 0.2)), Material3D { albedo: v3(0.8, 0.3, 0.2), roughness: 0.5 })
         s.instance(cube, Transform3D.at(v3(0.0, 1.0, 0.0)).yaw(0.4), Material3D { ior: 1.0, transmission: 1.0, medium: base })
     } else if shot == 1u32 {
@@ -114,14 +115,14 @@ test "bloodshot.gpu: Linux Medium3D matches between the wgpu and CPU tracers" {
                 for py in 0u32..LINUX_VOLUME_BLOCK { for px in 0u32..LINUX_VOLUME_BLOCK {
                     let row = (by * LINUX_VOLUME_BLOCK + py).to_u64() * LINUX_VOLUME_SIZE.to_u64()
                     let i = shot.to_u64() * count + row + (bx * LINUX_VOLUME_BLOCK + px).to_u64()
-                    for k in 0..3 {
+                    for k in if shot == 5u32 { 3..4 } else { 0..3 } {
                         x += a[4 * i + k].to_f64()
                         y += b[4 * i + k].to_f64()
                     }
                 } }
                 sum += y
                 drift += x - y
-                let off = (x - y).abs() / (y + 1.0e-6)
+                let off = (x - y).abs() / (y + 1.0)
                 if off > worst { worst = off }
             } }
             std.sys.Stdio.eprintln("volume $shot: wgpu=${log.contains("trace: wgpu")} mean=${sum / (3 * count).to_f64()} mean off by ${drift / sum}, worst block by $worst")

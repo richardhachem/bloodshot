@@ -356,6 +356,7 @@ uint64_t bloodshot_canvas_begin(uint64_t av, uint32_t blur, float weight,
   if (av)
     return fail("video export goes through ffmpeg");
   frame.error[0] = 0;
+  if (!bs_gpu_ready(frame.error, sizeof frame.error)) return 0;
   frame.drawn = frame.ready = false;
   frame.finished = frame.film.traced = false;
   frame.exr_handle = 0;

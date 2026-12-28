@@ -8,7 +8,7 @@
 #include "stages.h"
 
 typedef struct {
-  Raster src,dst,light,tail;
+  Raster src,dst,light,tail,cover;
   Stop aperture;
   const float *g;
   float falloff,contrast;
@@ -294,6 +294,33 @@ static bool glow(Print *f) {
   gaussian(f->tail,data+2*n,tsigma);
   return true;
 }
+typedef struct {
+  float gain,flicker,subtractive,stock,warmth,toe,toe_warmth;
+} Tone;
+static V print_tone(const Print *f,Tone t,V c) {
+  V exposed=c/t.gain;
+  if (t.flicker!=1.f) exposed*=t.flicker;
+  if (t.subtractive>0.f) exposed=neg_subtractive_dye(exposed,t.subtractive);
+  V view=f->g[BS_CINEMA_AGX_OCIO]>0.5f ? agx_ocio(exposed,f->contrast) : agx(exposed,f->contrast);
+  if (t.stock>0) view=mix(view,release_print(view),t.stock);
+  if (t.warmth!=0.f || t.toe>0.f) view=neg_print_chemistry(view,t.warmth,t.toe,t.toe_warmth);
+  return view;
+}
+// Print a pixel of a transparent plate as premultiplied display light and its alpha.
+// `body` is the traced light, `glow` what the lens spread over it, `cov` (hit, opacity).
+// The tone curve bends light, not coverage: take the body at full strength, print it,
+// then scale it back by the area it covers, or every soft edge would grow a fringe.
+// Straight alpha cannot store light without coverage, so highlights on clear glass and
+// the glow around a lamp bring as much alpha as they are bright.
+static V4 print_cut(const Print *f,Tone t,V body,V glow,V cov) {
+  float hit=sat(cov.x),opacity=lo(sat(cov.y),hit);
+  if (hit<1.e-4f) { glow+=body; body=rgb(0); hit=opacity=0; }
+  V out=peak(glow)>0 ? clip(print_tone(f,t,glow)-print_tone(f,t,rgb(0))) : rgb(0);
+  if (!(hit>0)) return (V4){out.x,out.y,out.z,peak(out)};
+  V in=clip(print_tone(f,t,body/hit+glow));
+  V view=hit*in+(1-hit)*out;
+  return (V4){view.x,view.y,view.z,sat(hi(opacity,hit*peak(in))+(1-hit)*peak(out))};
+}
 static void develop(void *ptr,unsigned y) {
   Print *f=ptr;
   Raster p=f->src;
@@ -332,14 +359,22 @@ static void develop(void *ptr,unsigned y) {
     float sy=warped ? (sv*p.h-.5f) : (float)y;
     size_t i=(size_t)y*p.w+x;
     V centre=warped ? bs_finite_rgb(field(p,sx,sy).xyz) : p.px[i].xyz,c=centre;
+    const bool cut=f->cover.px!=NULL;
+    V cov=!cut ? rgb(1) : warped ? field(f->cover,sx,sy).xyz : f->cover.px[i].xyz;
     if (g[BS_CINEMA_DIFFUSION]>0) {
       float d=lo(.76f,.51f*p.h/1080);
       V h=field(p,sx-d,sy-d).xyz+field(p,sx-d,sy+d).xyz+field(p,sx+d,sy-d).xyz+field(p,sx+d,sy+d).xyz;
       c=mix(c,h*.25f,fminf(1.f,g[BS_CINEMA_DIFFUSION]));
+      if (cut) {
+        V k=field(f->cover,sx-d,sy-d).xyz+field(f->cover,sx-d,sy+d).xyz+
+            field(f->cover,sx+d,sy-d).xyz+field(f->cover,sx+d,sy+d).xyz;
+        cov=mix(cov,k*.25f,fminf(1.f,g[BS_CINEMA_DIFFUSION]));
+      }
     }
     if (mtf>0.f || csoft>0.f) {
       float sig=(mtf+csoft*r2)*wscale;
       if (sig>.01f) c=neg_mtf_soften(p,sx,sy,c,sig);
+      if (sig>.01f && cut) cov=neg_mtf_soften(f->cover,sx,sy,cov,sig);
     }
     if (g[BS_CINEMA_CA]>0) {
       float k=fminf(BS_CINEMA_CA_DEVICE_MAX,g[BS_CINEMA_CA])/fmaxf(1.e-6f,hypotf(dx,dy));
@@ -348,13 +383,15 @@ static void develop(void *ptr,unsigned y) {
       if (isfinite(a) && isfinite(b)) {
         c.x=fmaxf(0,c.x+field(p,sx-a,sy-b).x-centre.x);
         c.z=fmaxf(0,c.z+field(p,sx+a,sy+b).z-centre.z);
+        if (cut) cov=vmax(cov,vmax(field(f->cover,sx-a,sy-b).xyz,field(f->cover,sx+a,sy+b).xyz));
       }
     }
     if (g[BS_CINEMA_AMB_STRENGTH]>0) {
       float d=(sq((u-g[BS_CINEMA_AMB_U])*aspect)+sq(v-g[BS_CINEMA_AMB_V]))/
           sq(fminf(BS_CINEMA_AMB_RADIUS_MAX,fmaxf(BS_CINEMA_AMB_RADIUS_MIN,g[BS_CINEMA_AMB_RADIUS])));
-      c+=load3(g+BS_CINEMA_AMB_R)*g[BS_CINEMA_AMB_STRENGTH]*expf(-d)*(1-clip(c));
+      c+=load3(g+BS_CINEMA_AMB_R)*g[BS_CINEMA_AMB_STRENGTH]*expf(-d)*(cut ? vmax(rgb(0),cov.y-clip(c)) : 1-clip(c));
     }
+    const V body=c;
     bool sep_hal=isfinite(g[BS_CINEMA_HAL_THRESHOLD]) && g[BS_CINEMA_HAL_THRESHOLD]>0.f;
     if (f->tail.px) {
       float a=(sx+.5f)*.25f-.5f,b=(sy+.5f)*.25f-.5f;
@@ -371,12 +408,9 @@ static void develop(void *ptr,unsigned y) {
       c+=a.xyz*g[BS_CINEMA_BLOOM]+red*(g[BS_CINEMA_HALATION]*stain);
     }
     if (f->aperture.spread.px) c+=bs_diffraction(&f->aperture,su,sv,g);
-    V exposed=c/sq(1+f->falloff*r2);
-    if (fg!=1.f) exposed*=fg;
-    if (ssat>0.f) exposed=neg_subtractive_dye(exposed,ssat);
-    V view=g[BS_CINEMA_AGX_OCIO]>0.5f ? agx_ocio(exposed,f->contrast) : agx(exposed,f->contrast);
-    if (stock>0) view=mix(view,release_print(view),stock);
-    if (pw!=0.f || tl>0.f) view=neg_print_chemistry(view,pw,tl,tw);
+    const Tone tone={sq(1+f->falloff*r2),fg,ssat,stock,pw,tl,tw};
+    if (cut) { f->dst.px[i]=print_cut(f,tone,body,vmax(c-body,rgb(0)),cov); continue; }
+    V view=print_tone(f,tone,c);
     f->dst.px[i]=(V4){view.x,view.y,view.z,1};
   }
 }
@@ -390,7 +424,9 @@ static const char *develop_plate(Negative *film,const float *g,bool has_print,ui
   Raster p=film->sum,printed={0};
   float prefix[BS_CINEMA_SLOTS];
   // The linear negative gets one dispersion, one halation and one set of spikes.
-  if (has_print && (g[BS_PRINT_CA]>0.f || g[BS_PRINT_HALATION]>0.f || g[BS_PRINT_DIFFRACTION]>0.f)) {
+  const bool optics=has_print && (g[BS_PRINT_CA]>0.f || g[BS_PRINT_HALATION]>0.f || g[BS_PRINT_DIFFRACTION]>0.f);
+  if (optics && film->transparent) return "Scene3D film_transparent cannot pass through print optics";
+  if (optics) {
     memcpy(prefix,g,sizeof prefix);
     if (g[BS_PRINT_CA]>0.f) prefix[BS_CINEMA_CA]=0.f;
     if (g[BS_PRINT_HALATION]>0.f) prefix[BS_CINEMA_HALATION]=0.f;
@@ -399,11 +435,13 @@ static const char *develop_plate(Negative *film,const float *g,bool has_print,ui
     if (printed.px) p=printed;
     g=prefix;
   }
-  if (to && (to->done=bs_grade_plate(to,p,film->stellar,g,seed))) {
+  // grade.wgsl prints opaque plates only.
+  if (to && !film->transparent && (to->done=bs_grade_plate(to,p,film->stellar,g,seed))) {
     free(printed.px);
     return NULL;
   }
   Print f={.src=p,.dst=film->sample,.g=g,.falloff=1.f/sqrtf(1.f-fminf(BS_CINEMA_VIGNETTE_MAX,fmaxf(0.f,g[BS_CINEMA_VIGNETTE])))-1.f,
+           .cover=film->transparent ? film->cover : (Raster){0},
            .contrast=g[BS_CINEMA_CONTRAST]>0 ?
                fminf(BS_CINEMA_CONTRAST_MAX,fmaxf(BS_CINEMA_CONTRAST_MIN,g[BS_CINEMA_CONTRAST])) : 1.f,.seed=seed};
   if ((g[BS_CINEMA_BLOOM]>0 || g[BS_CINEMA_HALATION]>0) && !glow(&f)) {
@@ -428,7 +466,8 @@ const char *bs_develop_print(Negative *film,const float *g,uint32_t seed,GradePl
   return develop_plate(film,g,true,seed,to);
 }
 typedef struct {
-  Raster src,dst;
+  Raster src,dst,cover;
+  const float *hit;
   float weight;
   bool first,tagged;
 } Shutter;
@@ -437,6 +476,7 @@ static void add_sample(void *ctx,unsigned y) {
   size_t at=(size_t)y*s->src.w;
   for (size_t i=at;i<at+s->src.w;i++) {
     V4 v=s->src.px[i];
+    if (s->hit) s->cover.px[i]=s->weight*(V4){s->hit[i],v.w}+(s->first ? (V4){0} : s->cover.px[i]);
     if (!s->tagged) v.w=0; // Never integrate variance into the flare meter.
     s->dst.px[i]=s->weight*v+(s->first ? (V4){0} : s->dst.px[i]);
   }
@@ -444,8 +484,9 @@ static void add_sample(void *ctx,unsigned y) {
 const char *bs_expose(Negative *film,unsigned w,unsigned h,unsigned flags,float weight,
                       const float *backdrop) {
   bool active=film->traced || backdrop;
+  bool transparent=film->traced && film->scene.transparent;
   if (!(flags&1) && (active!=film->active ||
-      (active && (film->sum.w!=w || film->sum.h!=h))))
+      (active && (film->sum.w!=w || film->sum.h!=h || film->transparent!=transparent))))
     return "keep a consistent linear plate throughout the shutter";
   if (!active) { film->active=false; return NULL; }
   if (flags&1) bs_stage_frame();
@@ -458,13 +499,19 @@ const char *bs_expose(Negative *film,unsigned w,unsigned h,unsigned flags,float 
     if (!p) return "cannot allocate Scene3D shutter";
     film->sample=(Raster){p,w,h}; film->sum=(Raster){p+n,w,h};
   }
+  if (transparent && (!film->hit || film->cover.w!=w || film->cover.h!=h)) {
+    V4 *p=realloc(film->cover.px,n*sizeof(V4)+n*sizeof(float));
+    if (!p) return "cannot allocate Scene3D film alpha";
+    film->cover=(Raster){p,w,h}; film->hit=(float *)(p+n);
+  }
+  film->transparent=transparent;
   if (film->traced) {
-    const char *err=pt_render(&film->scene,w,h,backdrop,(float *)film->sample.px);
+    const char *err=pt_render(&film->scene,w,h,backdrop,(float *)film->sample.px,transparent ? film->hit : NULL);
     if (err) return err;
   } else memcpy(film->sample.px,backdrop,n*sizeof(V4));
   bool tagged=film->traced && film->scene.stellar;
   if (flags&1) film->stellar=false;
   film->stellar|=tagged;
-  bs_rows(h,add_sample,&(Shutter){film->sample,film->sum,weight,flags&1,tagged});
+  bs_rows(h,add_sample,&(Shutter){film->sample,film->sum,film->cover,transparent ? film->hit : NULL,weight,flags&1,tagged});
   return NULL;
 }

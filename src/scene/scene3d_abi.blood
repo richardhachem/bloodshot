@@ -327,6 +327,7 @@ priv const FOG_AIR_HEIGHT_FALLOFF: u64 = INST_FUZZ + 2
 priv const FOG_AIR_BASE_Y: u64 = INST_FUZZ + 3
 priv const FOG_AIR_LOOP_HZ: u64 = INST_SURFACE
 priv const FOG_AIR_FIREFLY: u64 = INST_SURFACE + 1
+priv const FOG_FILM_TRANSPARENT: u64 = INST_SURFACE + 2
 
 // Reuse the affine bases and map defaults, then clear the control, media
 // and OpenPBR rows before filling the field-specific slots.

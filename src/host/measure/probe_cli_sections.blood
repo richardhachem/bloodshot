@@ -329,12 +329,17 @@ priv fn probe_env_json() -> str {
         }),
         probe_env_item(ProbeEnvItem {
             name: "BLOODSHOT_NO_CACHE", values: "non-empty != 0", def_val: "0", scope: "cache",
-            desc: "Disables persistent Metal pipeline cache.",
+            desc: "Disables persistent Metal and Vulkan pipeline caches.",
         }),
         probe_env_item(ProbeEnvItem {
             name: "BLOODSHOT_METAL_CACHE", values: "directory path",
             def_val: "XDG_CACHE_HOME/bloodshot/metal or ~/.cache/bloodshot/metal", scope: "cache",
             desc: "Overrides Metal pipeline cache directory.",
+        }),
+        probe_env_item(ProbeEnvItem {
+            name: "BLOODSHOT_VULKAN_CACHE", values: "directory path",
+            def_val: "XDG_CACHE_HOME, LOCALAPPDATA (Windows) or ~/.cache, then bloodshot/vulkan", scope: "cache",
+            desc: "Overrides Vulkan pipeline cache directory. Needs the source build of wgpu-native.",
         }),
         probe_env_item(ProbeEnvItem {
             name: "BLOODSHOT_NO_BLAS_CACHE", values: "non-empty != 0", def_val: "0", scope: "cache",
@@ -375,6 +380,10 @@ priv fn probe_env_json() -> str {
         probe_env_item(ProbeEnvItem {
             name: "BLOODSHOT_GPU_DENOISE", values: "0|1", def_val: "1, or 0 on Windows", scope: "pathtrace",
             desc: "Denoises plates that wgpu traced on the GPU (1) or on the CPU (0).",
+        }),
+        probe_env_item(ProbeEnvItem {
+            name: "BLOODSHOT_GPU", values: "index or part of a name or PCI address", def_val: "unset", scope: "linux,windows",
+            desc: "Chooses the graphics card; `bloodshot gpus` lists them. A missing card or several matches is an error.",
         }),
         probe_env_item(ProbeEnvItem {
             name: "BLOODSHOT_WGPU_BACKEND", values: "auto|vulkan|d3d12", def_val: "auto", scope: "windows",

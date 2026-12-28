@@ -156,6 +156,9 @@ priv fn capture_plate<Rig: Painter>(
     }
     current.patch.check()?
     if current.params.len() == 0 { return }
+    if current.film_transparent && std.os.target_os() == 1u8 {
+        fail err(ErrorKind.Host, "Trace3D.film_transparent needs the Linux or Windows tracer")
+    }
     let ok = if current.patch.state is .Ready {
         let packed = spec.temporal_merge > 0u8 && std.os.target_os() == 1u8 &&
             exr.handle == 0 && merge_window_into(scene, spec, t_ns, current, mut history)

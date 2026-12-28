@@ -84,6 +84,7 @@ uint64_t bloodshot_canvas_last_error(uint8_t *p, uint64_t n) {
 }
 #include "canvas_wgpu_shared.h"
 #include "geometry.h"
+#include "gpu_cards.h"
 static void drop_pictures(void) {
   for (unsigned i = 0; i < ChildMax; ++i) {
     Picture *pic = &gpu.pictures[i];
@@ -300,6 +301,7 @@ uint64_t bloodshot_canvas_begin(uint64_t av, uint32_t blur, float weight,
   if (av)
     return fail("use ffmpeg for Linux export");
   frame.error[0] = 0;
+  if (!bs_gpu_ready(frame.error, sizeof frame.error)) return 0;
   frame.drawn = frame.ready = false;
   frame.finished = frame.film.traced = false;
   frame.exr_handle = 0;
@@ -614,7 +616,7 @@ uint64_t bloodshot_pathtrace_control(
   Input in = {v, i, s, maps, ep, nv, ni, ns, nm, np};
   const char *e = pt_prepare(&sensor, in, NULL, control);
   free(owned);
-  if (!e) e = pt_render(&sensor, w, h, NULL, out);
+  if (!e) e = pt_render(&sensor, w, h, NULL, out, NULL);
   return e ? fail(e) : 1;
 }
 uint64_t bloodshot_pathtrace_linear(

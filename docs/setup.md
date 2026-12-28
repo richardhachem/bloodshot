@@ -113,12 +113,22 @@ blood run tools/linux_proof.blood
 
   [build-wgpu-native.sh](../scripts/build-wgpu-native.sh) runs on x86-64 and arm64 and
   needs `git`, `curl` and libclang. It pins its sources by commit and SHA-256, and applies
-  [three patches](../scripts/patches/): they expose wgpu-core's acceleration structures in
-  C, and backport [wgpu #11270](https://github.com/gfx-rs/wgpu/pull/11270) so the CPU never
+  [four patches](../scripts/patches/): they expose wgpu-core's acceleration structures and
+  pipeline caches in C, and backport [wgpu #11270](https://github.com/gfx-rs/wgpu/pull/11270) so the CPU never
   reads back stale pixels ([wgpu #9306](https://github.com/gfx-rs/wgpu/issues/9306)).
   `BLOODSHOT_GPU_INFO=1` then reports `rays=hardware`; `BLOODSHOT_RAY_QUERY=0` traces in
   the shader instead. Hardware rays are tested on NVIDIA only, so set that first if a picture
   looks wrong on another GPU.
+* That build also keeps compiled shaders on disk. The first picture of a new kind of scene
+  can take many seconds while the driver compiles, and the driver's own cache may serve only
+  the executable that filled it. The files are shared by all films, in
+  `BLOODSHOT_VULKAN_CACHE`, or `bloodshot/vulkan` below `$XDG_CACHE_HOME`, `%LOCALAPPDATA%`
+  (Windows) or `~/.cache`. The folder holds up to 256 MB, and the least recently used files
+  go first. When several processes need the same shader, one compiles and the others wait
+  for its file. A change of engine, GPU or driver compiles again. Copy the folder to a computer
+  with the same GPU and driver to skip the wait there. `BLOODSHOT_NO_CACHE=1` turns it off.
+  `./target/<film> --warm` prepares the shaders of every beat, or of the frames in `--at`,
+  without writing a picture.
 * Under WSL2, set `WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER=1` (or `true`) to
   let the headless `wgpu-native` compute tracer see non-conformant Vulkan
   adapters such as Mesa Dozen instead of only `llvmpipe`. It is off by default,
@@ -223,6 +233,29 @@ source target/win/env.sh
   adapter and GPU diagnostics to stderr, and one `frame:` line for each
   `Scene3D` frame with the time in each stage. Hardware ray queries need Vulkan and
   `-RayQuery`.
+- **Several graphics cards.** `BLOODSHOT_GPU` chooses one by index, or by part of its
+  name or PCI address that no other card has. List them from the checkout or from any film:
+
+  ```bash
+  ./scripts/bloodshot gpus                 # or: ./target/copper_relay.exe --gpus [--json]
+  BLOODSHOT_GPU=0 ./target/copper_relay.exe --render target/a.mp4 --to f300 &
+  BLOODSHOT_GPU=2 ./target/copper_relay.exe --render target/b.mp4 --from f300 &
+  wait
+  ```
+
+  In PowerShell, set `$env:BLOODSHOT_GPU = "0"` before each start. The index follows the PCI
+  address, so two identical cards keep their numbers between runs, and on a PC with only
+  NVIDIA cards it is the index in `nvidia-smi`. The path tracer, the canvas passes (on
+  Vulkan or D3D12) and `--backend nvenc` all use that card; for NVENC, Bloodshot sets
+  `CUDA_VISIBLE_DEVICES` for FFmpeg. A missing card, or a name that fits several, is an error
+  with exit code 1. The UI package still draws flat shapes and text on the card that Windows
+  ranks as saving the most power. On Linux the variable moves the path tracer and compute
+  passes; the UI package chooses the canvas's card.
+- **Another PC.** `./scripts/bloodshot package <film> [dir]` makes a folder with the film,
+  its DLLs, FFmpeg, licences and the assets its source names (add others with `--asset PATH`).
+  Copy the folder and run the film from inside it. The other PC needs Windows 10 or 11 x64
+  and a graphics driver, not the toolchain. A film with custom shaders also needs `glslc.exe`
+  in the folder; the command copies it when it is on `PATH`.
 - **Video encoding.** `--backend ffmpeg` uses software encoding (`libx264` /
   `libx265`, requires the `gpl` FFmpeg build); `--backend nvenc` and
   `--backend mf` select FFmpeg's NVIDIA or Media Foundation encoders
