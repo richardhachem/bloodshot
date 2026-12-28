@@ -7,6 +7,7 @@
 #   ./scripts/bloodshot test [--only PAT]... [blood test flags...] [FILE|NAME...]
 #   ./scripts/bloodshot pictures [NAME...] [--approve]
 #   ./scripts/bloodshot list [folder] [--names]
+#   ./scripts/bloodshot gpus [--json]
 #   ./scripts/bloodshot warmup
 #   ./scripts/bloodshot build <example>
 #   ./scripts/bloodshot verify <example> [--json]
@@ -16,6 +17,7 @@
 #   ./scripts/bloodshot beats <example> [dir] [extra flags...]
 #   ./scripts/bloodshot proof <example> <out-stem> --at 260,351 --size 800x734 --samples 1
 #   ./scripts/bloodshot render <example> [out.mp4] [extra flags...]
+#   ./scripts/bloodshot package <example> [dir] [--asset PATH]
 #   ./scripts/bloodshot lab <a.mp4> <b.mp4> <out.mp4>
 #   ./scripts/bloodshot frames <movie.mp4> --at f180 --out frame.png [--json]
 #   ./scripts/bloodshot sync
@@ -41,6 +43,8 @@ source "$ROOT/scripts/lib/checks.sh"
 source "$ROOT/scripts/lib/build.sh"
 # shellcheck source=scripts/lib/render.sh
 source "$ROOT/scripts/lib/render.sh"
+# shellcheck source=scripts/lib/package.sh
+source "$ROOT/scripts/lib/package.sh"
 
 cmd="${1:-help}"
 shift || true
@@ -309,6 +313,10 @@ case "$cmd" in
     build_if_needed src/cli/sheet.blood "$ROOT/target/.bin"
     exec "$EXAMPLE_BIN" image "$@"
     ;;
+  gpus)
+    build_if_needed src/cli/gpus.blood "$ROOT/target/.bin"
+    exec "$EXAMPLE_BIN" "$@"
+    ;;
   probe)
     build_if_needed src/cli/probe.blood "$ROOT/target/.bin"
     exec "$EXAMPLE_BIN" "$@"
@@ -337,6 +345,9 @@ case "$cmd" in
     ;;
   render)
     run_render "$@"
+    ;;
+  package)
+    run_package "$@"
     ;;
   sync)
     exec "$ROOT/scripts/sync-upstream.sh" "$@"
@@ -393,6 +404,7 @@ Films (<example> is a short name, whichever folder of src/examples/ holds it)
   ./scripts/bloodshot render <example> [out.mp4] [--from f30 --to f150] [--timeout S]
                                                End exclusive. See render --help for rate, size and shutter.
   ./scripts/bloodshot render <example> cut.mp4 --set NAME=VALUE --around NAME --pad f12
+  ./scripts/bloodshot package <example> [dir] [--asset PATH]  Folder that runs on another Windows PC
   ./scripts/bloodshot golden [<film>|--all] [--update]  Check or record 960x540 beat fingerprints and exact GPU repeats
 
 Studio
@@ -403,6 +415,7 @@ Studio
   ./scripts/bloodshot sheet [args...]             Build labeled contact sheets from PNGs or frame folders
   ./scripts/bloodshot image <crop|grid|probe|exr2png|deflicker|flash-limit> [args...]  Offline image inspection and utilities
   ./scripts/bloodshot qa [args...]                Photosensitivity, picture-health and audio QA (JSON)
+  ./scripts/bloodshot gpus [--json]               List the graphics cards that BLOODSHOT_GPU can choose
   ./scripts/bloodshot probe [--json] [--section NAME]  Inspect engine limits, materials, transfer and camera
   ./scripts/bloodshot frames cut.mp4 --at 0,34,90 --out picks.png --json  Labeled contact sheet
   ./scripts/bloodshot frames cut.mp4 --around f34 --out strip.png --json  Neighboring frames and audio peaks

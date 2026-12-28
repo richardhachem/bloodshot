@@ -219,6 +219,29 @@ source target/win/env.sh
   Set `BLOODSHOT_GPU_INFO=1` (any set value) to log the selected
   adapter and GPU diagnostics to stderr. Hardware ray queries need Vulkan and
   `-RayQuery`.
+- **Several graphics cards.** `BLOODSHOT_GPU` chooses one by index, or by part of its
+  name or PCI address that no other card has. List them from the checkout or from any film:
+
+  ```bash
+  ./scripts/bloodshot gpus                 # or: ./target/copper_relay.exe --gpus [--json]
+  BLOODSHOT_GPU=0 ./target/copper_relay.exe --render target/a.mp4 --to f300 &
+  BLOODSHOT_GPU=2 ./target/copper_relay.exe --render target/b.mp4 --from f300 &
+  wait
+  ```
+
+  In PowerShell, set `$env:BLOODSHOT_GPU = "0"` before each start. The index follows the PCI
+  address, so two identical cards keep their numbers between runs, and on a PC with only
+  NVIDIA cards it is the index in `nvidia-smi`. The path tracer, the canvas passes (on
+  Vulkan or D3D12) and `--backend nvenc` all use that card; for NVENC, Bloodshot sets
+  `CUDA_VISIBLE_DEVICES` for FFmpeg. A missing card, or a name that fits several, is an error
+  with exit code 1. The UI package still draws flat shapes and text on the card that Windows
+  ranks as saving the most power. On Linux the variable moves the path tracer and compute
+  passes; the UI package chooses the canvas's card.
+- **Another PC.** `./scripts/bloodshot package <film> [dir]` makes a folder with the film,
+  its DLLs, FFmpeg, licences and the assets its source names (add others with `--asset PATH`).
+  Copy the folder and run the film from inside it. The other PC needs Windows 10 or 11 x64
+  and a graphics driver, not the toolchain. A film with custom shaders also needs `glslc.exe`
+  in the folder; the command copies it when it is on `PATH`.
 - **Video encoding.** `--backend ffmpeg` uses software encoding (`libx264` /
   `libx265`, requires the `gpl` FFmpeg build); `--backend nvenc` and
   `--backend mf` select FFmpeg's NVIDIA or Media Foundation encoders

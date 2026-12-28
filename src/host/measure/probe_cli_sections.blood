@@ -377,6 +377,10 @@ priv fn probe_env_json() -> str {
             desc: "Denoises plates that wgpu traced on the GPU (1) or on the CPU (0).",
         }),
         probe_env_item(ProbeEnvItem {
+            name: "BLOODSHOT_GPU", values: "index or part of a name or PCI address", def_val: "unset", scope: "linux,windows",
+            desc: "Chooses the graphics card; `bloodshot gpus` lists them. A missing card or several matches is an error.",
+        }),
+        probe_env_item(ProbeEnvItem {
             name: "BLOODSHOT_WGPU_BACKEND", values: "auto|vulkan|d3d12", def_val: "auto", scope: "windows",
             desc: "Selects Windows wgpu backend (case-insensitive; auto prefers Vulkan over D3D12).",
         }),

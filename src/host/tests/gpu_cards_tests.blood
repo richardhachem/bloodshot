@@ -1,0 +1,58 @@
+/// `BLOODSHOT_GPU` and the card list behind `--gpus`. No test here opens a device.
+namespace bloodshot
+
+test "bloodshot.gpu-cards: each card is listed once, in PCI order, with one default" {
+    provide { Host } {
+        let cards = list_gpu_cards()
+        let defaults = 0u64
+        for i in 0..cards.len() {
+            assert cards[i].index.to_u64() == i && !cards[i].name.is_empty()
+            if cards[i].is_default { defaults += 1u64 }
+            for j in 0..i {
+                if cards[j].pci_address is .Some(a) && cards[i].pci_address is .Some(b) { assert a < b }
+            }
+        }
+        assert defaults == (if cards.is_empty() { 0u64 } else { 1u64 })
+        let again = list_gpu_cards()
+        assert std.json.encode(again) == std.json.encode(cards)
+    }
+}
+
+/// Runs the current test again with `BLOODSHOT_GPU` set and returns what the child printed.
+priv fn gpu_choice_child(choice: str) -> str needs { std.sys.Env, std.sys.Process } fails { Error, std.sys.IoError } {
+    let out = reexec_self_with_env([], [("BLOODSHOT_GPU", choice.clone()), ("BLOODSHOT_GPU_CHILD", "1")])?
+    if !(out.status is std.sys.Exit.Code { code: 0u8 }) {
+        fail err(ErrorKind.Host, "BLOODSHOT_GPU child failed: ${out.stdout} ${out.stderr}")
+    }
+    "${out.stdout}${out.stderr}"
+}
+
+test "bloodshot.gpu-cards: BLOODSHOT_GPU takes an index or a PCI address and refuses the rest" {
+    if std.os.target_os() == 1u8 { return }
+    provide { Host, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio } {
+        if std.sys.Env.var("BLOODSHOT_GPU_CHILD") is .Some(_) {
+            let said = try { check_gpu_choice()?; "" } catch { e => e.detail.clone() }
+            let picked = "none"
+            for c in list_gpu_cards() {
+                if c.is_selected { picked = "${c.index}" }
+            }
+            std.sys.Stdio.eprintln("picked=<$picked> said=<$said>")
+            // A refused card also stops a frame, whatever program draws it.
+            assert (Host.canvas_begin(0, 0u32, 1.0, 0u32) == 1) == said.is_empty()
+            return
+        }
+        assert gpu_choice_child("99")?.contains("picked=<none> said=<BLOODSHOT_GPU=99 ")
+        assert gpu_choice_child("no such card")?.contains("picked=<none> said=<BLOODSHOT_GPU=no such card ")
+        let cards = list_gpu_cards()
+        for c in cards {
+            assert gpu_choice_child("${c.index}")?.contains("picked=<${c.index}> said=<>")
+            if c.pci_address is .Some(slot) { assert gpu_choice_child(slot)?.contains("picked=<${c.index}> said=<>") }
+            let same_name = 0u64
+            for d in cards {
+                if d.name.contains(c.name) { same_name += 1u64 }
+            }
+            let named = gpu_choice_child(c.name)?
+            assert named.contains(if same_name == 1u64 { "picked=<${c.index}> said=<>" } else { "fits several cards" })
+        }
+    }
+}
