@@ -129,4 +129,5 @@ static inline void plate_clear_roi(Exposure *e) {
   if (e->media) memset(e->media,0,n*sizeof(PtMedia));
   if (e->matte) memset(e->matte,0,n*sizeof(V));
   if (e->groups) memset(e->groups,0,n*sizeof(PtLightGroups));
+  if (e->film) for (size_t j=0;j<n;j++) e->film[j]=(PtFilm){0,1};
 }

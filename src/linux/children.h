@@ -18,6 +18,7 @@ void bloodshot_canvas_release_children(void) {
     reset();
     if (frame.pending) wgpuTextureRelease(frame.pending);
     free(frame.film.sample.px);
+    free(frame.film.cover.px);
     free(frame.snapshot);
     free(frame.cubes.data);
     bs_install_grids(&frame.grids,NULL,0);

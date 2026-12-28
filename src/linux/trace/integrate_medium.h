@@ -239,6 +239,15 @@ static inline V pt_holdout_backing(const World *w,const Material *m,Hit h,Ray r,
   return backing;
 }
 
+// Transmission roughness at a hit. Above 0.06 the glass counts as frosted: guides stop at
+// it, and a transparent film keeps the environment seen through it.
+static inline float pt_frost(const World *w,const Object *o,const Surface *s,uint32_t hit_eb) {
+  float tr=o->m.finish.w==0 ? o->m.lamp.y : 0.f;
+  if (hit_eb&(1u<<BS_MAT_EXT_TRANSMISSION_ROUGHNESS))
+    tr=sat(pt_mask_apply1(w->maps,o->ext->slots[BS_MAT_EXT_TRANSMISSION_ROUGHNESS],tr,s->mask));
+  return tr;
+}
+
 // Mirror MetalRT's smoothCover test: forward denoiser/AOV guides through smooth
 // clear solid dielectrics, thin-wall glass, and optical shells; bumped, weathered,
 // normal-mapped, or frosted glass (transmission_roughness > 0.06) keeps its own.
@@ -246,9 +255,7 @@ static inline bool pt_guide_smooth_cover(const World *w,const Object *o,const Su
                                          uint32_t hit_eb,bool clear_glass,bool *bumped_out) {
   if (!clear_glass) { *bumped_out=false; return false; }
   const Material *m=&o->m;
-  float tr=m->finish.w==0 ? m->lamp.y : 0.f;
-  if (hit_eb&(1u<<BS_MAT_EXT_TRANSMISSION_ROUGHNESS))
-    tr=sat(pt_mask_apply1(w->maps,o->ext->slots[BS_MAT_EXT_TRANSMISSION_ROUGHNESS],tr,s->mask));
+  float tr=pt_frost(w,o,s,hit_eb);
   bool bumped=(m->maps.y>0.f && (m->detail.y>0.f || (hit_eb&(1u<<BS_MAT_EXT_NORMAL_STRENGTH)))) ||
               m->finish.y>0.f || m->z.w>0.f ||
               (o->ext && (o->ext->weather_flags&BS_WEATHER_MOTTLE) && o->ext->mottle[2]>0.f) ||

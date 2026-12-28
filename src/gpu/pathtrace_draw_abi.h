@@ -194,6 +194,7 @@ enum BsDrawFogSlot {
     BS_FOG_AIR_BASE_Y = BS_DRAW_FUZZ_OFFSET + 3,
     BS_FOG_AIR_LOOP_HZ = BS_DRAW_SURFACE_OFFSET,
     BS_FOG_AIR_FIREFLY = BS_DRAW_SURFACE_OFFSET + 1,
+    BS_FOG_FILM_TRANSPARENT = BS_DRAW_SURFACE_OFFSET + 2,
 };
 
 // Named float-slot indices inside a BS_DRAW_BURST_JET (104-float) record.
