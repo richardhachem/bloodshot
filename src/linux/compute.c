@@ -2,6 +2,7 @@
 // Validation errors, including shader translation failures, go back to the
 // requesting author. Do not continue with an invalid wgpu object.
 #include "compute.h"
+#include "gpu_cards.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -184,15 +185,20 @@ Compute *bs_compute(void) {
   bs_configure_compute_instance(&desc,&extras,getenv("WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER"));
   g->instance=wgpuCreateInstance(&desc);
   if (!g->instance) { strcpy(g->error,"cannot initialize wgpu"); return g; }
-  WGPURequestAdapterOptions options=WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
-  options.backendType=WGPUBackendType_Vulkan;
-  options.powerPreference=WGPUPowerPreference_HighPerformance;
   Wait w={.gpu=g};
-  WGPURequestAdapterCallbackInfo acb=WGPU_REQUEST_ADAPTER_CALLBACK_INFO_INIT;
-  acb.mode=WGPUCallbackMode_AllowSpontaneous;
-  acb.callback=adapter; acb.userdata1=&w;
-  wgpuInstanceRequestAdapter(g->instance,&options,acb);
-  if (!wait(&w)) goto done;
+  if (bs_gpu_asked()) {
+    w.adapter=bs_gpu_adapter(g->instance,WGPUBackendType_Vulkan,g->error,sizeof g->error);
+    if (!w.adapter) goto done;
+  } else {
+    WGPURequestAdapterOptions options=WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
+    options.backendType=WGPUBackendType_Vulkan;
+    options.powerPreference=WGPUPowerPreference_HighPerformance;
+    WGPURequestAdapterCallbackInfo acb=WGPU_REQUEST_ADAPTER_CALLBACK_INFO_INIT;
+    acb.mode=WGPUCallbackMode_AllowSpontaneous;
+    acb.callback=adapter; acb.userdata1=&w;
+    wgpuInstanceRequestAdapter(g->instance,&options,acb);
+    if (!wait(&w)) goto done;
+  }
   WGPUAdapterInfo info=WGPU_ADAPTER_INFO_INIT;
   if (wgpuAdapterGetInfo(w.adapter,&info)==WGPUStatus_Success) {
     g->software=info.adapterType==WGPUAdapterType_CPU;

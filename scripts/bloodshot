@@ -7,6 +7,7 @@
 #   ./scripts/bloodshot test [--only PAT]... [blood test flags...] [FILE|NAME...]
 #   ./scripts/bloodshot pictures [NAME...] [--approve]
 #   ./scripts/bloodshot list [folder] [--names]
+#   ./scripts/bloodshot gpus [--json]
 #   ./scripts/bloodshot warmup
 #   ./scripts/bloodshot build <example>
 #   ./scripts/bloodshot verify <example> [--json]
@@ -309,6 +310,10 @@ case "$cmd" in
     build_if_needed src/cli/sheet.blood "$ROOT/target/.bin"
     exec "$EXAMPLE_BIN" image "$@"
     ;;
+  gpus)
+    build_if_needed src/cli/gpus.blood "$ROOT/target/.bin"
+    exec "$EXAMPLE_BIN" "$@"
+    ;;
   probe)
     build_if_needed src/cli/probe.blood "$ROOT/target/.bin"
     exec "$EXAMPLE_BIN" "$@"
@@ -403,6 +408,7 @@ Studio
   ./scripts/bloodshot sheet [args...]             Build labeled contact sheets from PNGs or frame folders
   ./scripts/bloodshot image <crop|grid|probe|exr2png|deflicker|flash-limit> [args...]  Offline image inspection and utilities
   ./scripts/bloodshot qa [args...]                Photosensitivity, picture-health and audio QA (JSON)
+  ./scripts/bloodshot gpus [--json]               List the graphics cards that BLOODSHOT_GPU can choose
   ./scripts/bloodshot probe [--json] [--section NAME]  Inspect engine limits, materials, transfer and camera
   ./scripts/bloodshot frames cut.mp4 --at 0,34,90 --out picks.png --json  Labeled contact sheet
   ./scripts/bloodshot frames cut.mp4 --around f34 --out strip.png --json  Neighboring frames and audio peaks

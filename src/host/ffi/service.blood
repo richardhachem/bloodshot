@@ -14,6 +14,8 @@
 namespace bloodshot
 
 pub extern service Host {
+    fn gpu_card(index: u32, mut numbers: [u64], mut text: [u8]) -> u64 = "bloodshot_gpu_card"
+    fn gpu_check(mut error: [u8]) -> u64 = "bloodshot_gpu_check"
     fn liquid_surface(params: [f32], limits: [u32], cases: [u64], particles: [f32],
                       mut keep: [u32], mut stats: [u64], mut error: [u8]) -> u64 = "bloodshot_liquid_surface"
     fn liquid_surface_read(handle: u64, mut vertices: [f32], mut indices: [u32]) -> u64 = "bloodshot_liquid_surface_read"
