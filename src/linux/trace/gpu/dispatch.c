@@ -6,6 +6,7 @@
 #include "packet.h"
 #include "../catcher.h"
 #include "tile_policy.h"
+#include "../mat_ext.h"
 #include "../../gpu_cards.h"
 #include "../../rows.h"
 #include <stdatomic.h>
@@ -33,6 +34,15 @@ static const char pages[]={
 static const char hearth[]={
 #embed "plume.wgsl.inc"
 ,0};
+static const char volume[]={
+#embed "volume.wgsl.inc"
+,0};
+// The same names for a scene without Medium3D.
+static const char empty[]=
+  "const hasVolume=false;fn mediumId(obj:u32)->u32 {return 0u;}\n"
+  "fn volumeShadow(r:Ray,span:vec2f,time:f32,owner:u32,step:u32,murk:Murk)->vec3f {return vec3f(1);}\n"
+  "fn walkVolume(v:ptr<function,VolumePath>,owner:u32,reach:f32,time:f32,n:Net,key:u32,first:bool,terminal:bool) {}\n"
+  "fn volumeFrost(obj:u32,p:vec3f,facet:vec3f,time:f32)->f32 {return 1.;}\n";
 static const char query[]={
 #embed "query.wgsl.inc"
 ,0};
@@ -78,8 +88,8 @@ static const char kernels[]={
 
 enum { MapsOn=1, GlossOn=2, GlassOn=4, DetailOn=8, CoatOn=16, AirOn=32, DiOn=64, GridOn=128,
        PaneOn=256, StarOn=512, PaintOn=1024, LocalOn=2048, SkinOn=4096, FiberOn=8192, FuzzOn=16384, PomOn=32768, Paged=65536,
-           FireOn=131072, MediaOn=262144, QueryOn=524288, FilmOn=1048576, CatcherOn=4194304,
-           MotionOn=8388608, Cache=12, HeadBytes=768 };
+           FireOn=131072, MediaOn=262144, QueryOn=524288, FilmOn=1048576, PrioOn=2097152, VolumeOn=4194304,
+           MotionOn=8388608, CatcherOn=16777216, Cache=12, HeadBytes=768 };
 typedef struct {
   uint64_t used;
   unsigned key;
@@ -157,7 +167,9 @@ static unsigned capability(const Exposure *e) {
     if (!m->finish.w && m->fuzz.w>0) key|=FuzzOn;
     if (!m->finish.w && m->aux_maps.z>0 && m->aux_maps.w>0) key|=PomOn;
     if (!m->finish.w && (m->film.w!=1 || m->emit.w || m->base.w>0 || m->pbr.z!=0)) key|=GlossOn;
-    if (m->medium.w>1) key|=GlassOn;
+    uint8_t prio=pt_obj_prio(w->objects+j);
+    if (prio) key|=PrioOn;
+    if (pt_obj_is_dielectric(w->objects+j,prio)) key|=GlassOn;
     if (m->maps.x || m->maps.y || m->maps.z || m->pbr.x || m->pbr.y || m->pbr.z ||
         m->y.w || m->scatter.w ||
         (m->finish.w==BS_DRAW_INSTANCE && (m->aux_maps.x || m->aux_maps.y || m->aux_maps.z)) ||
@@ -165,6 +177,7 @@ static unsigned capability(const Exposure *e) {
   }
   if (e->control&Generic) key|=(Paged-1)|MotionOn;
   if (e->media) key|=MediaOn;
+  if (w->mediums) key|=VolumeOn;
   if (e->film) key|=FilmOn;
   if (e->caught) key|=CatcherOn;
   return key;
@@ -213,6 +226,7 @@ static Kernels *compile(Compute *g,SharedCache *sc,unsigned key,bool seed,bool b
     static const char *const flags[]={"Maps","Gloss","Glass","Detail","Coat","Air","DI","Grid","Pane","Star","Paint","Local",
         "Skin","Fiber","Fuzz","Pom"};
     const char *thermal=key&FireOn ? hearth : "const hasFire=false;fn sampleVolume(p:vec3f)->vec4f {return vec4f(0); }\n";
+    const char *murk=key&VolumeOn ? volume : empty;
     const char *media_hdr=key&MediaOn ? "const hasMedia=true;\n" : "const hasMedia=false;\n";
     const char *film_hdr=key&CatcherOn ? "const hasFilm=true;\nconst hasCatcher=true;\n" :
       key&FilmOn ? "const hasFilm=true;\nconst hasCatcher=false;\n" : "const hasFilm=false;\nconst hasCatcher=false;\n";
@@ -220,12 +234,12 @@ static Kernels *compile(Compute *g,SharedCache *sc,unsigned key,bool seed,bool b
     // WGSL wants its enable directives before any declaration.
     const char *walk=key&QueryOn ? query :
       "fn hardware(r:Ray,mask:u32,start:f32,end:f32)->Hit {return Hit(end,vec2f(0),none,none);}\n";
-    size_t tlen=strlen(thermal),mlen=strlen(media_hdr),hlen=strlen(header),wlen=strlen(walk);
-    char *source=malloc(HeadBytes+tlen+mlen+hlen+wlen+sizeof kernels);
+    size_t tlen=strlen(thermal),vlen=strlen(murk),mlen=strlen(media_hdr),hlen=strlen(header),wlen=strlen(walk);
+    char *source=malloc(HeadBytes+tlen+vlen+mlen+hlen+wlen+sizeof kernels);
     if (!source) return NULL;
-    int n=snprintf(source,HeadBytes,"%s%sconst hasQuery=%s;\nconst hasMotion=%s;\n",
+    int n=snprintf(source,HeadBytes,"%s%sconst hasQuery=%s;\nconst hasMotion=%s;\nconst hasPrio=%s;\n",
                    key&QueryOn ? "enable wgpu_ray_query;\n" : "",film_hdr,key&QueryOn ? "true" : "false",
-                   key&MotionOn ? "true" : "false");
+                   key&MotionOn ? "true" : "false",key&PrioOn ? "true" : "false");
     for (unsigned i=0;i<sizeof flags/sizeof flags[0];i++) {
       int written=snprintf(source+n,HeadBytes-n,"const has%s=%s;\n",flags[i],key&(1u<<i) ? "true" : "false");
       if (written<0 || n+written>=HeadBytes) { free(source); return NULL; }
@@ -234,6 +248,8 @@ static Kernels *compile(Compute *g,SharedCache *sc,unsigned key,bool seed,bool b
     size_t pos=(size_t)n;
     memcpy(source+pos,thermal,tlen);
     pos+=tlen;
+    memcpy(source+pos,murk,vlen);
+    pos+=vlen;
     memcpy(source+pos,media_hdr,mlen);
     pos+=mlen;
     memcpy(source+pos,header,hlen);
@@ -392,6 +408,11 @@ static const char *trace(Compute *g,TraceBuffers *b,unsigned key,Exposure *e,con
       extra.entries[extra.count++]=entry;
     }
   }
+  // The seed pass casts no shadows, so its layout has no Medium3D volume.
+  Extras seeds={0};
+  for (unsigned j=0;j<extra.count;j++)
+    if (!(key&VolumeOn) || (extra.entries[j].binding!=9 && extra.entries[j].binding!=10))
+      seeds.entries[seeds.count++]=extra.entries[j];
   unsigned strips=0,batches=0;
   unsigned seen_min_rows=0,seen_max_rows=0,seen_min_spp=0,seen_max_spp=0;
   double peak_ms=0.0;
@@ -445,7 +466,7 @@ static const char *trace(Compute *g,TraceBuffers *b,unsigned key,Exposure *e,con
     if (ok && packet.di_fields) {
       args[0].offset=0;
       args[0].storage.size=sizeof(Batch);
-      ok=bs_dispatch_inputs(g,enc,psos->seed,args,input_mask,&extra,(e->width+7)/8,(packet.di_rows+7)/8,1);
+      ok=bs_dispatch_inputs(g,enc,psos->seed,args,input_mask,&seeds,(e->width+7)/8,(packet.di_rows+7)/8,1);
     }
     // Submit and drain between sample batches so a high-spp tile never holds a
     // single command buffer past the OS GPU watchdog (Windows TDR / Linux DRM).

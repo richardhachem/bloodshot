@@ -7,6 +7,7 @@
 #include "../../../mac/linear_exr.h"
 
 size_t pt_clusters(const World *w,Batch *batch) {
+  if (w->mediums) return pt_media_words(w,batch);
   batch->clusters=w->fire ? w->fire->lamps : 0;
   return 2ull*batch->clusters;
 }
@@ -16,14 +17,13 @@ static void clear(Volume *v) {
   if (v->texture) wgpuTextureRelease(v->texture);
   *v=(Volume){0};
 }
-static bool open_volume(Compute *g,Volume *v,Size3 n) {
-  unsigned w=2*n.x,h=2*n.y,d=5*n.z;
-  if (v->view && v->width==w && v->height==h && v->depth==d) return true;
+bool pt_open_volume(Compute *g,Volume *v,unsigned w,unsigned h,unsigned d,WGPUTextureFormat format) {
+  if (v->view && v->width==w && v->height==h && v->depth==d && v->format==format) return true;
   clear(v);
   WGPUTextureDescriptor desc=WGPU_TEXTURE_DESCRIPTOR_INIT;
   desc.dimension=WGPUTextureDimension_3D;
   desc.size=(WGPUExtent3D){w,h,d};
-  desc.format=WGPUTextureFormat_RGBA16Float;
+  desc.format=format;
   desc.usage=WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopyDst;
   WGPUSamplerDescriptor sampler=WGPU_SAMPLER_DESCRIPTOR_INIT;
   sampler.minFilter=sampler.magFilter=WGPUFilterMode_Linear;
@@ -35,7 +35,15 @@ static bool open_volume(Compute *g,Volume *v,Size3 n) {
   v->width=w;
   v->height=h;
   v->depth=d;
+  v->format=format;
   return true;
+}
+void pt_bind_volume(const Volume *v,Extras *extra) {
+  WGPUBindGroupEntry t=WGPU_BIND_GROUP_ENTRY_INIT,s=WGPU_BIND_GROUP_ENTRY_INIT;
+  t.binding=9; t.textureView=v->view;
+  s.binding=10; s.sampler=v->sampler;
+  extra->entries[extra->count++]=t;
+  extra->entries[extra->count++]=s;
 }
 typedef struct { BsHalf v[4]; } Half4;
 static_assert(sizeof(Half4)==8,"Half4 must match RGBA16Float");
@@ -67,10 +75,11 @@ static void field(Compute *g,Volume *v,const V4 *src,Size3 n,unsigned z,Half4 *s
 const char *pt_volume(Compute *g,TraceBuffers *b,const World *w,Batch *packet,Extras *extra) {
   Volume *v=&b->volume;
   const Fire *fire=w->fire;
+  if (w->mediums) return pt_media(g,b,w,packet,extra);
   if (!fire) { clear(v); return NULL; }
   Size3 n=fire->box.n,hires={2*n.x,2*n.y,2*n.z};
   packet->domain=v4(vec3(n),0);
-  if (!open_volume(g,v,n)) return "cannot allocate Scene3D volume";
+  if (!pt_open_volume(g,v,2*n.x,2*n.y,5*n.z,WGPUTextureFormat_RGBA16Float)) return "cannot allocate Scene3D volume";
   Half4 *stage=malloc(8ull*hires.x*hires.y*sizeof(Half4));
   V4 *lamps=malloc(2ull*fire->lamps*sizeof(V4));
   if (!stage || !lamps) {
@@ -90,10 +99,6 @@ const char *pt_volume(Compute *g,TraceBuffers *b,const World *w,Batch *packet,Ex
   field(g,v,fire->scatter,n,4*n.z,stage);
   free(stage); free(lamps);
   if (!bs_pop(g)) return "cannot upload Scene3D volume";
-  WGPUBindGroupEntry t=WGPU_BIND_GROUP_ENTRY_INIT,s=WGPU_BIND_GROUP_ENTRY_INIT;
-  t.binding=9; t.textureView=v->view;
-  s.binding=10; s.sampler=v->sampler;
-  extra->entries[extra->count++]=t;
-  extra->entries[extra->count++]=s;
+  pt_bind_volume(v,extra);
   return NULL;
 }

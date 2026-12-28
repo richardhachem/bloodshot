@@ -1,6 +1,7 @@
 // The shadow on an invisible floor. Every sample connects the same rays twice, without and
 // with the other objects, so a floor in full light loses exactly nothing.
 #include "catcher.h"
+#include "medium.h"
 #include "../rows.h"
 
 PtCatch pt_catch(const World *w,Hit h,Ray r,float time,float through,Net n,unsigned key) {
@@ -25,7 +26,8 @@ PtCatch pt_catch(const World *w,Hit h,Ray r,float time,float through,Net n,unsig
     }
     float open=lum(s.radiance)*through;
     if (!(open>0 && open<1.e30f)) continue;
-    V seen=pt_visibility_from(w,p,s.direction,s.length,time,0,s.ignore|PtLampsPass);
+    unsigned seed=hash32(n.seed+n.sample*53+key+(unsigned)k);
+    V seen=pt_visibility_med(w,p,s.direction,s.length,time,0,s.ignore|PtLampsPass,0u,seed,NULL);
     out.open+=open;
     out.lost+=hi(0,open-lum(s.radiance*seen)*through);
   }

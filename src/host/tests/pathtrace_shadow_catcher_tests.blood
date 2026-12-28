@@ -16,13 +16,15 @@ priv struct CatcherCase {
     priv ball_color: V3 = v3(0.0, 0.0, 0.0)
     priv metallic: f32 = 0.0
     priv glass: bool = false
+    priv smoke: bool = false
     priv spp: u32 = 256u32
     priv passes: u32 = 0u32
 }
 
 /// A ball just above a floor under a sun with a soft edge, two softboxes, one in front of the
-/// other, and a sky brighter at the zenith. With `glass`, clear glass stands before the floor.
-priv fn catcher_scene(c: CatcherCase) -> (Geometry3D, Scene3D) {
+/// other, and a sky brighter at the zenith. With `glass`, clear glass stands before the floor;
+/// with `smoke`, a puff hangs over it.
+priv fn catcher_scene(c: CatcherCase) -> (Geometry3D, Scene3D) fails { Error } {
     let g = Geometry3D {}
     let ball = g.add(Mesh3D.sphere(1.0, 3))
     let panel = g.add(Mesh3D.panel())
@@ -47,6 +49,12 @@ priv fn catcher_scene(c: CatcherCase) -> (Geometry3D, Scene3D) {
     if c.glass {
         s.instance(ball, Transform3D.at(v3(-1.6, 0.9, 2.4)).scaled(0.5, 0.5, 0.5), Material3D { albedo: v3(1.0, 1.0, 1.0), ior: 1.5 })
     }
+    if c.smoke {
+        let puff = g.volume(linux_volume_puff(20u32)?, .Rgba16Float)?
+        s.instance(g.add(v3d_cube()), Transform3D.at(v3(1.8, 1.0, 1.0)).scaled(0.8, 0.8, 0.8), Material3D {
+            ior: 1.0, transmission: 1.0, medium: Medium3D { volume: puff, majorant: 8.0, sigma_s_scale: 6.0, light_sampling: true }
+        })
+    }
     s.directional(panel, v3(-0.5, -1.0, -0.3), 2.0, v3(2.0, 1.9, 1.7))
     s.softbox(panel, v3(-4.0, 5.0, 2.0), v3(1.5, 0.0, 0.0), v3(0.0, 0.0, 1.5), v3(6.0, 6.0, 7.0))
     s.softbox(panel, v3(-4.0, 6.0, 2.0), v3(1.5, 0.0, 0.0), v3(0.0, 0.0, 1.5), v3(6.0, 6.0, 7.0))
@@ -54,7 +62,7 @@ priv fn catcher_scene(c: CatcherCase) -> (Geometry3D, Scene3D) {
 }
 
 priv fn catcher_plate(c: CatcherCase) -> Vec<f32> needs { Host } fails { Error } {
-    let (g, s) = catcher_scene(c)
+    let (g, s) = catcher_scene(c)?
     trace_size(g, s, CATCHER_W, CATCHER_H)?
 }
 
@@ -146,8 +154,11 @@ test "bloodshot.gpu: the GPU tracer catches the same shadow as the CPU" {
         let role = std.sys.Env.var("BLOODSHOT_LINUX_GPU_OUT") ?? ""
         if role.len() > 0 {
             let out: Vec<u8> = []
-            for passes in [0u32, 3u32] {
-                let px = catcher_plate(CatcherCase { floor: .Shadow, ball_color: v3(0.7, 0.2, 0.1), glass: true, spp: 64u32, passes })?
+            for shot in 0u32..3u32 {
+                let passes = if shot == 1u32 { 3u32 } else { 0u32 }
+                let px = catcher_plate(CatcherCase {
+                    floor: .Shadow, ball_color: v3(0.7, 0.2, 0.1), glass: shot < 2u32, smoke: shot == 2u32, spp: 64u32, passes
+                })?
                 linux_gpu_push(mut out, px, CATCHER_W, 0u32, CATCHER_H)
             }
             std.sys.Fs.write(role, out)?
@@ -164,8 +175,8 @@ test "bloodshot.gpu: the GPU tracer catches the same shadow as the CPU" {
         let gpu = linux_gpu_read("target/shadow_catcher_gpu.bin")?
         let cpu = linux_gpu_read("target/shadow_catcher_cpu.bin")?
         let count = CATCHER_W.to_u64() * CATCHER_H.to_u64()
-        assert gpu.len() == 8 * count && cpu.len() == 8 * count
-        for plate in 0u64..2u64 {
+        assert gpu.len() == 12 * count && cpu.len() == 12 * count
+        for plate in 0u64..3u64 {
             let light = 0.0f64
             let alpha = 0.0f64
             let shaded = 0u64

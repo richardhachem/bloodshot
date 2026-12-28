@@ -163,6 +163,11 @@ test "bloodshot.verify: scene3d_metal_only_bits flags word-26 triplanar_scale an
     let lw = scene3d_skipped_warnings(SKIP_LENS, 0u8)
     assert lw.len() == 1 && lw[0].contains("Linux") && lw[0].contains("DRAW_KIND_LENS") && lw[0].contains("cats_eye")
 
+    // Every tracer has word 51 (dielectric_priority), so it stays quiet.
+    s.mat_exts.data[26] = 0u32
+    s.mat_exts.data[51] = 2u32
+    assert scene3d_metal_only_bits(s) == 0u32
+
     // Word 58 (fiber_tint) alone also triggers SKIP_MAT_EXT_OTHER.
     s.mat_exts.data[26] = 0u32
     assert scene3d_metal_only_bits(s) == 0u32
