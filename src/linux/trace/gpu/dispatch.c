@@ -75,7 +75,7 @@ static const char kernels[]={
 
 enum { MapsOn=1, GlossOn=2, GlassOn=4, DetailOn=8, CoatOn=16, AirOn=32, DiOn=64, GridOn=128,
        PaneOn=256, StarOn=512, PaintOn=1024, LocalOn=2048, SkinOn=4096, FiberOn=8192, FuzzOn=16384, PomOn=32768, Paged=65536,
-           FireOn=131072, MediaOn=262144, QueryOn=524288, MotionOn=1048576, Cache=12, HeadBytes=768 };
+           FireOn=131072, MediaOn=262144, QueryOn=524288, FilmOn=1048576, MotionOn=8388608, Cache=12, HeadBytes=768 };
 typedef struct {
   uint64_t used;
   unsigned key;
@@ -161,6 +161,7 @@ static unsigned capability(const Exposure *e) {
   }
   if (e->control&Generic) key|=(Paged-1)|MotionOn;
   if (e->media) key|=MediaOn;
+  if (e->film) key|=FilmOn;
   return key;
 }
 // What the shader's own traversal and moving transforms are for. A scene that holds
@@ -208,6 +209,7 @@ static Kernels *compile(Compute *g,SharedCache *sc,unsigned key,bool seed,bool b
         "Skin","Fiber","Fuzz","Pom"};
     const char *thermal=key&FireOn ? hearth : "const hasFire=false;fn sampleVolume(p:vec3f)->vec4f {return vec4f(0); }\n";
     const char *media_hdr=key&MediaOn ? "const hasMedia=true;\n" : "const hasMedia=false;\n";
+    const char *film_hdr=key&FilmOn ? "const hasFilm=true;\n" : "const hasFilm=false;\n";
     const char *header=key&Paged ? pages : tables;
     // WGSL wants its enable directives before any declaration.
     const char *walk=key&QueryOn ? query :
@@ -215,8 +217,8 @@ static Kernels *compile(Compute *g,SharedCache *sc,unsigned key,bool seed,bool b
     size_t tlen=strlen(thermal),mlen=strlen(media_hdr),hlen=strlen(header),wlen=strlen(walk);
     char *source=malloc(HeadBytes+tlen+mlen+hlen+wlen+sizeof kernels);
     if (!source) return NULL;
-    int n=snprintf(source,HeadBytes,"%sconst hasQuery=%s;\nconst hasMotion=%s;\n",
-                   key&QueryOn ? "enable wgpu_ray_query;\n" : "",key&QueryOn ? "true" : "false",
+    int n=snprintf(source,HeadBytes,"%s%sconst hasQuery=%s;\nconst hasMotion=%s;\n",
+                   key&QueryOn ? "enable wgpu_ray_query;\n" : "",film_hdr,key&QueryOn ? "true" : "false",
                    key&MotionOn ? "true" : "false");
     for (unsigned i=0;i<sizeof flags/sizeof flags[0];i++) {
       int written=snprintf(source+n,HeadBytes-n,"const has%s=%s;\n",flags[i],key&(1u<<i) ? "true" : "false");
@@ -284,6 +286,10 @@ static void unpack(void *ptr,unsigned y) {
     V4 glossy=s->split ? s->in[s->size+j].total : (V4){0};
     if (s->split && e->glossy) { e->output[at]=p->total; e->glossy[at]=glossy; }
     else e->output[at]=s->split ? p->total+glossy : p->total;
+    if (e->film) {
+      const Pixel *gp=s->in+s->size+j;
+      e->film[at]=s->split ? (PtFilm){gp->worst.w,sat(gp->next.w)} : (PtFilm){p->total.w,sat(p->second)};
+    }
     if (e->media) {
       const Pixel *mp=s->in+s->media+j;
       e->media[at]=(PtMedia){mp->total.xyz,mp->normal_z.xyz,mp->tint_rough.xyz};

@@ -456,14 +456,14 @@ static inline uint64_t bs_canvas_read_rgba16(const BsCanvasReadRgba16Spec *s) {
     return 0;
   }
   if (s->film) {
-    // finish_plate stores undithered opaque sRGB floats in sum[i].
+    // finish_plate stores undithered straight-alpha sRGB floats in sum[i].
     for (uint64_t i = 0; i < pixels; ++i) {
       const float *px = rgba + (size_t)i * 4u;
       uint8_t *dst = s->out + (size_t)i * 8u;
       bs_store_u16_le(dst + 0, bs_unit_to_u16(px[0]));
       bs_store_u16_le(dst + 2, bs_unit_to_u16(px[1]));
       bs_store_u16_le(dst + 4, bs_unit_to_u16(px[2]));
-      bs_store_u16_le(dst + 6, 65535u);
+      bs_store_u16_le(dst + 6, bs_unit_to_u16(px[3]));
     }
     free(rgba);
     return 1;

@@ -609,7 +609,7 @@ uint64_t bloodshot_pathtrace_control(
   Input in = {v, i, s, maps, ep, nv, ni, ns, nm, np};
   const char *e = pt_prepare(&sensor, in, NULL, control);
   free(owned);
-  if (!e) e = pt_render(&sensor, w, h, NULL, out);
+  if (!e) e = pt_render(&sensor, w, h, NULL, out, NULL);
   return e ? fail(e) : 1;
 }
 uint64_t bloodshot_pathtrace_linear(

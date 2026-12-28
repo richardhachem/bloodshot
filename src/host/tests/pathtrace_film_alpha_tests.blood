@@ -1,0 +1,223 @@
+/// `Trace3D.film_transparent` on Linux and Windows: what camera rays leave empty, on the CPU
+/// tracer against its own opaque plate, on the GPU tracer against the CPU, and as a PNG.
+namespace bloodshot
+
+priv const FILM_ALPHA_W: u32 = 96u32
+priv const FILM_ALPHA_H: u32 = 64u32
+
+/// Clear glass, frosted glass and a rough ball in a row, a moving ball below and a dark ball
+/// far in front of the focus. The environment is one flat colour.
+priv fn film_alpha_scene(cut: bool, passes: u32, adaptive: f32) -> (Geometry3D, Scene3D) {
+    let g = Geometry3D {}
+    let ball = g.add(Mesh3D.sphere(1.0, 3))
+    let panel = g.add(Mesh3D.panel())
+    let s = Scene3D {}
+    s.begin(
+        Camera3D { eye: v3(0.0, 0.0, 9.0), target: v3(0.0, 0.0, 0.0), focus_distance: 9.0, fov_y_deg: 30.0, lens_radius: 0.08 },
+        Trace3D {
+            sample_key: .Some(11u64), spp: 64u32, bounces: 6u32, firefly_limit: 0.0, denoise_passes: passes
+            coverage_filter: 0.5, adaptive_error: adaptive, environment: v3(0.4, 0.5, 0.7), film_transparent: cut
+        },
+    )
+    let glass = Material3D { albedo: v3(1.0, 1.0, 1.0), ior: 1.5 }
+    let paint = Material3D { albedo: v3(0.7, 0.2, 0.1), roughness: 0.7 }
+    s.instance(ball, Transform3D.at(v3(-2.2, 0.4, 0.0)), glass)
+    s.instance(ball, Transform3D.at(v3(0.0, 0.4, 0.0)), Material3D { transmission_roughness: 0.3, ..glass })
+    s.instance(ball, Transform3D.at(v3(2.2, 0.4, 0.0)), paint)
+    s.moving_instance(ball, Transform3D.at(v3(0.0, -1.5, 0.0)).scaled(0.5, 0.5, 0.5),
+        Transform3D.at(v3(0.9, -1.5, 0.0)).scaled(0.5, 0.5, 0.5), paint)
+    s.instance(ball, Transform3D.at(v3(-1.0, -0.8, 4.5)).scaled(0.25, 0.25, 0.25),
+        Material3D { albedo: v3(0.02, 0.02, 0.02), roughness: 0.8 })
+    s.area_light(panel, v3(-3.0, 5.0, 5.0), v3(0.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), 2.0, 2.0, v3(12.0, 11.0, 10.0))
+    (move g, move s)
+}
+
+priv fn film_alpha_at(px: Vec<f32>, x: u64, y: u64) -> [f32; 4] {
+    let i = 4 * (y * FILM_ALPHA_W.to_u64() + x)
+    [px[i], px[i + 1], px[i + 2], px[i + 3]]
+}
+
+/// A child runs every test of this file. One that renders a plate for the comparison must not
+/// start a CPU child of its own, which would write over that plate.
+priv fn film_alpha_plate_child() -> bool needs { std.sys.Env } {
+    (std.sys.Env.var("BLOODSHOT_LINUX_GPU_OUT") ?? "").len() > 0
+}
+
+test "bloodshot.gpu: a transparent film is the opaque plate less the environment seen directly" {
+    if std.os.target_os() == 1u8 { return }
+    provide { std.sys.SystemEnv, std.sys.SystemProcess } {
+        if film_alpha_plate_child() || ensure_cpu_trace_child("film alpha")? { return }
+    }
+    provide { Host, std.sys.SystemStdio } {
+        let (g, s) = film_alpha_scene(true, 0u32, 0.0)
+        let cut = trace_size(g, s, FILM_ALPHA_W, FILM_ALPHA_H)?
+        let (go, so) = film_alpha_scene(false, 0u32, 0.0)
+        let full = trace_size(go, so, FILM_ALPHA_W, FILM_ALPHA_H)?
+        let empty = film_alpha_at(cut, 1, 1)
+        for c in 0..4 { assert empty[c] == 0.0 }
+        let paint = film_alpha_at(cut, 74, 27)
+        let frost = film_alpha_at(cut, 48, 27)
+        let glass = film_alpha_at(cut, 22, 27)
+        std.sys.Stdio.eprintln("film alpha: paint=${paint[3]} frosted=${frost[3]} glass=${glass[3]}")
+        assert paint[3] == 1.0 && frost[3] == 1.0 && glass[3] > 0.02 && glass[3] < 0.2
+        // Same samples, so the light that is missing is exactly the environment behind.
+        let env: [f32; 3] = [0.4, 0.5, 0.7]
+        let soft = 0u64
+        for i in 0..(FILM_ALPHA_W.to_u64() * FILM_ALPHA_H.to_u64()) {
+            let a = cut[4 * i + 3]
+            if a > 0.05 && a < 0.95 { soft += 1 }
+            for c in 0..3 {
+                assert std.f32.abs(cut[4 * i + c] + (1.0 - a) * env[c] - full[4 * i + c]) < 0.0001
+            }
+        }
+        assert soft > 300
+    }
+}
+
+test "bloodshot.gpu: a holdout cuts a hole in a transparent film, and history is refused" {
+    if std.os.target_os() == 1u8 { return }
+    provide { std.sys.SystemEnv, std.sys.SystemProcess } {
+        if film_alpha_plate_child() || ensure_cpu_trace_child("film alpha holdout")? { return }
+    }
+    provide { Host } {
+        let g = Geometry3D {}
+        let panel = g.add(Mesh3D.panel())
+        let cam = Camera3D { eye: v3(0.0, 0.0, 4.0), target: v3(0.0, 0.0, 0.0), focus_distance: 4.0, fov_y_deg: 0.3 }
+        for hidden in [false, true] {
+            let s = Scene3D {}
+            s.begin(cam, Trace3D { sample_key: .Some(5u64), spp: 4u32, bounces: 1u32, film_transparent: true })
+            s.instance(panel, Transform3D {}, Material3D { emission: v3(0.0, 1.0, 0.0) })
+            if hidden { s.instance(panel, Transform3D.at(v3(0.0, 0.0, 1.0)), Material3D { holdout: true }) }
+            let px = trace_size(g, s, 8u32, 8u32)?
+            assert px[3] == (if hidden { 0.0 } else { 1.0 }) && px[1] == px[3]
+        }
+        let s = Scene3D {}
+        s.begin(cam, Trace3D { temporal: .Some(Temporal3D { frame: 0u64, history: 1u32 }), film_transparent: true })
+        s.instance(panel, Transform3D {}, Material3D {})
+        let refused = try {
+            let _ = trace_size(g, s, 8u32, 8u32)?
+            false
+        } catch { Error { detail, .. } => detail.contains("film_transparent") }
+        assert refused
+    }
+}
+
+priv fn film_alpha_render(path: str) needs { Host, std.sys.Fs } fails { Error, std.sys.IoError } {
+    let out: Vec<u8> = []
+    for (passes, adaptive) in [(0u32, 0.0f32), (3u32, 0.0f32), (0u32, 0.05f32)] {
+        let (g, s) = film_alpha_scene(true, passes, adaptive)
+        linux_gpu_push(mut out, trace_size(g, s, FILM_ALPHA_W, FILM_ALPHA_H)?, FILM_ALPHA_W, 0u32, FILM_ALPHA_H)
+    }
+    std.sys.Fs.write(path, out)?
+}
+
+test "bloodshot.gpu: the GPU tracer cuts out the same transparent film as the CPU" {
+    if std.os.target_os() == 1u8 { return }
+    provide { Host, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio } {
+        let role = std.sys.Env.var("BLOODSHOT_LINUX_GPU_OUT") ?? ""
+        if role.len() > 0 {
+            film_alpha_render(role)?
+            return
+        }
+        if (std.sys.Env.var("BLOODSHOT_TRACE") ?? "") == "cpu" { return }
+        std.sys.Fs.make_dir_all("target") ?? ()
+        let log = linux_gpu_spawn("", "", "target/film_alpha_gpu.bin")?
+        // Without a hardware adapter both children trace on the CPU.
+        let on_gpu = log.contains("ray queries available")
+        assert linux_rays_ok(log) && !(on_gpu && log.contains("trace: CPU"))
+        let cpu_log = linux_gpu_spawn("BLOODSHOT_TRACE", "cpu", "target/film_alpha_cpu.bin")?
+        assert !cpu_log.contains("trace: wgpu")
+        let gpu = linux_gpu_read("target/film_alpha_gpu.bin")?
+        let cpu = linux_gpu_read("target/film_alpha_cpu.bin")?
+        let count = FILM_ALPHA_W.to_u64() * FILM_ALPHA_H.to_u64()
+        assert gpu.len() == 12 * count && cpu.len() == 12 * count
+        for plate in 0u64..3u64 {
+            let light = 0.0f64
+            let alpha = 0.0f64
+            let apart = 0u64
+            for i in (plate * count)..((plate + 1) * count) {
+                for c in 0..3 { light += (gpu[4 * i + c] - cpu[4 * i + c]).abs().to_f64() / 3.0 }
+                let d = (gpu[4 * i + 3] - cpu[4 * i + 3]).abs()
+                alpha += d.to_f64()
+                if d > 0.05 { apart += 1 }
+            }
+            std.sys.Stdio.eprintln(
+                "film alpha GPU to CPU, plate $plate: light=${light / count.to_f64()} alpha=${alpha / count.to_f64()} apart=$apart/$count")
+            assert light / count.to_f64() < 0.004 && alpha / count.to_f64() < 0.002 && apart * 100 < count
+        }
+    }
+}
+
+@derive(Copy)
+priv struct FilmAlphaRig { priv panel: MeshId }
+
+impl Painter for FilmAlphaRig {
+    fn draw(r: FilmAlphaRig, _sample: Sample, mut stage: Stage, mut v: ui.View<PreviewMsg>) {
+        v.stack("film alpha", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut _v =>
+            stage.scene3d.begin(
+                Camera3D { eye: v3(0.0, 0.0, 4.0), target: v3(0.0, 0.0, 0.0), focus_distance: 4.0, fov_y_deg: 30.0 },
+                Trace3D { sample_key: .Some(3u64), spp: 64u32, bounces: 1u32, environment: v3(0.0, 4.0, 0.0), film_transparent: true },
+            )
+            stage.scene3d.instance(r.panel, Transform3D {}.rotated_about(v3(0.0, 0.0, 1.0), 0.3),
+                Material3D { albedo: v3(0.0, 0.0, 0.0), base_ior: 1.0, emission: v3(0.5, 0.2, 0.1) })
+        }
+    }
+}
+
+priv fn film_alpha_u16(px: [u8], i: u64, c: u64) -> i64 {
+    px[8 * i + 2 * c].to_i64() + 256 * px[8 * i + 2 * c + 1].to_i64()
+}
+
+test "bloodshot.gpu: a transparent plate writes straight alpha without a fringe" {
+    if std.os.target_os() == 1u8 { return }
+    provide { std.sys.SystemFs, ui.WindowHost, Host, TextHost } {
+        let w = 96u64
+        let h = 64u64
+        let g = Geometry3D {}
+        let rig = FilmAlphaRig { panel: g.add(Mesh3D.panel()) }
+        let spec = CanvasSpec { width_px: EvenPx(96u32), height_px: EvenPx(64u32), scale: .OneX, deep: true, ..CanvasSpec.hd1080p60() }
+        let scene = Scene<FilmAlphaRig> {
+            title: "Film alpha", duration_ns: ms(100), rig, geometry: move g, spec
+            tl: Seq.new().compile_timeline()?, audio: []
+        }
+        let sh = open_headless_for(spec, scene.title, scene.fonts.view_of(), scene.images.view_of())?
+        defer sh.close()
+        let harness = EvalHarness.new(scene)
+        harness.frame(scene, 0)
+        let lx = PostScratch.new()
+        let pixels = std.buf.filled<u8>(spec.frame_bytes(), 0u8)
+        let out = std.buf.slice_mut<u8>(mut pixels, 0, spec.frame_bytes())
+        capture_scene_bgra(scene, spec, 0, mut sh, mut harness.stage, mut harness.slab, mut harness.scratch, mut harness.fb, mut lx, mut out)?
+        let raw = std.buf.filled<u8>(w * h * 8, 0u8)
+        let wide = std.buf.slice_mut<u8>(mut raw, 0, w * h * 8)
+        assert Host.canvas_read_rgba16(mut wide, 96u32, 64u32) == 1
+        let mid = (h / 2) * w + w / 2
+        assert film_alpha_u16(wide, 0, 3) == 0 && film_alpha_u16(wide, mid, 3) == 65535
+        // The 8-bit frame is the same picture, premultiplied in linear light, blue first.
+        assert out[3] == 0u8 && out[4 * mid + 3] == 255u8
+        let edge = 0u64
+        for i in 0..(w * h) {
+            let a = film_alpha_u16(wide, i, 3)
+            if a < 2000 { continue }
+            if a < 60000 { edge += 1 }
+            // The colour of a soft edge is the panel's own, with neither black nor sky in it.
+            for c in 0..3 { assert (film_alpha_u16(wide, i, c) - film_alpha_u16(wide, mid, c)).abs() < 400 }
+            if a < 16000 { continue }
+            for c in 0..3 {
+                let straight = unpremul_u8(out[4 * i + 2 - c], out[4 * i + 3]).to_i64()
+                assert (straight - film_alpha_u16(wide, mid, c) / 257).abs() < 6
+            }
+        }
+        assert edge > 40
+        // The saved 8-bit file is straight alpha on every platform.
+        std.sys.Fs.make_dir_all("target") ?? ()
+        write_bgra_png(spec, out, "target/film_alpha.png")?
+        let saved = decode_image_rgba("target/film_alpha.png")?
+        for i in 0..(w * h) {
+            let a = saved.rgba[4 * i + 3].to_i64()
+            assert (a - film_alpha_u16(wide, i, 3) / 257).abs() < 2
+            if a < 64 { continue }
+            for c in 0..3 { assert (saved.rgba[4 * i + c].to_i64() - film_alpha_u16(wide, mid, c) / 257).abs() < 6 }
+        }
+    }
+}

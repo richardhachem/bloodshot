@@ -2,7 +2,7 @@
 // device across dispatches; no float atomics or cross-workgroup reductions.
 struct Sample {
     light:vec3f, diff:vec3f, id:u32, normalZ:vec4f, tintRough:vec4f, second:f32, meter:f32,
-    vol:vec3f, sky:vec3f, trans:vec3f,
+    vol:vec3f, sky:vec3f, trans:vec3f, film:vec2f,
 }
 fn finiteVec(v:vec3f)->vec3f {
     return select(vec3f(0),v,all((bitcast<vec3u>(v)&vec3u(0x7fffffffu))<vec3u(0x7f800000u)));
@@ -26,7 +26,7 @@ fn filterGlossyAlpha(prev:f32,lobeAlpha:f32,fg:f32)->f32 {
 
 fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
     var n=n0;
-    var sample=Sample(vec3f(0),vec3f(0),none,vec4f(0,0,0,60000),vec4f(1,1,1,-1),0.,0.,vec3f(0),vec3f(0),vec3f(0));
+    var sample=Sample(vec3f(0),vec3f(0),none,vec4f(0,0,0,60000),vec4f(1,1,1,-1),0.,0.,vec3f(0),vec3f(0),vec3f(0),vec2f(1,0));
     let split=cam.quality.z>0.;
     var diffPart=vec3f(0);
     var sumAfter0=vec3f(0);
@@ -47,6 +47,7 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
     var lambda=0.;
     var caustic=false;
     var receiver=false;
+    var frosted=false;
     var fogPath=true;
     var fogDist=0.;
     var fogOp=0.;
@@ -100,6 +101,12 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
         }
         if(hasMedia && depth==0u && mask==1u) {sample.trans=weight;}
         if(hit.id==none) {
+            // Transparent film: (hit, clear) as in pt_film_clear.
+            if(hasFilm && mask==1u && !frosted) {
+                let through=(weight.x+weight.y+weight.z)/3.;
+                sample.film=vec2f(select(1.,0.,through==1. && !(peak(abs(sample.light))>0.)),through);
+                break;
+            }
             var esc:vec3f;
             if(terminal) {
                 esc=weight*escapeDirect(r.d,pdf);
@@ -306,6 +313,7 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
                 }
                 eta=mediumEta(&media,hit.id,ior,s.front,lambda);
                 trRough=select(0.,m.lamp.y,m.finish.w==0.);
+                if(hasFilm && trRough>.06) {frosted=true;}
             }
             let refl=reflect(r.d,s.axes[2]);
             let along=dot(s.axes[2],r.d);
@@ -586,6 +594,9 @@ fn trace(@builtin(workgroup_id) block:vec3u,@builtin(local_invocation_index) lan
     if(split && cam.first!=0u) {gpix=pixels[i+strip];}
     if(hasMedia && cam.first!=0u) {mpix=pixels[i+moff];}
     let meter=hasStar && cam.stellar!=0u && cam.quality.z==0.;
+    // The film sums rest between batches in words that a spatial plate leaves unread.
+    var film=vec2f(0);
+    if(hasFilm && cam.first!=0u) {film=select(vec2f(pixel.total.w,pixel.second),vec2f(gpix.worst.w,gpix.next.w),split);}
     for(var j=cam.first;j<min(cam.end,pixel.samples);j++) {
         let n=Net(seed,j);
         let t=draw(n,select(2u,4u,cam.sky.w>0. || cam.shutter.x>0.));
@@ -630,15 +641,18 @@ fn trace(@builtin(workgroup_id) block:vec3u,@builtin(local_invocation_index) lan
             mpix.normalZ+=vec4f(finiteVec(s.sky),0.);
             mpix.tintRough+=vec4f(finiteVec(s.trans),0.);
         }
+        if(hasFilm) {film+=s.film;}
         if(meter) {pixel.total+=vec4f(s.light,s.meter);}
         else if(split) {pixel.total+=moment(s.diff);gpix.total+=moment(s.light-s.diff);}
         else {pixel.total+=moment(s.light);}
         if(cam.tuning.z>0. && pixel.tintRough.w>=0. &&
            (cam.history.y==0. || cam.shutter.w==0. || f32(pixel.samples)<cam.shutter.w)) {
             let count=f32(j+1u);
-            let d=luma(s.light)-pixel.worst.w;
+            var light=luma(s.light);
+            if(hasFilm) {light+=s.film.y;}
+            let d=light-pixel.worst.w;
             pixel.worst.w+=d/count;
-            pixel.next.w+=d*(luma(s.light)-pixel.worst.w);
+            pixel.next.w+=d*(light-pixel.worst.w);
             let tol=cam.tuning.z*max(.004,pixel.worst.w);
             if(count>=cam.limits.w && j%4u==3u && pixel.next.w<=f32(j)*count*tol*tol) {
                 pixel.samples=j+1u;
@@ -681,6 +695,11 @@ fn trace(@builtin(workgroup_id) block:vec3u,@builtin(local_invocation_index) lan
             mpix.normalZ=vec4f(mpix.normalZ.xyz*scale,0.);
             mpix.tintRough=vec4f(saturate(mpix.tintRough.xyz/count),0.);
         }
+        if(hasFilm) {film/=count;}
+    }
+    if(hasFilm) {
+        if(split) {gpix.worst.w=film.x;gpix.next.w=film.y;}
+        else {pixel.total.w=film.x;pixel.second=film.y;}
     }
     pixels[i]=pixel;
     if(split) {pixels[i+strip]=gpix;}
