@@ -6,6 +6,11 @@
 typedef struct {
   Scene scene;
   bool traced,active,stellar;
+  // Trace3D.film_transparent: `sample` and `sum` hold premultiplied light, and `cover` the
+  // shutter's mean (hit, opacity) of PtFilm. `hit` is the last sample's plane.
+  bool transparent;
+  float *hit;
+  Raster cover;
   Raster sample,sum;
 } Negative;
 

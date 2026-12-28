@@ -303,6 +303,8 @@ priv fn check_scene3d_fog_ranges(p: [f32], base: u64, frame: u64, k: u64) fails 
         && scene3d_nonneg(p[base + FOG_AIR_LOOP_HZ])
         && scene3d_nonneg(p[base + FOG_AIR_FIREFLY])
     if !air_ok { fail scene3d_mat_err(frame, k, "invalid Scene3D air settings") }
+    let film = p[base + FOG_FILM_TRANSPARENT]
+    if film != 0.0 && film != 1.0 { fail scene3d_mat_err(frame, k, "film_transparent=$film must be 0 or 1") }
 }
 
 /// Mirrors `bs_material_validate` (`src/mac/pathtrace_material_mac.m`) for non-cryo draw records.

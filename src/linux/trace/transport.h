@@ -92,6 +92,19 @@ static inline void pt_lg_add(PtLightGroups *lg,unsigned group,V power) {
 typedef struct {
   V volume,sky,transmittance;
 } PtMedia;
+// Film alpha of a transparent plate, per camera sample or as the pixel's mean: `hit` is the
+// share that met the scene at all, `clear` the light let through from behind it.
+// Opacity is 1-clear; clear glass has hit=1 and a small opacity.
+typedef struct {
+  float hit,clear;
+} PtFilm;
+// A camera ray left the scene without a reflection or a scatter. The background's place
+// in the picture is empty, tinted glass keeps the mean of its tint.
+static inline void pt_film_clear(PtFilm *film,V weight,V sum,float share) {
+  float clear=(weight.x+weight.y+weight.z)/3.f*share;
+  film->hit=clear==1.f && !(peak(vmax(sum,-sum))>0.f) ? 0.f : 1.f;
+  film->clear=isfinite(clear) ? clear : 0.f;
+}
 typedef struct {
   unsigned width,height,roi_x,roi_y,roi_w,roi_h,control;
   bool cropped;
@@ -107,6 +120,7 @@ typedef struct {
   bool has_matte;
   PtLightGroups *groups;
   bool has_groups;
+  PtFilm *film; // transparent film only: a full plane, then the filter's scratch plane
   const uint32_t *budget;
   struct Reservoir *di;
   unsigned fields;

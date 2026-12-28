@@ -123,7 +123,7 @@ typedef struct {
   V4 fog0,fog1,fog3,fog4,air0,air1;
   float fog_sun_inscatter,fog_anisotropy;
   Tree tree;
-  bool panes,glass,dispersion,stellar,softboxes,nested_prio,med_analytic,med_tlas_nulls,alpha,holdout,reveal;
+  bool panes,glass,dispersion,stellar,softboxes,nested_prio,med_analytic,med_tlas_nulls,alpha,holdout,reveal,transparent;
   unsigned pilots;
   const Object *orbit;
   const Material *pilot;
@@ -159,7 +159,7 @@ typedef struct {
   float *packet;
   uint32_t stride;
   unsigned control;
-  bool stellar;
+  bool stellar,transparent;
   struct TraceBuffers *device;
   struct History *history;
   struct Fire *fire;
@@ -241,7 +241,9 @@ void pt_reveal_reset(Scene *s);
 void pt_reveal_commit(Scene *s);
 const char *pt_reveal_stage(const float *p,uint64_t n);
 void pt_set_region(uint32_t x,uint32_t y,uint32_t w,uint32_t h);
-const char *pt_render(Scene *s,unsigned w,unsigned h,const float *backdrop,float *out);
+// `out` is linear RGB plus the variance, or the opacity when `s->transparent` (premultiplied
+// light then). `hit`, if given, takes the share of each pixel that met the scene.
+const char *pt_render(Scene *s,unsigned w,unsigned h,const float *backdrop,float *out,float *hit);
 const char *pt_pick(Scene *s,const uint32_t *ext_of_draw,uint64_t neod,
                     unsigned w,unsigned h,unsigned px,unsigned py,float *out,uint64_t out_len);
 #pragma GCC visibility pop
