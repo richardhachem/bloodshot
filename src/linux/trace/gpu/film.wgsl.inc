@@ -49,6 +49,8 @@ const BS_SPAN_GROOM: u32 = 0x20000000u;
 const BS_SPAN_PAINT: u32 = 0x40000000u;
 const BS_SPAN_MOVING: u32 = 0x80000000u;
 const BS_SPAN_COUNT_MASK: u32 = 0x1fffffffu;
+// Mirrors MaskAir in packet.h.
+const maskAir=0x800000u;
 struct Net { seed:u32, sample:u32, }
 struct Ray { o:vec3f, d:vec3f, }
 struct Lens { eye:vec3f, axes:mat3x3f, slope:f32, focus:f32, aperture:f32, }

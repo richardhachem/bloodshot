@@ -122,9 +122,9 @@ test "bloodshot.gpu: BLOODSHOT_TRACE=auto skips wgpu for MatExt, SphereCloud3D, 
 
         // Active MatExt, SphereCloud3D, and Medium3D fall back to CPU under auto and unset.
         let me_auto = fallback_spawn(exe, "mat_ext", "auto")?
-        assert me_auto.contains("trace: CPU (Scene3D MatExt is unsupported on wgpu)")
+        assert me_auto.contains("trace: CPU (Scene3D specular_aa is unsupported on wgpu)")
         let me_unset = fallback_spawn(exe, "mat_ext", "")?
-        assert me_unset.contains("trace: CPU (Scene3D MatExt is unsupported on wgpu)")
+        assert me_unset.contains("trace: CPU (Scene3D specular_aa is unsupported on wgpu)")
 
         let sp_auto = fallback_spawn(exe, "spheres", "auto")?
         assert sp_auto.contains("trace: CPU (Scene3D SphereCloud3D is unsupported on wgpu)")
@@ -143,7 +143,7 @@ test "bloodshot.gpu: BLOODSHOT_TRACE=auto skips wgpu for MatExt, SphereCloud3D, 
 
         // Explicit BLOODSHOT_TRACE=wgpu fails loudly with the exact reason.
         let me_wgpu = fallback_spawn(exe, "err:mat_ext", "wgpu")?
-        assert me_wgpu.contains("trace: failed (Scene3D MatExt is unsupported on wgpu)")
+        assert me_wgpu.contains("trace: failed (Scene3D specular_aa is unsupported on wgpu)")
         let sp_wgpu = fallback_spawn(exe, "err:spheres", "wgpu")?
         assert sp_wgpu.contains("trace: failed (Scene3D SphereCloud3D is unsupported on wgpu)")
         let med_wgpu = fallback_spawn(exe, "err:medium", "wgpu")?

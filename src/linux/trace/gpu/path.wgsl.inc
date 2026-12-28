@@ -227,13 +227,15 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
         var frame=lens0.axes;
         if(depth>0u) {frame=basis(r.d);}
         var s=surface(hit,r,time,width,frame,depth==0u && mask==1u,depth<2u);
-        if(hasGlass && m.medium.w>1. && m.media.w==0. && !s.front && media.n>0u && media.id[media.n-1u]!=hit.id) {
-            inside=mediumStep(&media,hit.id,false);
+        let solid=solidBody(m);
+        if(solid && m.media.w==0. && falseBoundary(&media,hit.id,s.front)) {
+            inside=mediumStep(&media,hit.id,s.front);
+            if(pdf>0.) {lastDist+=hit.t;}
             if(thinCross<16u) {thinCross++;maxDepth++;}
             r=Ray(offset(s.point,-s.geometric),r.d);
             continue;
         }
-        if(m.medium.w<=1. && !(hasFiber && s.strand.y!=0.)) {
+        if(!solid && m.medium.w<=1. && !(hasFiber && s.strand.y!=0.)) {
             let vn=validReflection(s.geometric,-r.d,s.axes[2]);
             s.axes=tangent(vn,s.axes[0],s.axes[1]);
             if(hasMaps && m.scatter.w>0.) {
@@ -265,8 +267,8 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
         // Remap the residual interval before the next lottery, as in
         // integrate.c. An unconditioned re-test can kill *all* dark paths.
         var residual=draw(n,key+11u);
-        let clear=select(0.,m.lamp.w,hasGlass && m.medium.w>1.);
-        let glass=hasGlass && m.medium.w>1. && (clear>=1. || (!s.front && inside!=none) || mediumHas(&media,hit.id) || residual<clear);
+        let clear=select(0.,m.lamp.w,solid);
+        let glass=solid && (clear>=1. || (!s.front && inside!=none) || mediumHas(&media,hit.id) || residual<clear);
         if(depth==0u) {
             sample.normalZ=vec4f(s.axes[2],sample.normalZ.w);
             var ga=s.base;

@@ -54,6 +54,9 @@ typedef struct {
   float fog_sun_inscatter,fog_anisotropy,fog_pad;
   V4 fog0,fog1;
 } Batch;
+// Above the ray mask in DrawPacket.mask: a tagged solid of index 1, and the
+// dielectric_priority in the top byte.
+enum { MaskAir=1<<23, MaskPriority=24 };
 typedef struct {
   Material m;
   V4 nx,ny,nz;
