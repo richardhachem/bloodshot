@@ -1,6 +1,7 @@
 // Deterministic reference path. One worker owns a pixel through all of its
 // samples, including the adaptive decision and the variance reduction.
 #include "history.h"
+#include "../stages.h"
 #include "aov.h"
 #include "print.h"
 #include "air.h"
@@ -670,11 +671,14 @@ const char *pt_render(Scene *s,unsigned w,unsigned h,const float *backdrop,float
   plate_resolve_roi(&e,&world,c);
   error=c[BS_CAM_HISTORY_COUNT] ? pt_temporal(s,&e,tmp) : pt_raw(s,&e);
   if (error) goto done;
+  bs_stage(BsStageTrace);
   uint32_t tick=(uint32_t)c[BS_CAM_SAMPLE_TICK];
   if ((aov.mask&PtAovDefault) && (error=pt_aov_write(&aov,PtAovDefault,&e,tick))) goto done;
   if (filter_here) pt_filter(&e,tmp);
   if ((error=pt_photons(&e))) goto done;
+  bs_stage(BsStageFilter);
   if ((error=pt_shafts(&e))) goto done;
+  bs_stage(BsStageShafts);
   if ((aov.mask&(PtAovMedia|PtAovMatte|PtAovLightGroups)) && (error=pt_aov_write(&aov,PtAovMedia|PtAovMatte|PtAovLightGroups,&e,tick))) goto done;
   if (s->reveal.mode) pt_reveal_apply(&e,&s->reveal);
   for (size_t j=0;j<n;j++) {

@@ -5,6 +5,7 @@
 #include "trace/print.h"
 #include "trace/sampling.h"
 #include "rows.h"
+#include "stages.h"
 
 typedef struct {
   Raster src,dst,light,tail;
@@ -447,6 +448,7 @@ const char *bs_expose(Negative *film,unsigned w,unsigned h,unsigned flags,float 
       (active && (film->sum.w!=w || film->sum.h!=h))))
     return "keep a consistent linear plate throughout the shutter";
   if (!active) { film->active=false; return NULL; }
+  if (flags&1) bs_stage_frame();
   if (!w || !h || w>(1u<<30) || h>(1u<<30) || (size_t)w>SIZE_MAX/(2*sizeof(V4))/h)
     return "invalid Scene3D shutter dimensions";
   film->active=true;

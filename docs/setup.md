@@ -220,7 +220,8 @@ source target/win/env.sh
   back to the CPU tracer under `BLOODSHOT_TRACE=auto` (and fail with an error
   under `BLOODSHOT_TRACE=wgpu`).
   Set `BLOODSHOT_GPU_INFO=1` (any set value) to log the selected
-  adapter and GPU diagnostics to stderr. Hardware ray queries need Vulkan and
+  adapter and GPU diagnostics to stderr, and one `frame:` line for each
+  `Scene3D` frame with the time in each stage. Hardware ray queries need Vulkan and
   `-RayQuery`.
 - **Video encoding.** `--backend ffmpeg` uses software encoding (`libx264` /
   `libx265`, requires the `gpl` FFmpeg build); `--backend nvenc` and
