@@ -84,7 +84,7 @@ static const char kernels[]={
 
 enum { MapsOn=1, GlossOn=2, GlassOn=4, DetailOn=8, CoatOn=16, AirOn=32, DiOn=64, GridOn=128,
        PaneOn=256, StarOn=512, PaintOn=1024, LocalOn=2048, SkinOn=4096, FiberOn=8192, FuzzOn=16384, PomOn=32768, Paged=65536,
-           FireOn=131072, MediaOn=262144, QueryOn=524288, PrioOn=1048576, VolumeOn=2097152, Cache=12 };
+           FireOn=131072, MediaOn=262144, QueryOn=524288, PrioOn=2097152, VolumeOn=4194304, Cache=12 };
 typedef struct {
   uint64_t used;
   unsigned key;
