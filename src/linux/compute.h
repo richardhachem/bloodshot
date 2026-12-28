@@ -37,7 +37,8 @@ void bs_limits(Compute *gpu);
 Compute bs_borrow(WGPUInstance instance,WGPUDevice device);
 WGPUComputePipeline bs_pipeline(Compute *gpu,const WGPUShaderModuleDescriptor *md,const char *entry);
 WGPUComputePipeline bs_wgsl(Compute *gpu,const char *source,const char *entry);
-WGPUComputePipeline bs_wgsl_queries(Compute *gpu,const char *source,const char *entry);
+bool bs_kernels(Compute *gpu,const char *source,bool queries,const char *const *entries,
+                WGPUComputePipeline *pipes,unsigned count);
 void bs_release(Storage *buf);
 bool bs_reserve(Compute *gpu,Storage *buf,size_t size,WGPUBufferUsage usage);
 bool bs_upload(Compute *gpu,Storage *buf,const void *bytes,size_t size);

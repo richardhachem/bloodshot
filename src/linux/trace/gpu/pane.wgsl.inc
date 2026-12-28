@@ -43,47 +43,27 @@ fn visibilitySkipped(r:Ray,dist:f32,time:f32,first:f32,skip:u32)->vec4f {
         let h=traverse(r,time,mask,start,end);
         if(h.id==none) {return vec4f(trans,skipped);}
         let m=objects[h.id];
+        let tagged=hasGlass && m.finish.w==0. && (u32(m.offset.w)&512u)!=0u && m.medium.w>1. && m.lamp.w>0.;
         if(skip!=0u && m.finish.w==0. && ((u32(m.offset.w)>>1u)&255u)==skip) {
             // Step through this source's own casing only.
             skipped=1.;
-        } else if(hasPane && m.finish.w==-6.) {
-            let b=pose(h.id,time).axis;
-            let ci=saturate(abs(dot(r.d,unit(cross(b[0],b[1])))));
-            trans*=sqrt(plate(h.id,ci));
-        } else if(hasPane && m.finish.w==-4.) {
-            let ci=-dot(r.d,m.z.xyz);
-            if(ci>0.) {
-                trans*=plate(h.id,ci);
-                if(m.lamp.x>0.) {trans*=clearShare(m,r.o+h.t*r.d,ci,0.);}
+        } else if(hasPane && (m.finish.w==-6. || m.finish.w==-4.)) {
+            let shell=m.finish.w==-6.;
+            var ci=-dot(r.d,m.z.xyz);
+            if(shell) {
+                let b=pose(h.id,time).axis;
+                ci=saturate(abs(dot(r.d,unit(cross(b[0],b[1])))));
             }
-        } else if(hasGlass && m.finish.w==0. && (u32(m.offset.w)&512u)!=0u && m.medium.w>1. && m.lamp.w>0.) {
-            transHits+=1u;
-            if(transHits>8u) {return vec4f(0);}
-            let f0=sq((m.medium.w-1.)/(m.medium.w+1.));
-            if(m.media.w>0.) {
-                var R=vec3f(f0);
-                if(m.film.x>0.) {R=reflectance(h.id,1.);}
-                R*=saturate(m.surface.z);
-                let T=exp(-m.medium.xyz*m.media.w);
-                let omR=vec3f(1.)-R;
-                trans*=((omR*omR)*T/max(vec3f(1.)-(R*R)*(T*T),vec3f(1.e-6)))*m.lamp.w;
-            } else {
-                let fn_=face(h,time).normal;
-                let omc=1.-saturate(abs(dot(fn_,r.d)));
-                let F=min(f0+(1.-f0)*sq(sq(omc))*omc,.92);
-                trans*=1.-F;
-                if(dot(fn_,r.d)<=0.) {
-                    solidInst=h.id;
-                    solidEntry=h.t;
-                } else {
-                    let seg=select(max(0.,h.t-start),max(0.,h.t-solidEntry),solidInst==h.id);
-                    if(solidInst==h.id) {solidInst=none;}
-                    trans*=m.lamp.w;
-                    if(peak(m.medium.xyz)>0.) {trans*=exp(-m.medium.xyz*seg);}
-                    else {trans*=m.base.xyz;}
-                }
+            if(shell || ci>0.) {
+                let through=plate(h.id,ci);
+                trans*=select(through,sqrt(through),shell);
+                if(!shell && m.lamp.x>0.) {trans*=clearShare(m,r.o+h.t*r.d,ci,0.);}
             }
-        } else if(clearShadow && m.medium.w>1. && m.optic.z==0.) {
+        } else if(hasGlass && m.medium.w>1. && (tagged || (clearShadow && m.optic.z==0.))) {
+            if(tagged) {
+                transHits+=1u;
+                if(transHits>8u) {return vec4f(0);}
+            }
             let f0=sq((m.medium.w-1.)/(m.medium.w+1.));
             if(m.finish.w==0. && m.media.w>0.) {
                 if(m.lamp.w<=0.) {return vec4f(0);}
@@ -94,9 +74,22 @@ fn visibilitySkipped(r:Ray,dist:f32,time:f32,first:f32,skip:u32)->vec4f {
                 let omR=vec3f(1.)-R;
                 trans*=((omR*omR)*T/max(vec3f(1.)-(R*R)*(T*T),vec3f(1.e-6)))*m.lamp.w;
             } else {
-                trans*=1.-f0;
-                if(!(dot(face(h,time).normal,r.d)<=0.)) {
-                    if(peak(m.medium.xyz)>0.) {trans*=exp(-m.medium.xyz*max(0.,h.t-start));}
+                let facing=dot(face(h,time).normal,r.d);
+                var path=max(0.,h.t-start);
+                let leaves=!(facing<=0.);
+                if(tagged) {
+                    let omc=1.-saturate(abs(facing));
+                    trans*=1.-min(f0+(1.-f0)*sq(sq(omc))*omc,.92);
+                    if(!leaves) {
+                        solidInst=h.id;
+                        solidEntry=h.t;
+                    } else {
+                        if(solidInst==h.id) {path=max(0.,h.t-solidEntry);solidInst=none;}
+                        trans*=m.lamp.w;
+                    }
+                } else {trans*=1.-f0;}
+                if(leaves) {
+                    if(peak(m.medium.xyz)>0.) {trans*=exp(-m.medium.xyz*path);}
                     else {trans*=m.base.xyz;}
                 }
             }
@@ -134,7 +127,7 @@ fn terminal(r:Ray,hit:Hit,time:f32,sky:bool,width:f32)->vec4f {
     let m=objects[hit.id];
     if(hasMaps && m.finish.w==-3. && m.pbr.y!=0.) {
         if(studioBackface(m,-r.d)) {return vec4f(0,0,0,1);}
-        return vec4f(surface(hit,r,time,width,basis(r.d),false,false).emission*lampSpecScale(m),1);
+        return vec4f(panelGlow(hit,r,time,width)*lampSpecScale(m),1);
     }
     if(m.finish.w==4. || !(m.finish.w>0. || (m.medium.w<=1. && m.pbr.y==0. && peak(m.emit.xyz)>0.))) {
         return vec4f(0);

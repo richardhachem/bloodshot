@@ -1,0 +1,173 @@
+Let an application save the compiled pipelines of a device.
+
+wgpu-core 29 can keep a Vulkan pipeline cache and wgpu-native already names the
+feature, but its C API passes no cache to a pipeline. wgpu.h defines
+WGPU_NATIVE_PIPELINE_CACHE when this is applied. Apply it after the
+acceleration-structures patch.
+
+A stopgap, licensed like wgpu-native (MIT OR Apache-2.0). Once its own API can
+create a cache and read it back, drop this patch.
+
+diff --git a/build.rs b/build.rs
+index 0cffd19..e630e2a 100644
+--- a/build.rs
++++ b/build.rs
+@@ -46,6 +46,7 @@ fn main() {
+         ("WGPUTexture", "WGPUTextureImpl"),
+         ("WGPUTextureView", "WGPUTextureViewImpl"),
+         ("WGPUTlas", "WGPUTlasImpl"),
++        ("WGPUPipelineCache", "WGPUPipelineCacheImpl"),
+     ];
+     let mut builder = bindgen::Builder::default()
+         .header("ffi/wgpu.h")
+diff --git a/ffi/wgpu.h b/ffi/wgpu.h
+index 5db4e78..89e491e 100644
+--- a/ffi/wgpu.h
++++ b/ffi/wgpu.h
+@@ -1410,6 +1410,10 @@ typedef void (*WGPULogCallback)(WGPULogLevel level, WGPUStringView message, void
+ typedef struct WGPUBlasImpl* WGPUBlas WGPU_OBJECT_ATTRIBUTE;
+ typedef struct WGPUTlasImpl* WGPUTlas WGPU_OBJECT_ATTRIBUTE;
+ 
++/** Compiled pipelines to save on disk. Not in upstream wgpu-native: callers test this macro, and request @ref WGPUNativeFeature_PipelineCache. */
++#define WGPU_NATIVE_PIPELINE_CACHE 1
++typedef struct WGPUPipelineCacheImpl* WGPUPipelineCache WGPU_OBJECT_ATTRIBUTE;
++
+ /** Required on the vertex and index buffers of a @ref WGPUBlasBuildEntry. */
+ static const WGPUBufferUsage WGPUNativeBufferUsage_BlasInput = 0x0000000000000400;
+ 
+@@ -1607,6 +1611,13 @@ extern "C"
+     /** Builds every BLAS in `blases`, then `tlas` from `instances`. `tlas` may be NULL. */
+     void wgpuCommandEncoderBuildAccelerationStructures(WGPUCommandEncoder commandEncoder, size_t blasCount, WGPUBlasBuildEntry const * blases, WGPU_NULLABLE WGPUTlas tlas, size_t instanceCount, WGPUTlasInstance const * instances);
+ 
++    /** `data` is what @ref wgpuPipelineCacheGetData returned in an earlier run, or NULL. Data of another GPU or driver counts as empty. */
++    WGPUPipelineCache wgpuDeviceCreatePipelineCache(WGPUDevice device, WGPU_NULLABLE uint8_t const * data, size_t size);
++    WGPUComputePipeline wgpuDeviceCreateComputePipelineCached(WGPUDevice device, WGPUComputePipelineDescriptor const * descriptor, WGPU_NULLABLE WGPUPipelineCache cache);
++    /** Writes the cache into `data` if it fits in `capacity`, and returns its size. */
++    size_t wgpuPipelineCacheGetData(WGPUPipelineCache cache, WGPU_NULLABLE uint8_t * data, size_t capacity);
++    void wgpuPipelineCacheRelease(WGPUPipelineCache cache);
++
+ #ifdef __cplusplus
+ } // extern "C"
+ #endif
+diff --git a/src/lib.rs b/src/lib.rs
+index bdfe861..429b91e 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -34,6 +34,8 @@ mod acceleration;
+ pub use acceleration::*;
+ pub mod conv;
+ pub mod logging;
++mod pipeline_cache;
++pub use pipeline_cache::*;
+ pub mod unimplemented;
+ pub mod utils;
+ 
+@@ -2041,6 +2043,14 @@ pub unsafe extern "C" fn wgpuDeviceCreateCommandEncoder(
+ pub unsafe extern "C" fn wgpuDeviceCreateComputePipeline(
+     device: native::WGPUDevice,
+     descriptor: Option<&native::WGPUComputePipelineDescriptor>,
++) -> native::WGPUComputePipeline {
++    create_compute_pipeline(device, descriptor, None)
++}
++
++unsafe fn create_compute_pipeline(
++    device: native::WGPUDevice,
++    descriptor: Option<&native::WGPUComputePipelineDescriptor>,
++    cache: Option<id::PipelineCacheId>,
+ ) -> native::WGPUComputePipeline {
+     let (device_id, context, error_sink) = {
+         let device = device.as_ref().expect("invalid device");
+@@ -2076,7 +2086,7 @@ pub unsafe extern "C" fn wgpuDeviceCreateComputePipeline(
+             zero_initialize_workgroup_memory: false,
+         },
+         // TODO(wgpu.h)
+-        cache: None,
++        cache,
+     };
+ 
+     let (compute_pipeline_id, error) =
+diff --git a/src/pipeline_cache.rs b/src/pipeline_cache.rs
+new file mode 100644
+index 0000000..cba0415
+--- /dev/null
++++ b/src/pipeline_cache.rs
+@@ -0,0 +1,79 @@
++//! Pipeline caches that the application can save.
++
++use crate::{create_compute_pipeline, handle_error, make_slice, native, Context};
++use std::{sync::Arc, thread};
++use wgc::id;
++
++pub struct WGPUPipelineCacheImpl {
++    context: Arc<Context>,
++    id: id::PipelineCacheId,
++}
++impl Drop for WGPUPipelineCacheImpl {
++    fn drop(&mut self) {
++        if !thread::panicking() {
++            self.context.pipeline_cache_drop(self.id);
++        }
++    }
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn wgpuDeviceCreatePipelineCache(
++    device: native::WGPUDevice,
++    data: *const u8,
++    size: usize,
++) -> native::WGPUPipelineCache {
++    let device = device.as_ref().expect("invalid device");
++    let desc = wgc::pipeline::PipelineCacheDescriptor {
++        label: None,
++        data: (size != 0).then(|| make_slice(data, size).into()),
++        fallback: true,
++    };
++    let (id, error) = device
++        .context
++        .device_create_pipeline_cache(device.id, &desc, None);
++    let cache = Arc::new(WGPUPipelineCacheImpl {
++        context: device.context.clone(),
++        id,
++    });
++    if let Some(cause) = error {
++        handle_error(
++            &device.error_sink,
++            cause,
++            None,
++            "wgpuDeviceCreatePipelineCache",
++        );
++        return std::ptr::null();
++    }
++    Arc::into_raw(cache)
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn wgpuDeviceCreateComputePipelineCached(
++    device: native::WGPUDevice,
++    descriptor: Option<&native::WGPUComputePipelineDescriptor>,
++    cache: native::WGPUPipelineCache,
++) -> native::WGPUComputePipeline {
++    create_compute_pipeline(device, descriptor, cache.as_ref().map(|cache| cache.id))
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn wgpuPipelineCacheGetData(
++    cache: native::WGPUPipelineCache,
++    data: *mut u8,
++    capacity: usize,
++) -> usize {
++    let cache = cache.as_ref().expect("invalid pipeline cache");
++    let Some(bytes) = cache.context.pipeline_cache_get_data(cache.id) else {
++        return 0;
++    };
++    if !data.is_null() && bytes.len() <= capacity {
++        std::ptr::copy_nonoverlapping(bytes.as_ptr(), data, bytes.len());
++    }
++    bytes.len()
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn wgpuPipelineCacheRelease(cache: native::WGPUPipelineCache) {
++    assert!(!cache.is_null(), "invalid pipeline cache");
++    Arc::decrement_strong_count(cache);
++}

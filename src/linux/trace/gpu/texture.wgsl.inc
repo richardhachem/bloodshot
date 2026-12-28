@@ -39,10 +39,12 @@ fn textureMap(index:f32,color:bool,uv:UV)->vec3f {
     let halfD=.5*sqrt(sq(diag.x-diag.y)+4.*xy*xy);
     let mean=.5*(diag.x+diag.y);
     let major=sqrt(mean+halfD);
-    if(ok && major<=1.) {return bilinear(base,size,st,mode);}
+    // One tap of the finest level goes through the same loop below: a second
+    // call site would inline the filter once more everywhere.
+    let near=ok && major<=1.;
     var minor=1.;
-    var lod=f32(info.w-1u);
-    if(ok && major==major && major<1.e30) {
+    var lod=select(f32(info.w-1u),0.,near);
+    if(!near && ok && major==major && major<1.e30) {
         minor=max(max(1.,major/16.),sqrt(max(0.,mean-halfD)));
         lod=min(log2(minor),lod);
     }
@@ -50,10 +52,10 @@ fn textureMap(index:f32,color:bool,uv:UV)->vec3f {
         base+=size.x*size.y;
         size=(size+1u)/2u;
     }
-    if(!ok || all(size==vec2u(1))) {return bitcast<vec4f>(texelAt(base)).xyz;}
+    if(!ok || (!near && all(size==vec2u(1)))) {return bitcast<vec4f>(texelAt(base)).xyz;}
     let dir=select(vec2f(xy,mean+halfD-diag.x),vec2f(mean+halfD-diag.y,xy),diag.x>diag.y);
-    let axis=dir*(major/(max(1.e-15,length(dir))*vec2f(size)));
-    let steps=u32(clamp(ceil(major/minor-.05),1.,16.));
+    let axis=select(dir*(major/(max(1.e-15,length(dir))*vec2f(size))),vec2f(0),near);
+    let steps=select(u32(clamp(ceil(major/minor-.05),1.,16.)),1u,near);
     var sum=vec3f(0);
     for(var j=0u;j<steps;j++) {
         let centre=st+axis*((f32(j)+.5)/f32(steps)-.5);
@@ -391,6 +393,13 @@ fn surface(h:Hit,r:Ray,time:f32,width:f32,frame:mat3x3f,raster:bool,allowPom:boo
     return s;
 }
 
+// What surface() would report as the emission of a textured studio panel.
+fn panelGlow(h:Hit,r:Ray,time:f32,width:f32)->vec3f {
+    let m=objects[h.id];
+    let f=face(h,time);
+    let uv=footprint(f.st+h.uv.x*f.u+h.uv.y*f.v,f.u,f.v,f.edge,f.other,r.d,m.maps.w,width,basis(r.d));
+    return m.emit.xyz*textureMap(m.pbr.y,true,uv);
+}
 // Project a Burley diffusion sample onto the same connected sheet.
 // Use geometric normals for path lengths and the local map for light.
 struct SkinPoint { point:vec3f, n:vec3f, facet:vec3f, valid:bool, }
@@ -405,10 +414,16 @@ fn skinHit(id:u32,start:vec3f,axis:vec3f,reach:f32,time:f32,width:f32,side:f32)-
     if(hasMaps && any(m.maps.yz>vec2f(0))) {
         let st=f.st+h.uv.x*f.u+h.uv.y*f.v;
         let uv=footprint(st,f.u,f.v,f.edge,f.other,-axis,m.maps.w,width,basis(-axis));
-        if(m.maps.z>0. && textureMap(m.maps.z,false,uv).y<.5) {return at;}
-        if(m.maps.y>0.) {
+        for(var j=0u;j<2u;j++) {
+            let map=select(m.maps.z,m.maps.y,j==1u);
+            if(!(map>0.)) {continue;}
+            let texel=textureMap(map,false,uv);
+            if(j==0u) {
+                if(texel.y<.5) {return at;}
+                continue;
+            }
             let b=faceAxes(f,n);
-            let q=2.*textureMap(m.maps.y,false,uv)-1.;
+            let q=2.*texel-1.;
             var slope=(b[0]*q.x+b[1]*(q.y*select(-1.,1.,m.pbr.w>=0.)))*(m.detail.y/max(.1,q.z));
             let z=dot(slope,g);
             if(z<0.) {slope*=min(1.,-.8*dot(n,g)/z);}
@@ -433,26 +448,34 @@ fn diffusePatch(id:u32,s:Surface,time:f32,width:f32,u:f32,salt:u32)->Diffusion {
     let reach=.44*r;
     var at=SkinPoint(p,select(s.level,s.axes[2],m.maps.y>0.),axis,true);
     var dist=r;var jac=1.;
-    if(reach>length(offset(p,axis)-p)) {
-        let start=p+basis(axis)*vec3f(xy,reach);
-        let out=skinHit(id,start,axis,2.*reach,time,width,1.);
-        if(out.valid) {
-            at=out;
-            dist=max(r,length(at.point-p));
-            jac=r/(dist*abs(dot(axis,at.facet)));
-        }
-    }
-    let e=exp(-dist/(3.*d));
-    var gain=.25*(e+e*e*e)/d*(jac*dr);
-    if(s.tissue.y>.15) {
-        let inside=offset(at.point,-at.facet);
-        let back=skinHit(id,inside,at.facet,12.*max(mm,peak(d)),time,width,-1.);
-        if(back.valid) {
-            let share=.5*s.tissue.y*exp(-length(at.point-back.point)/(3.*d));
+    var gain=vec3f(0);
+    // First the exit point near p, then the far side of a thin part. One call site: each inlines
+    // a ray query and the texture filters.
+    var probe=Ray(p+basis(axis)*vec3f(xy,reach),axis);
+    var span=2.*reach;
+    var side=1.;
+    var wanted=reach>length(offset(p,axis)-p);
+    for(var j=0u;j<2u;j++) {
+        var out:SkinPoint;
+        if(wanted) {out=skinHit(id,probe.o,probe.d,span,time,width,side);}
+        if(j==0u) {
+            if(out.valid) {
+                at=out;
+                dist=max(r,length(at.point-p));
+                jac=r/(dist*abs(dot(axis,at.facet)));
+            }
+            let e=exp(-dist/(3.*d));
+            gain=.25*(e+e*e*e)/d*(jac*dr);
+            wanted=s.tissue.y>.15;
+            probe=Ray(offset(at.point,-at.facet),at.facet);
+            span=12.*max(mm,peak(d));
+            side=-1.;
+        } else if(out.valid) {
+            let share=.5*s.tissue.y*exp(-length(at.point-out.point)/(3.*d));
             let chance=peak(share);
             if(random01(salt^0x4da7bdbbu)<chance) {
                 gain*=share/chance;
-                at=back;
+                at=out;
             } else {gain*=(1.-share)/(1.-chance);}
         }
     }
