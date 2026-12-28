@@ -12,7 +12,7 @@
 /// recorded in `ResumeStamp` (`params`, `trace_detail`, `temporal_merge`) and are not
 /// duplicated here. Non-pixel, operational, cache, diagnostic, and machine-local path
 /// variables (such as `BLOODSHOT_GPU_INFO`, `BLOODSHOT_OIDN_LIB`, `BLOODSHOT_AOV_DIR`,
-/// `BLOODSHOT_IMPACT_DIR`, `BLOODSHOT_NO_CACHE`, `BLOODSHOT_METAL_CACHE`,
+/// `BLOODSHOT_IMPACT_DIR`, `BLOODSHOT_NO_CACHE`, `BLOODSHOT_METAL_CACHE`, `BLOODSHOT_VULKAN_CACHE`,
 /// `BLOODSHOT_NO_BLAS_CACHE`, `BLOODSHOT_NO_TLAS_CACHE`, `BLOODSHOT_NO_QUARTET`,
 /// `BLOODSHOT_SYNC_STRIPS`, `BLOODSHOT_GPU`, `BLOODSHOT_HEADLESS`, and `BLOODSHOT_AV_TIMEOUT_MS`) are
 /// intentionally excluded so resumes work across machines and diagnostic toggles.

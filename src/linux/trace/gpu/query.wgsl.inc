@@ -4,7 +4,7 @@
 @group(0) @binding(11) var still:acceleration_structure;
 fn infinite(v:vec3f)->bool {return any((bitcast<vec3u>(v)&vec3u(0x7f800000u))==vec3u(0x7f800000u));}
 fn hardware(r:Ray,mask:u32,start:f32,end:f32)->Hit {
-    // Vulkan leaves such rays undefined, and bs_wgsl_queries drops wgpu's check.
+    // Vulkan leaves such rays undefined, and bs_kernels drops wgpu's check.
     if(infinite(r.o) || infinite(r.d) || !(start>=0. && start<=end)) {return Hit(end,vec2f(0),none,none);}
     var q:ray_query;
     // Opaque (1), plus any hit (4) for a plain shadow ray. The hardware mask is

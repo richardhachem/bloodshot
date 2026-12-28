@@ -205,10 +205,11 @@ fn importance(flux:vec3f)->f32 {return (flux.x+flux.y+flux.z)*(1./3.);}
 fn evaluateCandidate(s:Surface,l:Closure,u:vec3f,last:bool,pilot:bool)->Candidate {
     var p=offset(s.point,s.geometric);
     if(hasFiber && l.fiber) {p=s.point;}
-    var light=propose(p,u.x,u.y,u.z,last,pilot);
-    if(l.through>0. && dot(light.d,s.axes[2])<0.) {
-        p=offset(s.point,-s.geometric);
+    var light:Light;
+    for(var side=0u;side<2u;side++) {
         light=propose(p,u.x,u.y,u.z,last,pilot);
+        if(side==1u || !(l.through>0. && dot(light.d,s.axes[2])<0.)) {break;}
+        p=offset(s.point,-s.geometric);
     }
     if(light.pdf<=0. || peak(light.power)<=0.) {return Candidate();}
     if(hasFiber && l.fiber) {p=fiberOrigin(s,light.d);}

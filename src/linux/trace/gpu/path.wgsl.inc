@@ -297,25 +297,52 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
         }
         let bounce=reflectionMask(m.closeY.w);
         if(glass) {
-            if(m.finish.w==0. && m.media.w>0.) {
-                let eta=1./m.medium.w;
-                let ci=saturate(abs(dot(r.d,s.axes[2])));
-                let ctRaw=sqrt(saturate(1.-eta*eta*(1.-ci*ci)));
-                var R=vec3f(dielectric(ci,eta,ctRaw));
-                if(m.film.x>0.) {R=reflectance(hit.id,ci);}
-                R*=saturate(m.surface.z);
-                let ct=max(ctRaw,.1);
-                let T=exp(-m.medium.xyz*(m.media.w/ct));
+            // A thin wall and a solid boundary share one Fresnel evaluation and one
+            // reflection probe. A call inlines all of glint(), panes included.
+            let wall=m.finish.w==0. && m.media.w>0.;
+            let spectral=!wall && m.optic.z>0. && lambda==0.;
+            let band=(n.sample+hash32(n.seed+31u)%3u)%3u;
+            var eta=1./m.medium.w;
+            var trRough=0.;
+            if(!wall) {
+                var ior=m.medium.w;
+                if(m.optic.z>0.) {
+                    if(spectral) {
+                        let u=number(hash32(n.seed+47u*(n.sample/3u)));
+                        lambda=select(select(.425+.085*u,.510+.090*u,band==1u),.600+.070*u,band==0u);
+                    }
+                    ior+=m.optic.z*(1./sq(lambda)-1./sq(.5876));
+                }
+                eta=mediumEta(&media,hit.id,ior,s.front,lambda);
+                trRough=select(0.,m.lamp.y,m.finish.w==0.);
+                if(hasFilm && trRough>.06) {frosted=true;}
+            }
+            let refl=reflect(r.d,s.axes[2]);
+            let along=dot(s.axes[2],r.d);
+            let ci=saturate(select(-along,abs(along),wall));
+            let ct=sqrt(saturate(1.-eta*eta*(1.-ci*ci)));
+            var rho=vec3f(dielectric(ci,eta,ct));
+            if(m.film.x>0. && (wall || ct>0.)) {rho=reflectance(hit.id,select(ct,ci,wall || s.front));}
+            var rSlab=vec3f(0);var tSlab=vec3f(0);
+            var probe=inside==none && depth+1u<maxDepth && depth<4u;
+            if(wall) {
+                let R=rho*saturate(m.surface.z);
+                let T=exp(-m.medium.xyz*(m.media.w/max(ct,.1)));
                 let denom=max(vec3f(1.)-(R*R)*(T*T),vec3f(1.e-6));
                 let oneM=vec3f(1.)-R;
-                var rSlab=R+(oneM*oneM*R)*(T*T)/denom;
-                let tSlab=(oneM*oneM)*T/denom;
-                let refl=reflect(r.d,s.axes[2]);
-                let skipPhoton=receiver && cam.reuse.z>0.;
-                if(inside==none && !skipPhoton && depth+1u<maxDepth && depth<4u && peak(rSlab)>1.e-7) {
-                    let light=glint(Ray(offset(s.point,s.geometric),refl),time,n,depth,bounce,width,spread);
-                    if(light.w!=0.) {sample.light+=weight*rSlab*light.xyz;rSlab=vec3f(0);}
-                }
+                rSlab=R+(oneM*oneM*R)*(T*T)/denom;
+                tSlab=(oneM*oneM)*T/denom;
+                rho=rSlab;
+                probe=probe && !(receiver && cam.reuse.z>0.) && peak(rSlab)>1.e-7;
+            } else {probe=probe && !(trRough>0.) && ct>0.;}
+            var found=false;
+            if(probe) {
+                let light=glint(Ray(offset(s.point,s.geometric),refl),time,n,depth,bounce,width,spread);
+                found=light.w!=0.;
+                if(found) {sample.light+=weight*rho*light.xyz;}
+            }
+            if(wall) {
+                if(found) {rSlab=vec3f(0);}
                 if(branch==0u && !splitActive && depth==0u && depth+1u<maxDepth && cam.shutter.z>0. && m.closeY.w==0. && peak(rSlab)>1.e-4) {
                     splitRay=Ray(offset(s.point,s.geometric),refl);splitWeight=weight*rSlab;
                     splitWidth=width;splitMask=bounce;splitActive=true;rSlab=vec3f(0);
@@ -341,19 +368,6 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
                 r=Ray(offset(s.point,select(s.geometric,-s.geometric,transmit)),d);
                 continue;
             }
-            var ior=m.medium.w;
-            let spectral=m.optic.z>0. && lambda==0.;
-            let band=(n.sample+hash32(n.seed+31u)%3u)%3u;
-            if(m.optic.z>0.) {
-                if(spectral) {
-                    let u=number(hash32(n.seed+47u*(n.sample/3u)));
-                    lambda=select(select(.425+.085*u,.510+.090*u,band==1u),.600+.070*u,band==0u);
-                }
-                ior+=m.optic.z*(1./sq(lambda)-1./sq(.5876));
-            }
-            let eta=mediumEta(&media,hit.id,ior,s.front,lambda);
-            let trRough=select(0.,m.lamp.y,m.finish.w==0.);
-            if(hasFilm && trRough>.06) {frosted=true;}
             var d=r.d;
             var transmit=false;
             var tir=false;
@@ -373,23 +387,9 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
                 spread=max(spread,trAlpha);
                 if(fg>0.) {minAlpha=filterGlossyAlpha(minAlpha,trAlpha,fg);}
             } else {
-                let ci=saturate(-dot(s.axes[2],r.d));
-                let ct=sqrt(saturate(1.-eta*eta*(1.-ci*ci)));
-                let bare=dielectric(ci,eta,ct);
-                var rho=vec3f(bare);
-                if(ct>0. && m.film.x>0.) {rho=reflectance(hit.id,select(ct,ci,s.front));}
-                let f=(rho.x+rho.y+rho.z)/3.;
-                d=reflect(r.d,s.axes[2]);
+                d=refl;
                 tir=!(ct>0.);
-                var chance=f;
-                if(ct>0. && inside==none && depth+1u<maxDepth && depth<4u) {
-                    let q=offset(s.point,s.geometric);
-                    let light=glint(Ray(q,d),time,n,depth,bounce,width,spread);
-                    if(light.w!=0.) {
-                        sample.light+=weight*rho*light.xyz;
-                        chance=0.;
-                    }
-                }
+                let chance=select((rho.x+rho.y+rho.z)/3.,0.,found);
                 transmit=ct>0. && draw(n,key+7u)>=chance;
                 if(transmit) {
                     weight*=(1.-rho)/(1.-chance);
