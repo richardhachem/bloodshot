@@ -236,6 +236,12 @@ test "bloodshot.verify: Scene3D CPU lint mirrors kind, binding, SSS, and diffuse
         so.params[b + MAT_ORIGIN_TAG_SLOT] = bad_o
         expect_ext_reject(so, "out of integer [0, 8191]")
     }
+    so.params[b + MAT_ORIGIN_TAG_SLOT] = 1.0 + INST_SHADOW_CATCHER_BIT
+    expect_ext_reject(so, "shadow_catcher needs Trace3D.film_transparent")
+    so.film_transparent = true
+    assert scene_mat_err(so) is .None
+    so.params[b + INST_NORMAL_Y_SIGN] = INST_HOLDOUT_BIT + 1.0
+    expect_ext_reject(so, "shadow_catcher cannot combine with holdout")
     let slg = fresh_record_scene(DRAW_KIND_SOFTBOX)
     slg.params[b + MAT_ORIGIN_TAG_SLOT] = 1.0 + 7.0 * INST_LIGHT_GROUP_UNIT
     assert scene_mat_err(slg) is .None

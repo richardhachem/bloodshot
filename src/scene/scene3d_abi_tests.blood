@@ -322,4 +322,8 @@ test "bloodshot.scene3d_abi: cast_shadow and transparent_shadows pack without ch
     assert s.params[4 * INST_WORDS + INST_CTL + 1] == 0.0
     assert s.params[5 * INST_WORDS + INST_ORIGIN + 3] == 15.0
     assert s.params[6 * INST_WORDS + INST_ORIGIN + 3] == 15.0 + INST_TRANSPARENT_SHADOWS_BIT
+    s.instance(panel, Transform3D {}, Material3D { shadow_group: 7u8, camera_visible: true, shadow_catcher: true })
+    assert s.params[7 * INST_WORDS + INST_ORIGIN + 3] == 15.0 + INST_SHADOW_CATCHER_BIT
+    s.set_light_group(3u8)
+    assert s.params[7 * INST_WORDS + INST_ORIGIN + 3] == 15.0 + INST_SHADOW_CATCHER_BIT + 3.0 * INST_LIGHT_GROUP_UNIT
 }
