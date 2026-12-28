@@ -50,6 +50,8 @@ pub struct FilmCli {
     pub params_json: Option<str>
     @cli.Command(long: "beats", help: "Render 1080p sRGB PNG stills for every beat & midpoint into directory")
     pub beats: Option<str>
+    @cli.Command(long: "warm", help: "Prepare the GPU shaders of every beat, or of the frames in --at, and write no picture")
+    pub warm: bool
     @cli.Command(long: "preview", help: "Open live native interactive WindowShell scrubber")
     pub preview: bool
     @cli.Command(long: "fps", help: "Override frame rate (1..=240)", default: "0")
@@ -381,7 +383,7 @@ pub fn FilmCli.uses_audio(c: FilmCli) -> bool {
     if stray_is_set(c.audio_out) { return !c.no_audio }
     if stray_is_set(c.audio_copy) { return false }
     if c.no_audio || c.draft || c.previs || (c.preset is .Some(p) && (p == "draft" || p == "previs")) { return false }
-    if c.params || c.scout || stray_is_set(c.dump_layout) || stray_is_set(c.export_glb) || stray_is_set(c.pick) { return false }
+    if c.params || c.scout || c.warm || stray_is_set(c.dump_layout) || stray_is_set(c.export_glb) || stray_is_set(c.pick) { return false }
     if c.lint { return true }
     !(stray_is_set(c.crop) || stray_is_set(c.beats) || stray_is_set(c.stills) ||
       stray_is_set(c.strip) || stray_is_set(c.still))
@@ -391,7 +393,7 @@ pub fn FilmCli.uses_audio(c: FilmCli) -> bool {
 /// A film using sparse geometry must cover all its sub-samples and probes too.
 /// A mixed request, changed cadence, render or verification requires the full path.
 pub fn FilmCli.still_frames(c: FilmCli, fps: Fps, duration_ns: u64) -> Option<Vec<u64>> fails { Error } {
-    if c.lint || c.scout || c.draft || c.previs || c.preset is .Some(_) || c.dump_layout is .Some(_) || c.export_glb is .Some(_) ||
+    if c.lint || c.scout || c.warm || c.draft || c.previs || c.preset is .Some(_) || c.dump_layout is .Some(_) || c.export_glb is .Some(_) ||
         c.pick is .Some(_) ||
        c.crop is .Some(_) || c.beats is .Some(_) || c.render is .Some(_) || c.around is .Some(_) ||
        (c.fps!=0 && c.fps!=fps.to_u64()) { return .None }
@@ -431,7 +433,7 @@ pub fn score_requested() -> bool needs { std.sys.Env } {
 test "bloodshot.runner: only listening and audio checks need the score" {
     let cases: Vec<Vec<str>> = [
         ["--no-audio"], ["--stills", "frames", "--at", "f1,f7"],
-        ["--scout"], ["--preset", "draft", "--render", "proxy.mp4"],
+        ["--scout"], ["--warm"], ["--preset", "draft", "--render", "proxy.mp4"],
         ["--previs", "--render", "anim.mp4"], ["--preset", "previs", "--render", "anim.mp4"],
         ["--lint", "--no-audio"], ["--dump-layout", "f0"], ["--export-glb", "out.glb"], [
             "--crop", "0,0,64,64", "--out", "shot.png"
@@ -475,7 +477,7 @@ test "bloodshot.runner: a still batch bounds preparation only on its native cloc
     assert pose.still_frames(fps,span)? is .None
     let .Ok(lock)=parse_request(["--still","target/pose.png","--at","1492ms","--match-render"]) else { assert false; return }
     assert lock.last_still(fps,span)? is .Some(89)
-    for flag in ["--scout","--lint","--draft","--previs","--preview"] {
+    for flag in ["--scout","--warm","--lint","--draft","--previs","--preview"] {
         let .Ok(c)=parse_request([flag.clone(),"--stills","target/stills","--at","f20"]) else { assert false; return }
         assert c.last_still(fps,span)? is .None
     }
