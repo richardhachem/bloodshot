@@ -82,7 +82,7 @@ pub fn mineral_tile(kind: MineralKind, spec: MineralSpec) -> MineralTile needs {
     let pxf = px.to_f32()
     let ctx = MineralCtx {
         kind, px, inv_px: 1.0f32 / pxf, size_m, texel_m: size_m / pxf, nyq: 0.48f32 * pxf,
-        age: tex2d_clamp01_safe(tex2d_finite_or(spec.age, 0.35f32)), seed: spec.seed,
+        age: ui.clamp01(tex2d_finite_or(spec.age, 0.35f32)), seed: spec.seed,
         tint_r: std.f32.max(0.0f32, tex2d_finite_or(spec.tint.x, 1.0f32)),
         tint_g: std.f32.max(0.0f32, tex2d_finite_or(spec.tint.y, 1.0f32)),
         tint_b: std.f32.max(0.0f32, tex2d_finite_or(spec.tint.z, 1.0f32)),
@@ -170,7 +170,7 @@ pub fn MineralTile.material(t: MineralTile, mut g: Geometry3D) -> Material3D fai
         albedo: V3 { x: 1.0f32, y: 1.0f32, z: 1.0f32 }, roughness: 1.0f32, metallic: 0.0f32,
         base_ior: 1.52f32, albedo_map, normal_map, roughness_map, flip_normal_y: false,
         triplanar_scale: inv_size, normal_strength: 1.0f32,
-        diffuse_roughness: tex2d_clamp01_safe(tex2d_finite_or(t.diffuse_roughness, 0.5f32)),
+        diffuse_roughness: ui.clamp01(tex2d_finite_or(t.diffuse_roughness, 0.5f32)),
     }
 }
 
@@ -240,7 +240,6 @@ priv fn mineral_diffuse_roughness(k: MineralKind) -> f32 {
 @inline priv fn mineral_clamp(x: f32, lo: f32, hi: f32) -> f32 {
     if !(x >= lo) { lo } else if x > hi { hi } else { x }
 }
-@inline priv fn mineral_lerp(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
 @inline priv fn mineral_smooth(e0: f32, e1: f32, x: f32) -> f32 { tex2d_smoothstep_scalar(e0, e1, x) }
 // Drops the low eight bits, so another draw from the same hash needs `mineral_mix(h ^ tag)`, not `h ^ tag`.
 @inline priv fn mineral_u01(h: u32) -> f32 { (h >> 8u32).to_f32() * MINERAL_U24_SCALE }
@@ -379,7 +378,7 @@ priv fn mineral_fractal(
         amp *= gain
     }
     if norm <= 0.0f32 { return if ridged { 0.5f32 } else { 0.0f32 } }
-    if ridged { tex2d_clamp01_safe(sum / norm) } else { mineral_clamp(sum / norm, -1.0f32, 1.0f32) }
+    if ridged { ui.clamp01(sum / norm) } else { mineral_clamp(sum / norm, -1.0f32, 1.0f32) }
 }
 
 @inline priv fn mineral_fbm(c: MineralCtx, u: f32, v: f32, a0: i32, b0: i32, oct: u32, gain: f32, seed: u32) -> f32 {
@@ -483,7 +482,7 @@ priv fn mineral_bughole_tier(c: MineralCtx, u: f32, v: f32, t: BugholeTier, rim_
             let cl = 0.5f32 + 0.5f32 * mineral_grad_rot(cu, cv, 3i32, 2i32, t.cluster_seed)
             let cl2 = 0.5f32 + 0.5f32 * mineral_grad_rot(cu, cv, 5i32, -4i32, t.cluster_seed ^ 0x517c_c1b7u32)
             let cm = mineral_smooth(0.36f32, 0.78f32, 0.60f32 * cl + 0.40f32 * cl2)
-            if roll > mineral_lerp(t.p_lo, t.p_hi, cm * cm) { continue }
+            if roll > lerp_f32(t.p_lo, t.p_hi, cm * cm) { continue }
             let h2 = mineral_mix(h1); let h3 = mineral_mix(h2)
             let diam = mineral_clamp(std.f32.exp(t.ln_mu + t.ln_sigma * mineral_gauss(h2, h3)), t.d_min, t.d_max)
             let rad = std.f32.min(0.5f32 * diam, 0.46f32 * gr.cell)
@@ -520,7 +519,7 @@ priv fn mineral_bughole_tier(c: MineralCtx, u: f32, v: f32, t: BugholeTier, rim_
         g: mineral_clamp(g * c.tint_g, MINERAL_ALBEDO_MIN, MINERAL_ALBEDO_MAX),
         b: mineral_clamp(b * c.tint_b, MINERAL_ALBEDO_MIN, MINERAL_ALBEDO_MAX),
         h: tex2d_finite_or(h, 0.0f32),
-        rough: tex2d_clamp01_safe(tex2d_finite_or(rough, 0.5f32)),
+        rough: ui.clamp01(tex2d_finite_or(rough, 0.5f32)),
     }
 }
 
@@ -580,10 +579,10 @@ priv fn mineral_concrete_cast(c: MineralCtx, u: f32, v: f32) -> MineralTexel {
 
     let rust_n = mineral_fbm(c, wu, wv, 5i32, 3i32, 4u32, 0.64f32, mineral_subseed(c, 104u32))
     let rust = mineral_smooth(0.12f32, 0.54f32, rust_n + 0.22f32 * skin) * c.age * 0.44f32
-    r = mineral_lerp(r, 0.27f32, rust); g = mineral_lerp(g, 0.168f32, rust); b = mineral_lerp(b, 0.10f32, rust)
+    r = lerp_f32(r, 0.27f32, rust); g = lerp_f32(g, 0.168f32, rust); b = lerp_f32(b, 0.10f32, rust)
 
     let eff = mineral_smooth(0.16f32, 0.56f32, -cloud2 + 0.38f32 * skin) * (0.08f32 + 0.22f32 * c.age)
-    r = mineral_lerp(r, 0.58f32, eff); g = mineral_lerp(g, 0.57f32, eff); b = mineral_lerp(b, 0.54f32, eff)
+    r = lerp_f32(r, 0.58f32, eff); g = lerp_f32(g, 0.57f32, eff); b = lerp_f32(b, 0.54f32, eff)
 
     // Isotropic formed-skin relief: gentle wave + subtle paste skin + crisp fine sand tooth.
     let h = 0.00020f32 * cloud + 0.000075f32 * skin + 0.000052f32 * grit + 0.000068f32 * speck - 0.00024f32 * pinhole
@@ -621,6 +620,6 @@ priv fn mineral_concrete_cast(c: MineralCtx, u: f32, v: f32) -> MineralTexel {
     let dark = 1.0f32 - 0.82f32 * cav
     r *= dark; g *= dark * (1.0f32 - 0.02f32 * cav); b *= dark * (1.0f32 - 0.04f32 * cav)
     let dust = pit_cav * pit_cav * c.age * 0.22f32
-    r = mineral_lerp(r, 0.30f32, dust); g = mineral_lerp(g, 0.28f32, dust); b = mineral_lerp(b, 0.24f32, dust)
-    mineral_finish(c, r, g, b, h, mineral_lerp(rough, 0.95f32, cav))
+    r = lerp_f32(r, 0.30f32, dust); g = lerp_f32(g, 0.28f32, dust); b = lerp_f32(b, 0.24f32, dust)
+    mineral_finish(c, r, g, b, h, lerp_f32(rough, 0.95f32, cav))
 }

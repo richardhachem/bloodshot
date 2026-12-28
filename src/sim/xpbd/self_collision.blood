@@ -8,7 +8,7 @@ namespace bloodshot
 
 priv const MAX_TRI_QUERY_CELLS: i64 = 256
 priv const MAX_FALLBACK_SCAN: u64 = 2048
-priv const DEFAULT_SELF_FRICTION: f32 = 0.25
+priv const SELF_FRICTION: f32 = 0.25
 
 /// Per-substep self-collision parameters and scratch push budget (no codec state).
 priv struct SelfContactState {
@@ -23,7 +23,7 @@ priv struct SelfContactState {
 priv fn combine_self_friction(fa: f32, fb: f32, cfg_mu: f32) -> f32 {
     if !(cfg_mu > 0.0) { return 0.0 }
     let mat_mu = std.f32.sqrt(std.num.max<f32>(fa, 0.0) * std.num.max<f32>(fb, 0.0))
-    std.num.min<f32>(mat_mu * (cfg_mu / DEFAULT_SELF_FRICTION), 2.0)
+    std.num.min<f32>(mat_mu * (cfg_mu / SELF_FRICTION), 2.0)
 }
 
 /// Shock-propagation effective inverse mass: treat a particle resting on a solid
@@ -42,8 +42,8 @@ priv fn solid_blocks_self_point(w: XpbdWorld, p: V3, radius: f32, margin: f32, p
     let limit = radius + margin
     for ci in 0..w.colliders.len() {
         let c = clone_xpbd_collider(w.colliders[ci])
-        let rot = c.rot.normalized()
-        let (d, n_local) = shape_signed_distance(c.shape, rot.inv_rotate(p.sub(c.pos)))
+        let rot = c.rotation.normalized()
+        let (d, n_local) = shape_signed_distance(c.shape, rot.inv_rotate(p.sub(c.position)))
         if d <= limit && std.f32.is_finite(d) {
             let n_world = rot.rotate(n_local)
             if n_world.dot(push_dir) < -0.25 { return true }

@@ -103,7 +103,7 @@ priv fn project_active(player: ProjectPlayer, frame: u64) -> [u64] {
 
 @budget(max_heap_allocs: 0)
 priv fn run_ids(runs: [ProjectRun], ids: [u64], frame: u64) -> [u64] {
-    let next = runs.partition_point(|run: ProjectRun| -> bool { run.at <= frame })
+    let next = runs.partition_point { run: ProjectRun => run.at <= frame }
     if next == 0 { return ids[0..0] }
     let end = if next < runs.len { runs[next].offset } else { ids.len }
     ids[runs[next - 1].offset..end]
@@ -573,7 +573,7 @@ priv fn play_project(p: ProjectManifest, out: str)
             let t_ns = frame_to_ns(p.start, spec.fps)
             // On Linux and Windows an empty frame still needs the canvas replacement tint.
             if std.os.target_os() == 0u8 || std.os.target_os() == 2u8 || (spec.shutter_samples > 1u8 && spec.shutter_deg > 0u16) {
-                let full = CropSpec { x: 0, y: 0, w: p.width.to_u64(), h: p.height.to_u64(), t_ns }
+                let full = CropSpec { x: 0, y: 0, width: p.width.to_u64(), height: p.height.to_u64(), t_ns }
                 render_crop(scene, spec, full, 1, out, blur)?
             } else { render_still(scene, spec, t_ns, out)? }
         }

@@ -17,23 +17,23 @@ priv fn before_last(s: str, sep: str) -> str { let at = s.rfind(sep) catch { Not
 priv fn after_last(s: str, sep: str) -> str {
     let at = s.rfind(sep) catch { NotFound => return s.clone() }; sub(s, at + sep.len(), s.len())
 }
-priv fn has_str(xs: [str], w: str) -> bool { std.slice.any(xs, |x| x == w) }
-priv fn starts_any(s: str, ps: [str]) -> bool { std.slice.any(ps, |p| s.starts_with(p)) }
-priv fn ends_any(s: str, ps: [str]) -> bool { std.slice.any(ps, |p| s.ends_with(p)) }
-priv fn skip_word(s: str, from: u64) -> u64 { std.text.skip_bytes(s, from, |b| is_word(b)) }
-priv fn skip_space(s: str, from: u64) -> u64 { std.text.skip_bytes(s, from, |b| is_space(b)) }
-priv fn skip_digits(s: str, from: u64) -> u64 { std.text.skip_bytes(s, from, |b| is_digit(b)) }
+priv fn has_str(xs: [str], w: str) -> bool { std.slice.any(xs) { x => x == w } }
+priv fn starts_any(s: str, ps: [str]) -> bool { std.slice.any(ps) { p => s.starts_with(p) } }
+priv fn ends_any(s: str, ps: [str]) -> bool { std.slice.any(ps) { p => s.ends_with(p) } }
+priv fn skip_word(s: str, from: u64) -> u64 { std.text.skip_bytes(s, from) { b => is_word(b) } }
+priv fn skip_space(s: str, from: u64) -> u64 { std.text.skip_bytes(s, from) { b => is_space(b) } }
+priv fn skip_digits(s: str, from: u64) -> u64 { std.text.skip_bytes(s, from) { b => is_digit(b) } }
 
-priv fn scan_dotted(s: str, from: u64) -> u64 {
+priv fn find_dotted_end(s: str, from: u64) -> u64 {
     let q = skip_word(s, from)
     while q + 1 < s.len() && s.byte(q) == '.' && is_word(s.byte(q + 1)) { q = skip_word(s, q + 1) }
     q
 }
 
-priv fn scan_flat_group(s: str, from: u64) -> Option<u64> {
+priv fn find_flat_group(s: str, from: u64) -> Option<u64> {
     if from >= s.len() || (s.byte(from) != '{' && s.byte(from) != '(') { return .None }
     let ob = s.byte(from); let cb: u8 = if ob == '{' { '}' } else { ')' }
-    let r = std.text.skip_bytes(s, from + 1, |b| b != ob && b != cb)
+    let r = std.text.skip_bytes(s, from + 1) { b => b != ob && b != cb }
     if r < s.len() && s.byte(r) == cb { .Some(r + 1) } else { .None }
 }
 
@@ -69,7 +69,7 @@ priv fn strip_comments(s: str, strip_strings: bool) -> str {
     while i < s.len() {
         let b = s.byte(i)
         if b == '/' && i + 1 < s.len() && s.byte(i + 1) == '/' {
-            i = std.text.skip_bytes(s, i + 2, |c| c != '\n')
+            i = std.text.skip_bytes(s, i + 2) { c => c != '\n' }
         } else if strip_strings && b == '"' {
             let j = i + 1; let closed = false
             while j < s.len() && s.byte(j) != '\n' {
@@ -183,10 +183,10 @@ priv fn authoring(module: str, name: str) -> bool {
 priv fn find_open_brace(text: str, from: u64) -> Option<u64> {
     let i = from
     while i < text.len() {
-        if text.matches_at(i, "//") { i = std.text.skip_bytes(text, i + 2, |c| c != '\n') } else if has_word_at(text, i, "needs") ||
+        if text.matches_at(i, "//") { i = std.text.skip_bytes(text, i + 2) { c => c != '\n' } } else if has_word_at(text, i, "needs") ||
             has_word_at(text, i, "fails") {
             let q = skip_space(text, i + 5)
-            if q < text.len() && text.byte(q) == '{' && scan_flat_group(text, q) is .Some(end) { i = end } else { i += 1 }
+            if q < text.len() && text.byte(q) == '{' && find_flat_group(text, q) is .Some(end) { i = end } else { i += 1 }
         } else if text.byte(i) == '{' { return .Some(i) } else { i += 1 }
     }
     .None
@@ -197,7 +197,7 @@ priv fn parse_decl(line: str) -> Option<(u64, str, str, u64)> {
     while p < line.len() && line.byte(p) == '@' {
         let w = skip_word(line, p + 1); if w == p + 1 { return .None }; p = w
         if p < line.len() && line.byte(p) == '(' { p = (line.find_from(")", p + 1) catch { NotFound => return .None }) + 1 }
-        let sp = std.text.skip_bytes(line, p, |b| b == ' ' || b == '\t'); if sp == p { return .None }; p = sp
+        let sp = std.text.skip_bytes(line, p) { b => b == ' ' || b == '\t' }; if sp == p { return .None }; p = sp
     }
     let ds = p
     if line.matches_at(p, "pub ") { p += 4 }
@@ -212,7 +212,7 @@ priv fn parse_decl(line: str) -> Option<(u64, str, str, u64)> {
 
 priv struct FieldOwner { path: str, module: str, full: str, open_line: u64 }
 
-priv fn scan_field_end(body: str, from: u64) -> u64 {
+priv fn find_field_end(body: str, from: u64) -> u64 {
     let i = from; let depth: u64 = 0; let in_s = false
     while i < body.len() {
         let b = body.byte(i)
@@ -233,7 +233,7 @@ priv fn scan_field_end(body: str, from: u64) -> u64 {
     body.len()
 }
 
-priv fn scan_struct_fields(mut idx: Index, lines: [str], body: str, owner: FieldOwner) {
+priv fn collect_struct_fields(mut idx: Index, lines: [str], body: str, owner: FieldOwner) {
     let p: u64 = 0; let depth: u64 = 0; let in_s = false
     while p < body.len() {
         let b = body.byte(p)
@@ -251,7 +251,7 @@ priv fn scan_struct_fields(mut idx: Index, lines: [str], body: str, owner: Field
             let cs = skip_space(body, q)
             if q > ns_p && cs < body.len() && body.byte(cs) == ':' {
                 let fname = sub(body, ns_p, q)
-                let end = scan_field_end(body, cs + 1)
+                let end = find_field_end(body, cs + 1)
                 let j = owner.open_line + count_nl(body, p)
                 let fd = if j > owner.open_line { doc_of(lines, j) } else { "" }
                 let fsig = std.text.join(sub(body, p, end).split_whitespace(), " ")
@@ -268,7 +268,7 @@ priv fn scan_struct_fields(mut idx: Index, lines: [str], body: str, owner: Field
     }
 }
 
-priv fn scan_declarations(mut idx: Index, path: str, text: str) {
+priv fn collect_declarations(mut idx: Index, path: str, text: str) {
     let module = sub(path, 4, path.len() - 6); let lines = std.text.lines(text)
     let ns = ""
     let ns_line: u64 = 0
@@ -279,7 +279,7 @@ priv fn scan_declarations(mut idx: Index, path: str, text: str) {
         if l.starts_with("pub ") { explicit = true }
         if ns.len() == 0 && l.starts_with("namespace bloodshot") {
             let t = l.trim_end()
-            if scan_dotted(t, 10) == t.len() { ns = sub(t, 10, t.len()); ns_line = i }
+            if find_dotted_end(t, 10) == t.len() { ns = sub(t, 10, t.len()); ns_line = i }
         }
         if l.starts_with("priv ") {
             let p: u64 = if l.matches_at(5, "copy ") { 10 } else if l.matches_at(5, "linear ") { 12 } else { 5 }
@@ -330,7 +330,7 @@ priv fn scan_declarations(mut idx: Index, path: str, text: str) {
             while p < body.len() {
                 if is_upper(body.byte(p)) && (p == 0 || !is_word(body.byte(p - 1))) {
                     let q = skip_word(body, p + 1); let cname = sub(body, p, q)
-                    let end = scan_flat_group(body, skip_space(body, q)) ?? q
+                    let end = find_flat_group(body, skip_space(body, q)) ?? q
                     vars.push(cname.clone())
                     if keep {
                         let j = i + count_nl(body, p); let vd = doc_of(lines.view_of(), j)
@@ -351,7 +351,7 @@ priv fn scan_declarations(mut idx: Index, path: str, text: str) {
                 let open_line = if open_pos > line_off {
                     i + count_nl(sub(text, line_off, open_pos), open_pos - line_off)
                 } else { i }
-                scan_struct_fields(mut idx, lines.view_of(), body, FieldOwner {
+                collect_struct_fields(mut idx, lines.view_of(), body, FieldOwner {
                     path: path.clone(), module: module.clone(), full: full.clone(), open_line,
                 })
             }
@@ -378,7 +378,7 @@ priv fn is_excluded_rel(rel: str) -> bool {
     false
 }
 
-priv fn scan_doc_calls(path: str, text: str, mut out: Vec<(str, Example)>) {
+priv fn collect_doc_calls(path: str, text: str, mut out: Vec<(str, Example)>) {
     let lines = std.text.lines(before1(text, "\nnamespace "))
     for i in 0..lines.len() {
         let line = lines[i]; if !line.starts_with("///") { continue }
@@ -395,7 +395,7 @@ priv fn scan_doc_calls(path: str, text: str, mut out: Vec<(str, Example)>) {
             let p: u64 = 0
             while p < code.len() {
                 if is_word(code.byte(p)) && (p == 0 || !is_word(code.byte(p - 1))) {
-                    let q = scan_dotted(code, p)
+                    let q = find_dotted_end(code, p)
                     if q < code.len() && code.byte(q) == '(' && sub(code, p, q).contains(".") {
                         out.push((sub(code, p, q), Example { kind: "doc", source: "$path:${i + 1}", code: code.clone() }))
                         p = q + 1
@@ -460,7 +460,7 @@ priv fn build_catalog(root: str, schema_override: Option<str>) -> Index
         if rel.starts_with("src/examples/") {
             if example_film_name(rel) is .Some(name) { idx.films.insert(move name, rel.clone()) }
         } else if !is_excluded_rel(rel) {
-            let text = std.sys.Fs.read_text("$root/$rel")?; scan_doc_calls(rel, text, mut snips); scan_declarations(mut idx, rel, text)
+            let text = std.sys.Fs.read_text("$root/$rel")?; collect_doc_calls(rel, text, mut snips); collect_declarations(mut idx, rel, text)
         }
     }
     for (raw_call, ex) in snips {
@@ -482,7 +482,7 @@ priv fn build_catalog(root: str, schema_override: Option<str>) -> Index
         }
         if target is .Some(ti) {
             let refs = idx.entries[ti].examples.clone() ?? []
-            if refs.len() < 2 && !std.slice.any(refs.view_of(), |e| e.code == ex.code) {
+            if refs.len() < 2 && !std.slice.any(refs.view_of(), { e => e.code == ex.code }) {
                 refs.push(ex.clone()); idx.entries[ti].examples = .Some(move refs)
             }
         }
@@ -495,7 +495,7 @@ priv fn build_catalog(root: str, schema_override: Option<str>) -> Index
             }
         }
     }
-    scan_commands(mut idx, root)?
+    collect_commands(mut idx, root)?
     if get_idx(idx, "bloodshot frame").is_some() && idx.films.contains_str("copper_relay") {
         let r = Entry { kind: "recipe", name: "Render a still", source: entry_src(idx, "bloodshot frame"),
             summary: "Save one PNG matching the film shutter. Use fN, milliseconds or seconds." }
@@ -538,7 +538,7 @@ priv fn build_catalog(root: str, schema_override: Option<str>) -> Index
         }
     }
     if get_idx(idx, "bloodshot project apply").is_some() && get_idx(idx, "bloodshot project schema").is_some() {
-        scan_project_recipes(mut idx, root, schema_override)?
+        collect_project_recipes(mut idx, root, schema_override)?
     }
     idx
 }

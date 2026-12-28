@@ -99,8 +99,10 @@ pub fn ProjectGenerator.prepare_font(g: ProjectGenerator, index: u64, width: f32
     }
     provide { Arena } {
         let reason = std.slice.new<u8>(512, 0u8)
-        let n = TextHost.project_font(g.font_file, g.font_postscript, g.font_sha256,
-                                            g.font_slot.to_u32(), g.text, g.size, width, mut reason)
+        let n = TextHost.project_font(
+            g.font_file, g.font_postscript, g.font_sha256,
+            g.font_slot.to_u32(), g.text, g.size, width, mut reason,
+        )
         if n != 0 {
             let detail = std.text.from_utf8_lossy(reason[0..n])
             fail err(ErrorKind.Cli, "generator $index: font_slot ${g.font_slot} '${g.font_file}': $detail")
@@ -163,7 +165,7 @@ priv fn ProjectGenerator.measure_text(g: ProjectGenerator, index: u64) -> Projec
         }
         let (width, ink, arc) = measure_project_glyph(g, range)?
         return ProjectTextMetrics {
-            arc, advance: width, ink: [ink.x, -(ink.y_from_base + ink.h), ink.w, ink.h]
+            arc, advance: width, ink: [ink.x, -(ink.y_from_base + ink.height), ink.width, ink.height]
             ascent: font.ascent, descent: font.descent, line_height: block.step, glyph_rest: .Some(range)
         }
     }
@@ -178,7 +180,7 @@ priv fn ProjectGenerator.measure_text(g: ProjectGenerator, index: u64) -> Projec
         let text = g.text[start..end].clone()
         let advance = exact_advance(text, g.size, face)
         let ink = exact_ink(text, g.size, face)
-        let bounds: Vec<f32> = [ink.x, -(ink.y_from_base + ink.h), ink.w, ink.h]
+        let bounds: Vec<f32> = [ink.x, -(ink.y_from_base + ink.height), ink.width, ink.height]
         result.advance = std.num.max<f32>(result.advance, advance)
         if block.count == 1 {
             result.ink = move bounds
@@ -310,7 +312,7 @@ impl Painter for GeneratorProof {
     fn draw(rig: GeneratorProof, sample: Sample, mut stage: Stage, mut v: ui.View<PreviewMsg>) {
         v.stack("root", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
             let black = ui.Color.from_rgb(0u32, 1.0)
-            let _ = draw_panel(mut v, "bg", ui.Rect.new(0.0, 0.0, sample.vw_pt, sample.vh_pt), 0.0, black, black, 0.0, 0.0)
+            let _ = draw_panel(mut v, "bg", ui.Rect.new(0.0, 0.0, sample.vw_pt, sample.vh_pt), PanelSpec { fill: black })
             draw_project_generator(rig.card, "edge", ui.Rect.new(-40.0, 52.0, 56.0, 40.0), 1.0, mut stage, mut v)
             stage.layer_begin(v, bloodshot.gpu.LayerTransform.identity().moved(32.0, 0.0))
             let rect = ui.Rect.new(8.0, 24.0, 320.0, 96.0)

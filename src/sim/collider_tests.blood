@@ -91,23 +91,23 @@ test "bloodshot.collider: adapter parity across rigid, XPBD, MPM, and liquid" {
                 col_near(xo, offset, 1.0e-6) && col_near(xn.length(), 1.0, 1.0e-6)
             }
             (.Sphere { radius, .. }, .Sphere { radius: xr }) => {
-                col_near(xr, radius, 1.0e-6) && col_near_v3(xc.pos, center, 1.0e-6)
+                col_near(xr, radius, 1.0e-6) && col_near_v3(xc.position, center, 1.0e-6)
             }
             (.Box { half, .. }, .Box { half: xh }) => {
-                col_near_v3(xh, half, 1.0e-6) && col_near_v3(xc.pos, center, 1.0e-6) && xc.rot == rot.normalized()
+                col_near_v3(xh, half, 1.0e-6) && col_near_v3(xc.position, center, 1.0e-6) && xc.rotation == rot.normalized()
             }
             (.Capsule { radius, half_height, .. }, .Capsule { radius: xr, half_height: xh }) => {
-                col_near(xr, radius, 1.0e-6) && col_near(xh, half_height, 1.0e-6) && xc.rot == rot.normalized()
+                col_near(xr, radius, 1.0e-6) && col_near(xh, half_height, 1.0e-6) && xc.rotation == rot.normalized()
             }
             (.Cylinder { radius, half_height, .. }, .Cylinder { radius: xr, half_height: xh }) => {
-                col_near(xr, radius, 1.0e-6) && col_near(xh, half_height, 1.0e-6) && xc.rot == rot.normalized()
+                col_near(xr, radius, 1.0e-6) && col_near(xh, half_height, 1.0e-6) && xc.rotation == rot.normalized()
             }
             _ => false
         }
         assert xpbd_ok
 
         // Liquid and MPM parity for Plane, Sphere, Box, Cylinder; .None for Capsule.
-        if c is .Capsule { .. } {
+        if c is .Capsule {
             assert c.to_liquid().is_none()
             assert c.to_mpm().is_none()
         } else {
@@ -115,8 +115,8 @@ test "bloodshot.collider: adapter parity across rigid, XPBD, MPM, and liquid" {
             let .Some(mc) = c.to_mpm(4u32) else { assert false; return }
             assert lc.id == 3u32 && mc.id == 4u32
             assert col_near(lc.friction, 0.6, 1.0e-6) && col_near(mc.friction, 0.6, 1.0e-6)
-            assert col_near_v3(lc.pos, mc.pos, 1.0e-6) && lc.rot == mc.rot
-            let lc_as_mpm = MpmCollider { shape: lc.shape, pos: lc.pos, rot: lc.rot }
+            assert col_near_v3(lc.position, mc.position, 1.0e-6) && lc.rotation == mc.rotation
+            let lc_as_mpm = MpmCollider { shape: lc.shape, position: lc.position, rotation: lc.rotation }
             for p in probes {
                 let d = c.sdf(p)
                 assert col_near(d, continuum_collider_sdf(mc, p), 1.0e-5)
@@ -136,7 +136,7 @@ test "bloodshot.collider: adapter parity across rigid, XPBD, MPM, and liquid" {
     let steel = SurfaceKind.Steel.params()
     assert col_near(rc.friction_scale * steel.dynamic_friction, 0.6, 1.0e-5)
     assert col_near(rc.restitution_scale * steel.restitution, 0.3, 1.0e-5)
-    assert rc.shape is .Obb { .. }
+    assert rc.shape is .Obb
 
     // Sdf variant cleanly returns .None for legacy analytic adapters.
     let sdf_c = Collider.Sdf { field: Field.sphere_sdf(v3(0.0, 0.0, 0.0), 1.0) }

@@ -26,6 +26,7 @@ inline void add_light_g(thread Light &sum, thread LightGroups *lg, uint group, f
     lg_add(lg, group, power);
 }
 inline void eval_ray_miss(device const MapBank &bank, device const Object *objects, constant Camera &cam,
+                          constant TraceExtra &extra,
                           Dome env, device const float *cdf, ray r, float3 sky, bool backdrop,
                           bool terminal, bool primary, uint surfDepth, int inside, uint mask,
                           float last_pdf, bool receiver, bool caustic, uint2 airKey,
@@ -33,7 +34,7 @@ inline void eval_ray_miss(device const MapBank &bank, device const Object *objec
                           thread Light &result, thread EyeSample &eye, thread LightGroups *lg) {
     float3 flux=terminal ? env_miss(env,cdf,cam,r.direction,last_pdf) : (!surfDepth && primary && backdrop) ? sky
         : sky_radiance(cam,r.direction)+env_miss(env,cdf,cam,r.direction,last_pdf);
-    float tr=(surfDepth && inside<0) ? transmittance(cam,r.origin,r.direction,cam.air.w,airKey) : 1.f;
+    float tr=(surfDepth && inside<0) ? air_transmittance_ext(cam,extra,r.origin,r.direction,cam.air.w,airKey) : 1.f;
     if (write_light_groups) lg_add(lg,0u,weight*(flux*tr));
     if (has_lights) {
         bool skipC=!studio_mis && has_photons && cam.reuse.z>0 && receiver && caustic;
@@ -66,9 +67,10 @@ inline float3 fiber_guide_normal(constant Camera &cam, float time, float3 dir, f
 // to go: taken out of the light still to come, added to what the eye already has.
 void veil(constant TraceExtra &extra,device const Object *objects,uint lights,ray r,float gone,float ahead,bool seen,
           thread float3 &weight,thread Light &result,thread EyeSample &eye,thread PrimaryRay &eyeRay,
-          float priorDist,thread float &fogOp,bool eyeSeg,thread LightGroups *lg) {
+          float priorDist,thread float &fogOp,bool eyeSeg,thread LightGroups *lg,
+          float3 skyHaze=float3(0.f),float skyBlend=0.f) {
     float opacity=0.f;
-    float3 haze=analytic_fog(extra,objects,lights,r.origin-gone*r.direction,r.direction,gone+ahead,opacity,priorDist,fogOp);
+    float3 haze=analytic_fog(extra,objects,lights,r.origin-gone*r.direction,r.direction,gone+ahead,opacity,priorDist,fogOp,skyHaze,skyBlend);
     if (opacity<=0.f) return;
     float3 add=weight*(opacity*haze);
     result.glossy+=add;
@@ -78,6 +80,25 @@ void veil(constant TraceExtra &extra,device const Object *objects,uint lights,ra
     fogOp=min(extra.fog1.w,fogOp+(1.f-fogOp)*opacity);
     if (write_primary && eyeSeg) eyeRay.transmission*=1.f-opacity;
     if (write_transmittance && seen) eye.transmittance*=1.f-opacity;
+}
+inline void veil_env(constant TraceExtra &extra,device const Object *objects,constant Camera &cam,
+                     Dome env,device const float *cdf,ray r,float gone,float ahead,bool seen,
+                     thread float3 &weight,thread Light &result,thread EyeSample &eye,thread PrimaryRay &eyeRay,
+                     float priorDist,thread float &fogOp,bool eyeSeg,thread LightGroups *lg) {
+    float sb=extra.fog3.y;
+    float3 sh=sb>0.f ? fog_horizon_sky(cam,env,cdf,r.direction) : float3(0.f);
+    veil(extra,objects,uint(cam.limits.y),r,gone,ahead,seen,weight,result,eye,eyeRay,priorDist,fogOp,eyeSeg,lg,sh,sb);
+}
+inline void veil_miss(constant TraceExtra &extra,device const Object *objects,constant Camera &cam,
+                      Dome env,device const float *cdf,ray r,bool hazy,bool terminal,bool fogPath,
+                      int inside,uint mask,float aired,float fogDist,
+                      thread float3 &weight,thread Light &result,thread EyeSample &eye,thread PrimaryRay &eyeRay,
+                      thread float &fogOp,thread LightGroups *lg) {
+    if (!(has_local_light && extra.fog0.x>0.f && extra.fog3.x>0.f)) return;
+    if (hazy)
+        veil_env(extra,objects,cam,env,cdf,r,aired,max(0.f,extra.fog3.x-aired),mask==1u,weight,result,eye,eyeRay,0.f,fogOp,true,lg);
+    else if (!terminal && fogPath && inside<0)
+        veil_env(extra,objects,cam,env,cdf,r,0.f,max(0.f,extra.fog3.x-fogDist),false,weight,result,eye,eyeRay,fogDist,fogOp,false,lg);
 }
 // Bit-level checks stay intact under MTLMathModeFast (unlike isfinite()).
 bool finite1(float v) { return (as_type<uint>(v)&0x7fffffffu)<0x7f800000u; }
@@ -284,7 +305,10 @@ inline ray cross_null_medium(device const Object *objects,
 // Walk one heterogeneous-medium interval [t0, t0 + segLen] along `r`, adding
 // emission and (at most one) NEE sample, and scattering if delta tracking stops.
 // Returns 0 = transmitted, 1 = scattered (continue path loop), 2 = terminated (break).
-inline int eval_hetero_segment(
+// Keep the heterogeneous volume walk outside path()'s live state. Inlining it
+// can drop individual color channels across a whole SIMD group on Apple M5
+// (matching path() in pathtrace_msl_transport.metal.inc and coronal_radiance()).
+__attribute__((noinline)) int eval_hetero_segment(
     World scene, device const Object *objects, device const MapBank &bank, constant Camera &cam,
     constant TraceExtra &extra, Dome env, device const float *cdf, ThermalGrid hot, constant CryoSet &cold,
     uint medInst, device const HeteroMedium &hm, float t0, float segLen, float gone,
@@ -323,8 +347,10 @@ inline int eval_hetero_segment(
     float front = 0.f;
     if (hazy && w.heft > 0.f) {
         // Dark smoke hides the haze behind it, never the haze in front.
+        float sb = extra.fog3.y;
+        float3 sh = sb > 0.f ? fog_horizon_sky(cam, env, cdf, r.direction) : float3(0.f);
         float3 haze = analytic_fog(extra, objects, uint(cam.limits.y), eyeOrg, r.direction,
-                                   gone + t0 + w.mid / w.heft, front);
+                                   gone + t0 + w.mid / w.heft, front, 0.f, 0.f, sh, sb);
         float3 add = w.lost * (front * haze);
         result.glossy += add;
         lg_add(lg, 0u, add);
@@ -334,7 +360,7 @@ inline int eval_hetero_segment(
     bool mdGather = w.sum > 0.f;
     bool mdScatter = w.stop >= 0.f && lit && !gather;
     if (w.stop >= 0.f && !gather && hazy)
-        veil(extra, objects, uint(cam.limits.y), r, gone, t0 + w.stop, mask == 1u, weight, result, eye, eyeRay, 0.f, fogOp, true, lg);
+        veil_env(extra, objects, cam, env, cdf, r, gone, t0 + w.stop, mask == 1u, weight, result, eye, eyeRay, 0.f, fogOp, true, lg);
     uint nextScatters = heteroScatters < hm.meta.z ? heteroScatters + 1u : heteroScatters;
     if (mdGather || mdScatter) {
         World mscene = scene;
@@ -358,7 +384,7 @@ inline int eval_hetero_segment(
     if (w.stop < 0.f) return 0;
     float tStop = t0 + w.stop;
     if (gather && hazy)
-        veil(extra, objects, uint(cam.limits.y), r, gone, tStop, mask == 1u, weight, result, eye, eyeRay, 0.f, fogOp, true, lg);
+        veil_env(extra, objects, cam, env, cdf, r, gone, tStop, mask == 1u, weight, result, eye, eyeRay, 0.f, fogOp, true, lg);
     width += tStop * spread;
     spread = max(spread, .35f);
     if (filterGlossy > 0.f) minAlpha = filter_glossy_alpha(minAlpha, .35f, filterGlossy);

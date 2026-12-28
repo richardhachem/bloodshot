@@ -3,7 +3,7 @@
 namespace bloodshot
 
 /// Exact maximum Euclidean displacement across all 4 corners of two axis-aligned rects.
-@inline @budget(max_heap_allocs: 0)
+@inline
 pub fn rect_max_corner_disp(a: ui.Rect, b: ui.Rect) -> f32 {
     let dxl = (b.x - a.x).abs()
     let dxr = ((b.x + b.w) - (a.x + a.w)).abs()
@@ -298,13 +298,13 @@ priv fn max_snap_disp_pt(a: ProbeSnap, b: ProbeSnap) -> f32 {
             if !indexed {
                 index.reserve(nb)
                 for j in 0..nb { index.push(ProbeKeyIdx { key: b.nodes[j].key, idx: j }) }
-                index.sort_unstable_by(|u: ProbeKeyIdx, v: ProbeKeyIdx| -> Ordering {
+                index.sort_unstable_by { u: ProbeKeyIdx, v: ProbeKeyIdx =>
                     if u.key < v.key { .Less }
                     else if u.key > v.key { .Greater }
                     else if u.idx < v.idx { .Less }
                     else if u.idx > v.idx { .Greater }
                     else { .Equal }
-                })
+                }
                 indexed = true
             }
             let lo: u64 = 0

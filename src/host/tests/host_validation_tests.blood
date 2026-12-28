@@ -160,19 +160,22 @@ test "bloodshot.mac: ink_trail cool_alpha=0 tail, distortion_wave dispersion=0, 
     if std.os.target_os() != 1u8 { return }
     provide { Host } {
         // 1. ink_trail with cool_alpha = 0 at endpoint p2 (bt == 1.0): must draw crimson ink, not NaN/0.
-        let ink_spec = bloodshot.gpu.ink_trail_spec()
+        let ink_spec = bloodshot.gpu.CustomShaderSpec.ink_trail()
         let ink_h = Host.shader_compile_msl(ink_spec.source(), ink_spec.entry)
         assert ink_h != 0
         let img: buf<u8> = std.buf.filled<u8>(64 * 64 * 4, 0u8)
         let mi: [u8] = std.buf.slice_mut<u8>(mut img, 0, 64 * 64 * 4)
-        let ip = bloodshot.gpu.ink_trail_params(10.0, 32.0, 30.0, 32.0, 50.0, 32.0, 12.0, 0.0, 1.0, ui.Color.from_rgb(0xFF2020u32, 1.0))
+        let ip = bloodshot.gpu.ink_trail_params(bloodshot.gpu.InkTrailParams {
+            start_x: 10.0, start_y: 32.0, control_x: 30.0, control_y: 32.0, end_x: 50.0, end_y: 32.0,
+            width_pt: 12.0, cool_alpha: 0.0, seed: 1.0, color: ui.Color.from_rgb(0xFF2020u32, 1.0),
+        })
         assert Host.shader_dispatch_custom(mut mi, 64u32, 64u32, 1.0, ink_h, 0.0, 0.0, 64.0, 64.0, 0.0, 1.0, ip.raw()) == 1
         // Pixel (50, 32) is right on p2; BGRA red channel is byte +2 and must be strongly lit.
         let r_tail = std.buf.get<u8>(img, (32 * 64 + 50) * 4 + 2)
         assert r_tail > 100u8
 
         // 2. blood_rain compiles and runs at time_s = 10.0 on wide 320x64 stamp (past int32 prime overflow threshold).
-        let rain_spec = bloodshot.gpu.blood_rain_spec()
+        let rain_spec = bloodshot.gpu.CustomShaderSpec.blood_rain()
         let rain_h = Host.shader_compile_msl(rain_spec.source(), rain_spec.entry)
         assert rain_h != 0
         let rimg: buf<u8> = std.buf.filled<u8>(320 * 64 * 4, 0u8)
@@ -181,7 +184,7 @@ test "bloodshot.mac: ink_trail cool_alpha=0 tail, distortion_wave dispersion=0, 
         assert Host.shader_dispatch_custom(mut mr, 320u32, 64u32, 1.0, rain_h, 0.0, 0.0, 320.0, 64.0, 10.0, 1.0, rp.raw()) == 1
 
         // 3. distortion_wave compiles and matches between dispersion=0 and tiny dispersion=1e-5 (blur + card + non-blur).
-        let wv_spec = bloodshot.gpu.distortion_wave_spec()
+        let wv_spec = bloodshot.gpu.CustomShaderSpec.distortion_wave()
         let wv_h = Host.shader_compile_msl(wv_spec.source(), wv_spec.entry)
         assert wv_h != 0
         let base_w: buf<u8> = std.buf.filled<u8>(128 * 128 * 4, 255u8)
@@ -220,8 +223,8 @@ test "bloodshot.mac: ink_trail cool_alpha=0 tail, distortion_wave dispersion=0, 
                 kind: bloodshot.gpu.ShaderKind.custom(bloodshot.gpu.CUSTOM_SHADER_DISTORTION_WAVE, pe.raw())
                 time_s: 0.5, alpha: 1.0
             }]
-            shader_apply_pass(sa, bloodshot.gpu.LayerPass.All, none_w, mut packed_w, mut ma, 128u32, 128u32, 1.0)?
-            shader_apply_pass(sb, bloodshot.gpu.LayerPass.All, none_w, mut packed_w, mut mb, 128u32, 128u32, 1.0)?
+            shader_apply_pass(sa, none_w, ShaderPassSpec { width: 128u32, height: 128u32, scale: 1.0 }, mut packed_w, mut ma)?
+            shader_apply_pass(sb, none_w, ShaderPassSpec { width: 128u32, height: 128u32, scale: 1.0 }, mut packed_w, mut mb)?
             for i in 0u64..(128 * 128 * 4) {
                 let va = std.buf.get<u8>(a, i).to_i32()
                 let vb = std.buf.get<u8>(b, i).to_i32()

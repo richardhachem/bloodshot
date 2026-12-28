@@ -2,8 +2,14 @@
 // A leaf references a count plus either IDs or triples of absolute vertex
 // indices and the local triangle ID (the stable equal-t tie breaker).
 #include "packet.h"
+#include "../fuzz.h"
 #include "../reservoir.h"
 #include "../probes.h"
+
+// Reserve data[0..FuzzWords) for the 32x32x3 LTC sheen LUT so fuzz.wgsl.inc
+// reads the bound table via indexAt() instead of a 12 KiB WGSL const array.
+enum { FuzzWords=sizeof k_fuzz_ltc/sizeof k_fuzz_ltc[0] };
+static_assert(FuzzWords==3072 && sizeof k_fuzz_ltc==FuzzWords*4 && FuzzWords%4==0);
 
 typedef struct {
   Node *nodes;
@@ -98,6 +104,9 @@ const char *pt_layout(const Exposure *e,bool triangles,Layout *p) {
   if (w->alpha) return "Scene3D alpha_map is unsupported on wgpu";
   if (w->holdout) return "Scene3D holdout is unsupported on wgpu";
   if (w->reveal) return "Scene3D PassReveal3D is unsupported on wgpu";
+  if (w->fog3.x>0.f || w->fog3.y>0.f || w->fog3.z>0.f ||
+      w->air0.y>0.f || w->air0.z>0.f || w->air1.x>0.f || w->air1.y>0.f)
+    return "Scene3D extended Fog and Air3D fields are unsupported on wgpu";
   if (w->dome && w->c[BS_CAM_HDRI_SOURCE]>0.f &&
       w->c[BS_CAM_HDRI_SOURCE]!=floorf(w->c[BS_CAM_HDRI_SOURCE]))
     return "Scene3D Environment3D.linear_filter is unsupported on wgpu";
@@ -113,7 +122,7 @@ const char *pt_layout(const Exposure *e,bool triangles,Layout *p) {
       return "Scene3D MatExt is unsupported on wgpu";
   if (e->width>65535*8) return "Scene3D width exceeds wgpu dispatch limit";
   if (w->count*sizeof(DrawPacket)>BS_STORAGE_LIMIT) return "Scene3D draws exceed a 128 MiB wgpu binding";
-  *p=(Layout){.vertices=bank->packed_nv/8,.triangles=triangles};
+  *p=(Layout){.words=FuzzWords,.vertices=bank->packed_nv/8,.triangles=triangles};
   // Align the final BLAS as well as the end of the bank. If a pose
   // replaces it, its first leaf never shares a texel with the prefix.
   size_t last=bank->ns/4-1;
@@ -161,8 +170,9 @@ const char *pt_layout(const Exposure *e,bool triangles,Layout *p) {
   }
   return NULL;
 }
-// A sampled mesh has at most 512 triangles. Leave enough room for
-// its SAH to split differently on every tap, not another static bank.
+// For a small final mesh (<= 512 triangles), leave enough room for a sampled
+// pose's SAH to split differently on every tap without reallocating. Larger
+// final meshes grow via the capacity check in hierarchy().
 static size_t with_slack(size_t size,size_t extra,bool paged) {
   size_t limit=paged ? (size_t)PageWidth*MaxPages*16 : BS_STORAGE_LIMIT;
   return size<=limit-extra ? size+extra : limit;
@@ -208,6 +218,10 @@ static const char *hierarchy(Compute *g,TraceBuffers *b,const World *w,const Lay
     free(s.nodes);
     free(s.words);
     return "cannot pack Scene3D hierarchy";
+  }
+  if (replace) {
+    memcpy(s.words,k_fuzz_ltc,sizeof k_fuzz_ltc);
+    s.nw=FuzzWords;
   }
   if (first<meshes) {
     size_t cut=replace ? 0 : 8ull*bank->meshes[first].span.start;

@@ -6,8 +6,8 @@ namespace bloodshot
 pub struct QaBounds {
     pub x: u32
     pub y: u32
-    pub w: u32
-    pub h: u32
+    pub width: u32
+    pub height: u32
 }
 
 /// Which WCAG 2.3.1 flash criterion fired.
@@ -163,7 +163,7 @@ pub fn PictureQaReport.to_json(r: PictureQaReport) -> str {
         s.push(",\"start_frame\":${fs.start_frame},\"end_frame\":${fs.end_frame}")
         s.push(",\"peak_flashes_per_s\":${fs.peak_flashes_per_s}")
         s.push(",\"peak_area_frac\":${pqa_num(fs.peak_area_frac.to_f64(), 4u32)}")
-        s.push(",\"bbox\":{\"x\":${b.x},\"y\":${b.y},\"w\":${b.w},\"h\":${b.h}},\"warning\":${fs.warning}}")
+        s.push(",\"bbox\":{\"x\":${b.x},\"y\":${b.y},\"w\":${b.width},\"h\":${b.height}},\"warning\":${fs.warning}}")
     }
     s.push("],\"black_head_frames\":${r.black_head_frames},\"black_tail_frames\":${r.black_tail_frames}")
     s.push(",\"black_head_warn\":${r.black_head_warn},\"black_tail_warn\":${r.black_tail_warn},\"low_luma_spans\":")
@@ -262,4 +262,12 @@ priv fn scanner_flash_trace_samples(sc: PictureQaScanner) -> Vec<FlashTraceSampl
 /// (`0.0` on frame 0).
 priv fn scanner_last_frame_mad(sc: PictureQaScanner) -> f32 {
     sc.last_mad
+}
+
+/// Supplies per-frame presentation start timestamps (in ns) for `PictureQaConfig.holds` matching
+/// on variable-frame-rate streams. Frames outside `starts_ns` fall back to `frame / fps`.
+priv fn scanner_set_frame_starts(mut sc: PictureQaScanner, starts_ns: [u64]) {
+    let out: Vec<u64> = Vec.with_capacity(starts_ns.len())
+    for i in 0..starts_ns.len() { out.push(starts_ns[i]) }
+    sc.frame_starts_ns = move out
 }

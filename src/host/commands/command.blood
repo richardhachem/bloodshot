@@ -71,7 +71,7 @@ pub struct FilmCli {
     @cli.Command(long: "around", help: "Render or strip a resolved time control's action; explicit --from/--to override either boundary")
     pub around: Option<CueTarget>
     @cli.Command(long: "pad", require: "around", help: "Pre/post-roll on cue-derived edges (250ms, 0.25s or f12)")
-    pub pad: Option<str>
+    pub padding: Option<str>
     @cli.Command(long: "from", help: "Start timestamp override (e.g. 1.0s, 500ms, f30)")
     pub from_at: Option<str>
     @cli.Command(long: "to", help: "End timestamp override (e.g. 3.5s, 2000ms, f120)")
@@ -366,7 +366,7 @@ priv fn apply_cli_spec_overrides(
     }
 }
 
-pub fn parse_request(args: Vec<str>) -> Result<FilmCli, cli.Usage> {
+priv fn parse_request(args: Vec<str>) -> Result<FilmCli, cli.Usage> {
     try {
         Result.Ok(cli.parse_versioned<FilmCli>("bloodshot", "0.1.0", args)?)
     } catch {

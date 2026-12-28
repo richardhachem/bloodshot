@@ -85,7 +85,7 @@ static inline __attribute__((always_inline)) V path(
       pt_lg_add(lg,0u,sum-before);
       if (eye && !depth) eye->volume+=sum-before;
     }
-    if (!simple && !inside && haze(c)) weight*=pt_air(c,r.o,r.d,h.t,hash32(n.seed+n.sample*53+key));
+    if (!simple && !inside && haze(c)) weight*=pt_air_world(w,r.o,r.d,h.t,hash32(n.seed+n.sample*53+key));
     bool first_surf=depth==sheer_skip;
     bool hazy=w->fog0.x>0.f && first_surf;
     if (w->panes || w->mists) {
@@ -105,6 +105,7 @@ static inline __attribute__((always_inline)) V path(
     }
     if (eye && first_surf && mask==Primary) eye->transmittance=weight;
     if (!found(h)) {
+      if (w->fog0.x>0.f && w->fog3.x>0.f) pt_fog_miss(w,r,hazy,terminal,fog_path,inside!=NULL,mask==Primary,sheer_z,fog_dist,&weight,&sum,&fog_op,eye,lg);
       V esc=weight*(terminal ? pt_escaped_direct(w,r.d,pdf,lg,weight)
                              : pt_escaped(w,r.d,pdf,first_surf ? bg : NULL,lg,weight));
       sum+=esc;
@@ -338,7 +339,10 @@ static inline __attribute__((always_inline)) V path(
       Ray contact={offset(s.p,s.geometric),dir};
       if (found(pt_hit(w,contact,time,Shadow,0,w->contact_range))) l.kd*=1-w->contact_loss;
     }
-    if ((m->close_z.w>0 || peak(m->media.xyz)>0) && s.front) weight*=pt_diffuse(w,h.id,time,width,n,key,&s,&l);
+    if ((m->close_z.w>0 || peak(m->media.xyz)>0) && s.front) {
+      weight*=pt_diffuse(w,h.id,time,width,n,key,&s,&l);
+      if (m->lamp.z<=-1.f && !(peak(weight)>0.f)) break;
+    }
     float water=0;
     V water_n=m->scatter.w ? s.coat_frame.z : s.geometric;
     if (s.water>0) {
@@ -560,7 +564,11 @@ static inline __attribute__((always_inline)) void pixels(void *ptr,unsigned y,bo
       for (unsigned k=0;k<PtLightGroupCount;k++) e->groups[pixel].g[k]=gsum.g[k]*scale;
     }
     if (e->guide) {
-      if (e->budget) { mixed|=e->guide[pixel].id!=guide.id; guide=e->guide[pixel]; }
+      if (e->budget) {
+        float sec=guide.second;
+        mixed|=e->guide[pixel].id!=guide.id; guide=e->guide[pixel];
+        if (!mixed && !(guide.second>0) && sec>0) guide.second=sec;
+      }
       if (mixed) { guide.id=Mixed; guide.tint=rgb(1); }
       e->guide[pixel]=guide;
     }

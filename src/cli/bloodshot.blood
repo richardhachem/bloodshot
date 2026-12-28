@@ -190,7 +190,7 @@ priv fn looks_like_viewer_path(arg: str) -> bool {
     if arg.starts_with("./") || arg.starts_with("../") || arg.starts_with("/") || arg.starts_with("~") {
         return true
     }
-    for ext in [".png", ".jpg", ".jpeg", ".exr", ".glb", ".gltf", ".mp4", ".mov", ".json"] {
+    for ext in [".png", ".jpg", ".jpeg", ".exr", ".glb", ".gltf", ".mp4", ".mov", ".m4v", ".webm", ".mkv", ".json"] {
         if ends_with_ascii_ci(arg, ext) { return true }
     }
     false
@@ -270,7 +270,7 @@ priv fn format_light_route(route: Route) -> Option<TextReply> {
             }
             match parsed {
                 .Help => ok_reply(update_usage_text())
-                .Run { .. } => .None
+                .Run => .None
             }
         }
         .Demo { args } => {
@@ -279,7 +279,7 @@ priv fn format_light_route(route: Route) -> Option<TextReply> {
                 .Unknown { name } => err_reply(
                     "bloodshot demo: unknown demo '$name' (available: celadon, copper_relay)\nRun 'bloodshot demo --help' for usage."
                 )
-                .Run { .. } => .None
+                .Run => .None
             }
         }
         .NeedsCompiler { command } => err_reply(

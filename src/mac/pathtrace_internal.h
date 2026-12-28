@@ -104,6 +104,18 @@ typedef struct {
 } BsSpheres;
 
 typedef struct {
+    simd_float4 fog0;    // density, height_falloff, base_y, start_m
+    simd_float4 fog1;    // color.rgb, max_opacity
+    simd_float4 fog2;    // sun_inscatter, anisotropy, filter_glossy, caustic_cell
+    simd_float4 pupil;   // barrel clip, inverse squeeze, focal plane slopes (right, up)
+    simd_float4 fog3;    // sky_distance_m, sky_blend, variation, frequency
+    simd_float4 fog4;    // time_s, loop_hz, 0, 0
+    simd_float4 air0;    // lobe_g, lobe_weight, height_falloff, base_y
+    simd_float4 air1;    // loop_hz, firefly_limit (0 = off), 0, 0
+} BsTraceExtra;
+static_assert(sizeof(BsTraceExtra) == 128, "TraceExtra ABI");
+
+typedef struct {
     id<MTLBuffer> objects, descriptors, transforms, distribution, lightTree;
     id<MTLTexture> environment, plume, soot, sootDir, majorant, r5Ord, r5Lut;
     simd_float3 domeMean, domeUpper; // full sphere and upper hemisphere radiance
@@ -132,12 +144,7 @@ typedef struct {
     float coverageFilter;
     simd_float4 localLight;  // contact range, strength, first mist slot, mist count
     simd_float2 denoisePhi;
-    struct {
-        simd_float4 fog0;    // density, height_falloff, base_y, start_m
-        simd_float4 fog1;    // color.rgb, max_opacity
-        simd_float4 fog2;    // sun_inscatter, anisotropy, filter_glossy, caustic_cell
-        simd_float4 pupil;   // barrel clip, inverse squeeze, focal plane slopes (right, up)
-    } extra;
+    BsTraceExtra extra;
     simd_float4 causticCaster; // xyz = dielectric caster sphere center, w = radius (0 if none)
     simd_float3 sceneMin, sceneMax; // shadow-casting scene AABB (for directional-sun photons)
     float camera[BsCameraFloats];
@@ -333,6 +340,8 @@ typedef struct {
     NSArray<BsAccel> *meshes;
     NSData *meshMeta, *ranges;
     uint64_t gen;
+    // Increments only on bank replace, growth, or drop; never on in-place non-groom edits.
+    uint64_t groomGen;
 } BsTraceBank;
 BsTraceBank bs_trace_bank(void);
 void bs_trace_tlas_invalidate(void);
@@ -349,10 +358,10 @@ static inline bool bs_trace_err(char *err, size_t cap, const char *msg) {
 // One held pose (legacy final-mesh Patch3D) or a BsPatchMultiTag record stream
 // of 1-pose/2-pose DynamicMesh3D updates; consumed before bs_trace_prepare returns.
 enum {
-    BsDynMaxVerts = 2097152u,
-    BsDynMaxTris = 4194304u,
-    BsDynMaxIndices = 12582912u,
-    BsDynMaxPerFrame = 256u,
+    BsDynMaxVerts = BS_DYN_MESH_MAX_VERTS,
+    BsDynMaxTris = BS_DYN_MESH_MAX_TRIS,
+    BsDynMaxIndices = BS_DYN_MESH_MAX_INDICES,
+    BsDynMaxPerFrame = BS_DYN_MESH_MAX_PER_FRAME,
     BsPatchWindowTag = 0xFFFFFFFDu,
     BsPatchWindowMagic = 0x424D5731u,
     BsPatchMultiTag = 0xFFFFFFFEu,

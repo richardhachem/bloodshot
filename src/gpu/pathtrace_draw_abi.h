@@ -47,6 +47,15 @@ enum {
     BS_SPAN_COUNT_MASK = (BS_SPAN_GROOM - 1u),
 };
 
+// Per-mesh limits for Patch3D (sampled_instance) and DynamicMesh3D.
+// Mirrored in src/geometry/mesh/patch3d.blood (DYN_MESH_MAX_*).
+enum {
+    BS_DYN_MESH_MAX_VERTS = 2097152u,
+    BS_DYN_MESH_MAX_TRIS = 4194304u,
+    BS_DYN_MESH_MAX_INDICES = 12582912u,
+    BS_DYN_MESH_MAX_PER_FRAME = 256u,
+};
+
 // Slot 78 (row 19 / lamp.z) holds diffuse_transmission in [0, 1] on ordinary
 // instances. Because subsurface cannot combine with diffuse_transmission,
 // negative values in [-2.9, -1.1] encode opt-in 3D Random-Walk SSS as
@@ -170,6 +179,23 @@ enum BsPlumeRenderMode {
     BS_PLUME_RENDER_MAX = 5,
 };
 
+// Named extended float-slot indices inside a BS_DRAW_FOG (104-float) record.
+// Core fog fields stay in emit.xyz (20..22), detail.z (38), CTL+0..4 (72..76), CTL+7 (79).
+enum BsDrawFogSlot {
+    BS_FOG_SKY_DISTANCE_M = BS_DRAW_MEDIA_OFFSET,
+    BS_FOG_SKY_BLEND = BS_DRAW_MEDIA_OFFSET + 1,
+    BS_FOG_VARIATION = BS_DRAW_MEDIA_OFFSET + 2,
+    BS_FOG_FREQUENCY = BS_DRAW_MEDIA_OFFSET + 3,
+    BS_FOG_TIME_S = BS_DRAW_SCATTER_OFFSET,
+    BS_FOG_LOOP_HZ = BS_DRAW_SCATTER_OFFSET + 1,
+    BS_FOG_AIR_LOBE_G = BS_DRAW_FUZZ_OFFSET,
+    BS_FOG_AIR_LOBE_WEIGHT = BS_DRAW_FUZZ_OFFSET + 1,
+    BS_FOG_AIR_HEIGHT_FALLOFF = BS_DRAW_FUZZ_OFFSET + 2,
+    BS_FOG_AIR_BASE_Y = BS_DRAW_FUZZ_OFFSET + 3,
+    BS_FOG_AIR_LOOP_HZ = BS_DRAW_SURFACE_OFFSET,
+    BS_FOG_AIR_FIREFLY = BS_DRAW_SURFACE_OFFSET + 1,
+};
+
 // Named float-slot indices inside a BS_DRAW_BURST_JET (104-float) record.
 enum BsDrawBurstJetSlot {
     BS_JET_BOW_X = 12,
@@ -284,4 +310,8 @@ _Static_assert((BS_SPAN_GROOM & BS_SPAN_PAINT) == 0u &&
                (BS_SPAN_PAINT & BS_SPAN_COUNT_MASK) == 0u &&
                (BS_SPAN_MOVING & BS_SPAN_COUNT_MASK) == 0u,
                "span tag bits and count mask must be pairwise disjoint");
+_Static_assert(BS_DYN_MESH_MAX_INDICES == BS_DYN_MESH_MAX_TRIS * 3u,
+               "BS_DYN_MESH_MAX_INDICES must equal 3 * BS_DYN_MESH_MAX_TRIS");
+_Static_assert(BS_DYN_MESH_MAX_VERTS <= BS_SPAN_COUNT_MASK,
+               "BS_DYN_MESH_MAX_VERTS must fit in BS_SPAN_COUNT_MASK");
 #endif

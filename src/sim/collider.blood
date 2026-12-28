@@ -337,15 +337,15 @@ pub fn Collider.to_xpbd(c: Collider, id: u32 = 0u32) -> Option<XpbdCollider> {
             XpbdShape.Cylinder { radius: Collider.pos_dim(radius), half_height: Collider.pos_dim(half_height) },
             field_clean_v3(center), rot.normalized(), contact,
         )
-        .Sdf { .. } => return .None
+        .Sdf => return .None
     }
     let mu = std.f32.max(field_finite_or(contact.friction, 0.0f32), 0.0f32)
     let mu_s = std.f32.max(field_finite_or(contact.static_friction, mu), mu)
     .Some(XpbdCollider {
         id,
         shape,
-        pos,
-        rot,
+        position: pos,
+        rotation: rot,
         friction: mu,
         static_friction: mu_s,
         restitution: field_safe_clamp(contact.restitution, 0.0f32, 1.0f32),
@@ -380,8 +380,8 @@ pub fn Collider.to_mpm(c: Collider, id: u32 = 0u32) -> Option<MpmCollider> {
     .Some(MpmCollider {
         id,
         shape,
-        pos,
-        rot,
+        position: pos,
+        rotation: rot,
         friction: std.f32.max(field_finite_or(contact.friction, 0.0f32), 0.0f32),
         sticky: false,
     })
@@ -393,8 +393,8 @@ pub fn Collider.to_liquid(c: Collider, id: u32 = 0u32) -> Option<LiquidCollider>
     .Some(LiquidCollider {
         id,
         shape,
-        pos,
-        rot,
+        position: pos,
+        rotation: rot,
         friction: field_safe_clamp(contact.friction, 0.0f32, 1.0f32),
     })
 }
