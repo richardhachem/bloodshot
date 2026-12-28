@@ -81,7 +81,7 @@ typedef struct {
   Pose open,close;
   Axes dual;
   uint32_t mesh,mask;
-  bool moves,null_med;
+  bool moves,null_med,rope; // rope: left out of the hardware ray queries (gpu/query.c)
   float area,pmf,cdf;
 } Object;
 typedef struct {

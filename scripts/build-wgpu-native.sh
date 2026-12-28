@@ -36,6 +36,8 @@ for arg in "$@"; do
 done
 [[ -n "$DEST" || -n "${HOME:-}" ]] || die "HOME is unset; pass a PREFIX"
 DEST="${DEST:-$HOME/.local/opt/wgpu-29-rays}"
+# "$DEST.new" must land beside the prefix, not inside it.
+while [[ "$DEST" == ?*/ ]]; do DEST="${DEST%/}"; done
 
 EXE=""
 LIBS=(libwgpu_native.a)
@@ -117,6 +119,19 @@ rm -rf "$OUT"
 mkdir -p "$OUT/include/webgpu" "$OUT/lib"
 for lib in "${LIBS[@]}"; do cp "$STAGE/target/release/$lib" "$OUT/lib/"; done
 cp "$STAGE/wgpu-native/ffi/webgpu-headers/webgpu.h" "$STAGE/wgpu-native/ffi/wgpu.h" "$OUT/include/webgpu/"
+# Whoever ships the library must ship these with it.
+(
+  shopt -s nullglob nocaseglob
+  cd "$STAGE"
+  echo "wgpu-native $TAG with wgpu-core $CORE_VER, modified by scripts/patches/wgpu-*.patch in Bloodshot."
+  echo "Below are the license files of both, of every Rust crate the build used and of Rust's library."
+  for file in wgpu-{native,core}/licen[cs]e* rustup/toolchains/*/share/doc/rust/copyright-library* \
+    cargo/registry/src/*/*/{licen[cs]e,unlicense,copying,copyright,notice}*; do
+    [[ -f "$file" ]] || continue
+    printf '\n======== %s\n\n' "${file#cargo/registry/src/*/}"
+    cat "$file"
+  done
+) > "$OUT/LICENSES"
 # Cargo only warns when a [patch] goes unused, so look for the fix in the library.
 grep -aq '(wgpu internal) MapRead' "$OUT/lib/${LIBS[0]}" || die "the built library does not contain the readback fix"
 printf '%s\n' "$PINS" > "$OUT/.pins"

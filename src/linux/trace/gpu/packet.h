@@ -24,7 +24,7 @@ typedef struct TraceBuffers {
   Table nodes,indices,vertices,atlas;
   uint64_t bank_version,maps_version;
   int sky;
-  // Two words per mesh: its root node, then its first triangle (see append).
+  // Two words per mesh: its root node, then its first entry from triples().
   uint32_t *roots;
   size_t node_count,index_count,pose_word;
   bool triangles;
@@ -74,8 +74,7 @@ size_t pt_clusters(const World *w,Batch *batch);
 const char *pt_volume(Compute *g,TraceBuffers *b,const World *w,Batch *packet,Extras *extra);
 size_t pt_tile(const Exposure *e,Batch *batch);
 const char *pt_layout(const Exposure *e,bool triangles,Layout *plan);
-bool pt_still(const World *w,const Object *o);
-bool pt_queryable(const World *w);
+bool pt_split(World *w);
 void pt_query_clear(TraceBuffers *b);
 const char *pt_query(Compute *g,TraceBuffers *b,const World *w,Extras *extra);
 const char *pt_pack(Compute *gpu,TraceBuffers *b,const World *w,const Layout *plan,Batch *batch);

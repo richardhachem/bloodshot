@@ -67,8 +67,8 @@ priv fn linux_gpu_push(mut out: Vec<u8>, px: Vec<f32>, width: u32, from: u32, to
     }
 }
 
-priv fn linux_query_render(path: str) needs { Host, std.sys.Fs } fails { Error, std.sys.IoError } {
-    let (g, s) = linux_query_scene()
+priv fn linux_query_render(g: Geometry3D, s: Scene3D, path: str)
+    needs { Host, std.sys.Fs } fails { Error, std.sys.IoError } {
     let px = trace_size(g, s, LINUX_QUERY_SIZE, LINUX_QUERY_SIZE)?
     let out: Vec<u8> = []
     linux_gpu_push(mut out, px, LINUX_QUERY_SIZE, 0u32, LINUX_QUERY_SIZE)
@@ -125,50 +125,60 @@ priv fn linux_gpu_spawn(name: str, value: str, path: str) -> str
     move out.stderr
 }
 
+priv fn linux_query_match(hard_path: str, soft_path: str) -> bool
+    needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let hard = linux_gpu_read(hard_path)?
+    let soft = linux_gpu_read(soft_path)?
+    let count = LINUX_QUERY_SIZE.to_u64() * LINUX_QUERY_SIZE.to_u64()
+    if hard.len() != 4 * count || soft.len() != 4 * count { return false }
+    let sum = 0.0f64
+    let gap = 0.0f64
+    let apart = 0u64
+    for i in 0..count {
+        let far = false
+        for k in 0..3 {
+            let a = hard[4 * i + k]
+            let b = soft[4 * i + k]
+            sum += b.to_f64()
+            gap += (a - b).abs().to_f64()
+            if (a - b).abs() > 0.02 * (b.abs() + 0.05) { far = true }
+        }
+        if far { apart += 1 }
+    }
+    std.sys.Stdio.eprintln("ray queries: relative gap=${gap / sum} pixels apart=$apart/$count")
+    // A ray on a shared edge may pick the other triangle and scatter anew.
+    sum / count.to_f64() > 0.05 && gap / sum < 0.0005 && apart * 100 < count
+}
+
+/// False when the library and the adapter have ray queries but this trace did without.
+priv fn linux_rays_ok(log: str) -> bool {
+    !log.contains("ray queries available") || log.contains("rays=hardware")
+}
+
 test "bloodshot.gpu: Linux hardware ray queries match the shader traversal across still and moving draws" {
     if std.os.target_os() == 1u8 { return }
     provide { Host, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio } {
         let role = std.sys.Env.var("BLOODSHOT_LINUX_GPU_OUT") ?? ""
         if role.len() > 0 {
-            linux_query_render(role)?
+            let (g, s) = linux_query_scene()
+            linux_query_render(g, s, role)?
             return
         }
         std.sys.Fs.make_dir_all("target") ?? ()
         let hard_log = linux_gpu_spawn("", "", "target/linux_query_hard.bin")?
+        assert linux_rays_ok(hard_log)
         let soft_log = linux_gpu_spawn("BLOODSHOT_RAY_QUERY", "0", "target/linux_query_soft.bin")?
         assert !soft_log.contains("rays=hardware")
         assert !hard_log.contains("hardware ray queries off")
-        let hard = linux_gpu_read("target/linux_query_hard.bin")?
-        let soft = linux_gpu_read("target/linux_query_soft.bin")?
-        let count = LINUX_QUERY_SIZE.to_u64() * LINUX_QUERY_SIZE.to_u64()
-        assert hard.len() == 4 * count && soft.len() == 4 * count
-        let sum = 0.0f64
-        let gap = 0.0f64
-        let apart = 0u64
-        for i in 0..count {
-            let far = false
-            for k in 0..3 {
-                let a = hard[4 * i + k]
-                let b = soft[4 * i + k]
-                sum += b.to_f64()
-                gap += (a - b).abs().to_f64()
-                if (a - b).abs() > 0.02 * (b.abs() + 0.05) { far = true }
-            }
-            if far { apart += 1 }
-        }
-        let hardware = hard_log.contains("rays=hardware")
-        std.sys.Stdio.eprintln("ray queries: hardware=$hardware relative gap=${gap / sum} pixels apart=$apart/$count")
-        assert sum / count.to_f64() > 0.05
-        // A ray on a shared edge may pick the other triangle and scatter anew.
-        assert gap / sum < 0.0005
-        assert apart * 100 < count
+        assert linux_query_match("target/linux_query_hard.bin", "target/linux_query_soft.bin")?
     }
 }
 
 /// With ray queries the driver compiles each shader variant's arithmetic apart, so an
 /// exact comparison of two variants holds for the shader's own traversal only. On Linux
 /// and Windows, repeats the current test there and returns `true` once that child has
-/// completed (caller should return); no-op on macOS.
+/// completed (caller should return); no-op on macOS. One pair has no test with hardware
+/// rays: the shader with every branch, which loses the device on NVIDIA even without them.
 priv fn ensure_shader_rays_child() -> bool
     needs { std.sys.Env, std.sys.Process } fails { Error, std.sys.IoError } {
     if std.os.target_os() == 1u8 { return false }
@@ -180,9 +190,110 @@ priv fn ensure_shader_rays_child() -> bool
     true
 }
 
+/// Every surface here is there twice at exactly the same place, first in red: as one mesh
+/// drawn twice, as two equal meshes and as triangles within one mesh. The lowest draw and
+/// then the lowest triangle wins, so nothing is blue.
+priv fn linux_tie_scene() -> (Geometry3D, Scene3D) fails { Error } {
+    let g = Geometry3D {}
+    let map = g.image(2u32, 1u32, [255u8, 0u8, 0u8, 255u8, 0u8, 0u8, 255u8, 255u8])?
+    let panel = g.add(Mesh3D.panel())
+    let twin = g.add(Mesh3D.panel())
+    let wave = Mesh3D {}
+    for u in [0.25f32, 0.75f32] {
+        for j in 0u64..2025u64 {
+            let x = (j % 45).to_f32() / 22.5 - 1.0
+            let y = (j / 45).to_f32() / 22.5 - 1.0
+            let base = wave.positions.len()
+            for (a, b) in [(0.0f32, 0.0f32), (0.045f32, 0.0f32), (0.045f32, 0.045f32), (0.0f32, 0.045f32)] {
+                wave.vertex(v3(x + a, y + b, 0.1 * std.f32.sin(3.0 * (x + a))), v3(0.0, 0.0, 1.0), u, 0.5)
+            }
+            wave.triangle(base, base + 1, base + 2)
+            wave.triangle(base, base + 2, base + 3)
+        }
+    }
+    let double = g.add(move wave)
+    let s = Scene3D {}
+    s.begin(
+        Camera3D { eye: v3(0.3, -1.1, 6.0), target: v3(0.0, 0.0, 0.0), focus_distance: 6.0, fov_y_deg: 45.0 },
+        Trace3D { sample_key: .Some(31u64), spp: 4u32, bounces: 1u32, firefly_limit: 0.0 },
+    )
+    s.instance(double, Transform3D.at(v3(-1.1, 0.0, 0.0)).yaw(0.2),
+        Material3D { albedo: v3(0.0, 0.0, 0.0), emission: v3(1.0, 1.0, 1.0), emissive_map: map, base_ior: 1.0 })
+    for glow in [v3(1.0, 0.0, 0.0), v3(0.0, 0.0, 1.0)] {
+        let m = Material3D { albedo: v3(0.0, 0.0, 0.0), emission: glow, base_ior: 1.0 }
+        for j in 0u32..400u32 {
+            let at = v3((j % 20).to_f32() * 0.1 + 0.1, (j / 20).to_f32() * 0.1 - 1.0, 0.0)
+            s.instance(panel, Transform3D.at(at).yaw(0.3).scaled(0.09, 0.09, 1.0), m)
+        }
+        s.instance(if glow.x > 0.0 { panel } else { twin }, Transform3D.at(v3(0.0, 1.6, 0.0)).pitch(0.2), m)
+    }
+    (move g, move s)
+}
+
+test "bloodshot.gpu: Linux hardware ray queries show the lowest of coincident draws and triangles" {
+    if std.os.target_os() == 1u8 { return }
+    provide { Host, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio } {
+        let role = std.sys.Env.var("BLOODSHOT_LINUX_GPU_OUT") ?? ""
+        if role.len() > 0 {
+            let (g, s) = linux_tie_scene()?
+            linux_query_render(g, s, role)?
+            return
+        }
+        std.sys.Fs.make_dir_all("target") ?? ()
+        assert linux_rays_ok(linux_gpu_spawn("", "", "target/linux_ties_gpu.bin")?)
+        let _ = linux_gpu_spawn("BLOODSHOT_TRACE", "cpu", "target/linux_ties_cpu.bin")?
+        let gpu = linux_gpu_read("target/linux_ties_gpu.bin")?
+        let cpu = linux_gpu_read("target/linux_ties_cpu.bin")?
+        let light = 0.0f32
+        let gap = 0.0f32
+        let blue = 0.0f32
+        for i in 0..(cpu.len() / 4) {
+            light += cpu[4 * i] + cpu[4 * i + 2]
+            gap += (gpu[4 * i] + gpu[4 * i + 2] - cpu[4 * i] - cpu[4 * i + 2]).abs()
+            blue += gpu[4 * i + 2]
+        }
+        std.sys.Stdio.eprintln("coincident surfaces: light=$light gap=$gap blue=$blue")
+        // The C tracer settles the light alone: when a flat draw's box rounds to just
+        // behind a hit on its twin, it skips the draw, even if that is the lower one.
+        assert light > 1000.0 && gap < 0.001 * light && blue == 0.0
+    }
+}
+
+test "bloodshot.gpu: Linux hardware ray queries leave a mesh above the buffer limit to the shader" {
+    if std.os.target_os() == 1u8 { return }
+    provide { Host, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio } {
+        let role = std.sys.Env.var("BLOODSHOT_LINUX_GPU_OUT") ?? ""
+        if role.len() > 0 {
+            let (g, s) = linux_query_scene()
+            if role != "target/linux_small.bin" {
+                // Spare vertices take the mesh past 256 MiB of them without a slow tree.
+                let big = Mesh3D.panel()
+                for _ in 0u32..8388608u32 { big.vertex(v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 1.0), 0.0, 0.0) }
+                s.instance(g.add(move big), Transform3D.at(v3(-0.6, 1.2, 0.6)).yaw(0.5),
+                    Material3D { albedo: v3(0.2, 0.7, 0.3), roughness: 0.6 })
+            }
+            linux_query_render(g, s, role)?
+            return
+        }
+        std.sys.Fs.make_dir_all("target") ?? ()
+        // Only ray queries have the limit. Don't fill a gigabyte without them.
+        if !linux_gpu_spawn("", "", "target/linux_small.bin")?.contains("ray queries available") { return }
+        let log = linux_gpu_spawn("", "", "target/linux_big_hard.bin")?
+        assert log.contains("rays=hardware") && !log.contains("ray queries off")
+        let _ = linux_gpu_spawn("BLOODSHOT_RAY_QUERY", "0", "target/linux_big_soft.bin")?
+        assert linux_query_match("target/linux_big_hard.bin", "target/linux_big_soft.bin")?
+    }
+}
+
 test "bloodshot.gpu: Linux hardware ray queries keep two shader variants within rounding" {
     if std.os.target_os() == 1u8 { return }
-    provide { Host, std.sys.SystemStdio } {
+    provide { Host, std.sys.SystemStdio, std.sys.SystemEnv, std.sys.SystemProcess } {
+        if (std.sys.Env.var("BLOODSHOT_LINUX_GPU_OUT") ?? "").len() == 0 {
+            let log = linux_gpu_spawn("", "", "child")?
+            std.sys.Stdio.eprintln(log)
+            assert linux_rays_ok(log)
+            return
+        }
         let g = Geometry3D {}
         let panel = g.add(Mesh3D.panel())
         let dry_map = g.image(1u32, 1u32, [0u8, 0u8, 0u8, 255u8])?
@@ -222,11 +333,12 @@ test "bloodshot.gpu: Linux GPU denoiser matches the CPU filter on every surface,
             return
         }
         std.sys.Fs.make_dir_all("target") ?? ()
-        let gpu_log = linux_gpu_spawn("", "", "target/linux_denoise_gpu.bin")?
+        let gpu_log = linux_gpu_spawn("BLOODSHOT_GPU_DENOISE", "1", "target/linux_denoise_gpu.bin")?
         let cpu_log = linux_gpu_spawn("BLOODSHOT_GPU_DENOISE", "0", "target/linux_denoise_cpu.bin")?
         assert !cpu_log.contains("denoiser on the GPU")
         assert !gpu_log.contains("GPU denoiser off")
-        if gpu_log.contains("trace: wgpu") {
+        // Integrated GPUs (type 2) leave the filter to the CPU.
+        if gpu_log.contains("trace: wgpu") && !gpu_log.contains(", type=2") {
             assert gpu_log.contains("denoiser on the GPU, 3 passes, 1 strips")
             assert gpu_log.contains("denoiser on the GPU, 4 passes, 1 strips")
             assert gpu_log.contains("denoiser on the GPU, 3 passes, 2 strips")

@@ -336,9 +336,12 @@ static void win_log_adapter(void) {
 // need 6.5. BLOODSHOT_RAY_QUERY=0 keeps the compute shader's own traversal.
 static bool win_rays(const WinCandidate *c) {
 #ifdef WGPU_NATIVE_ACCELERATION_STRUCTURES
+  if (c->backend != WGPUBackendType_Vulkan || c->software ||
+      !wgpuAdapterHasFeature(c->adapter, (WGPUFeatureName)WGPUNativeFeature_RayQuery))
+    return false;
+  if (getenv("BLOODSHOT_GPU_INFO")) fprintf(stderr, "compute: ray queries available\n");
   const char *want = getenv("BLOODSHOT_RAY_QUERY");
-  return c->backend == WGPUBackendType_Vulkan && !c->software && !(want && !strcmp(want, "0")) &&
-         wgpuAdapterHasFeature(c->adapter, (WGPUFeatureName)WGPUNativeFeature_RayQuery);
+  return !(want && !strcmp(want, "0"));
 #else
   (void)c;
   return false;
@@ -379,6 +382,7 @@ static bool win_open_device(WinCandidate *c, char *err, size_t err_cap) {
   WGPUDevice device = win_request_device(c, rays, err, err_cap);
   // The canvas needs this device too, so never lose it over ray queries.
   if (!device && rays) {
+    fprintf(stderr, "compute: no device with ray queries (%s)\n", err);
     rays = false;
     device = win_request_device(c, false, err, err_cap);
   }

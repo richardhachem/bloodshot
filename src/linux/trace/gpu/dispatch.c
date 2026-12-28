@@ -241,24 +241,6 @@ static double now_ms(void) {
   return (double)ts.tv_sec*1000.0+(double)ts.tv_nsec*1e-6;
 #endif
 }
-// Submit and drain between sample batches so a high-spp tile never holds a
-// single command buffer past the OS GPU watchdog (Windows TDR / Linux DRM).
-static bool flush_batch(Compute *g,WGPUCommandEncoder *enc) {
-  WGPUCommandBuffer cb=wgpuCommandEncoderFinish(*enc,NULL);
-  wgpuCommandEncoderRelease(*enc);
-  *enc=NULL;
-  if (!cb) return false;
-  wgpuQueueSubmit(g->queue,1,&cb);
-  wgpuCommandBufferRelease(cb);
-  wgpuDevicePoll(g->device,true,NULL);
-  if (g->instance) wgpuInstanceProcessEvents(g->instance);
-  // Stop on the first failed or lost batch while keeping the tile's scope balanced.
-  bool ok=bs_pop(g);
-  bs_push(g);
-  if (!ok) return false;
-  *enc=wgpuDeviceCreateCommandEncoder(g->device,NULL);
-  return *enc!=NULL;
-}
 typedef struct {
   const Exposure *e;
   const Pixel *in;
@@ -428,7 +410,9 @@ static const char *trace(Compute *g,TraceBuffers *b,unsigned key,Exposure *e,con
       args[0].storage.size=sizeof(Batch);
       ok=bs_dispatch_inputs(g,enc,psos->seed,args,input_mask,&extra,(e->width+7)/8,(packet.di_rows+7)/8,1);
     }
-    if (ok && count && ((!y && passes) || packet.di_fields)) ok=flush_batch(g,&enc);
+    // Submit and drain between sample batches so a high-spp tile never holds a
+    // single command buffer past the OS GPU watchdog (Windows TDR / Linux DRM).
+    if (ok && count && ((!y && passes) || packet.di_fields)) ok=bs_flush(g,&enc);
     for (unsigned first=0;ok && first<count;) {
       unsigned step=pt_pacer_next_spp(&pacer,count-first);
       packet.first=first;
@@ -440,7 +424,7 @@ static const char *trace(Compute *g,TraceBuffers *b,unsigned key,Exposure *e,con
       ok=bs_dispatch_inputs(g,enc,psos->path,args,mask,&extra,(e->width+7)/8,(packet.rows+7)/8,1);
       if (!ok) break;
       double t0=pacer.adaptive ? now_ms() : 0.0;
-      if (packet.end<count) ok=flush_batch(g,&enc);
+      if (packet.end<count) ok=bs_flush(g,&enc);
       else ok=(in=bs_map(g,enc,b->result,b->read,size*planes*sizeof(Pixel)))!=NULL;
       if (ok && pacer.adaptive) {
         double dt=now_ms()-t0;
@@ -546,7 +530,7 @@ const char *pt_gpu(Scene *s,Exposure *e,bool *active) {
   if (!s->device) return "cannot allocate wgpu path state";
   Layout wide;
   if (g->queries && !pt_layout(e,true,&wide)) {
-    unsigned hard=key|(wide.paged ? Paged : 0)|(pt_queryable(e->world) ? QueryOn : 0);
+    unsigned hard=key|(wide.paged ? Paged : 0)|(pt_split(e->world) ? QueryOn : 0);
     err=trace(g,s->device,hard,e,&wide);
     if (!err) { *active=true; return NULL; }
     // Lost devices and full memory also fail below, with their own message.

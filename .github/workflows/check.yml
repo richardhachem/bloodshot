@@ -318,6 +318,15 @@ jobs:
               exit 1
             fi
           ' _
+          # Hardware ray code needs the header that build-wgpu-native.sh patches.
+          rays="$RUNNER_TEMP/wgpu-rays"
+          mkdir -p "$rays/ffi"
+          cp "$wgpu_inc"/webgpu/*.h "$rays/ffi/"
+          git -C "$rays" apply --include=ffi/wgpu.h "$PWD"/scripts/patches/*-acceleration-structures.patch
+          mv "$rays/ffi" "$rays/webgpu"
+          for f in src/linux/compute.c src/linux/trace/gpu/query.c; do
+            clang-20 -std=c23 -Wall -Wextra -Werror -fsyntax-only -isystem "$rays" "$f"
+          done
           if [[ "$HAS_PKG" == "true" ]]; then
             [[ $skipped -eq 0 && $top_checked -ge 26 ]]
           else
@@ -328,7 +337,7 @@ jobs:
   macos-objc-syntax:
     name: macOS Obj-C syntax
     needs: changes
-    if: needs.changes.outputs.mac == 'true'
+    if: github.repository_owner == 'anomalyco' && needs.changes.outputs.mac == 'true'
     runs-on: blacksmith-6vcpu-macos-15
     timeout-minutes: 15
     steps:
@@ -514,8 +523,21 @@ jobs:
             }
           } -ThrottleLimit $throttle)
 
+          # Hardware ray code needs the header that build-wgpu-native.sh patches.
+          $rays = Join-Path $env:RUNNER_TEMP 'wgpu-rays'
+          if (Test-Path -LiteralPath $rays) { Remove-Item -LiteralPath $rays -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $rays | Out-Null
+          Copy-Item -LiteralPath (Join-Path $winInc 'webgpu') -Destination (Join-Path $rays 'ffi') -Recurse
+          $patch = (Get-Item 'scripts/patches/*-acceleration-structures.patch').FullName
+          & git -C $rays apply --ignore-whitespace --include=ffi/wgpu.h $patch
+          if ($LASTEXITCODE -ne 0) { throw 'The acceleration structure patch does not fit the wgpu header' }
+          Rename-Item -LiteralPath (Join-Path $rays 'ffi') -NewName 'webgpu'
+          $raysArgs = $commonFlags + @('-isystem', $rays, '-isystem', $winInc)
+
           # Standalone C helpers outside src/package.blood (varispeed.c defines _CRT_SECURE_NO_WARNINGS itself).
           $extras = @(
+            @{ Path = 'src/win/canvas.c'; Args = $raysArgs },
+            @{ Path = 'src/linux/trace/gpu/query.c'; Args = $raysArgs },
             @{ Path = 'scripts/project/varispeed.c'; Args = @() },
             @{ Path = 'tools/frames/movie.c'; Args = @('-isystem', $winInc) }
           )
@@ -531,7 +553,7 @@ jobs:
             $failures | ForEach-Object { Write-Host $_ }
             throw "Windows C23 syntax check failed ($($failures.Count) failure(s))"
           }
-          Write-Host "Windows C23: $($sources.Count) windows.c_sources, $($winOnlyFiles.Count) src/win/*.c (wgpu-only), and $($extras.Count) standalone C files passed"
+          Write-Host "Windows C23: $($sources.Count) windows.c_sources, $($winOnlyFiles.Count) src/win/*.c (wgpu-only), and $($extras.Count) ray query and standalone C files passed"
 
       - name: Run static checks and bloodshot.cmd smoke
         shell: pwsh

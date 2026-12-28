@@ -47,9 +47,11 @@ bs_setup_linux_wgpu() {
     esac
   fi
 
-  [[ -n "$inc" || -n "$lib" ]] || return 0
-
+  # Without a prefix, empty an earlier wrapper rather than leave it. Films rebuild
+  # when it changes; otherwise they would stay linked to the last prefix.
   local wrap="$ROOT/target/wgpu-cc"
+  [[ -n "$inc" || -n "$lib" || -e "$wrap" ]] || return 0
+
   local driver=""
   if [[ "${BLOOD_CC:-}" == "$wrap" ]]; then
     driver="${_BS_WGPU_REAL_CC:-}"

@@ -117,7 +117,8 @@ blood run tools/linux_proof.blood
   C, and backport [wgpu #11270](https://github.com/gfx-rs/wgpu/pull/11270) so the CPU never
   reads back stale pixels ([wgpu #9306](https://github.com/gfx-rs/wgpu/issues/9306)).
   `BLOODSHOT_GPU_INFO=1` then reports `rays=hardware`; `BLOODSHOT_RAY_QUERY=0` traces in
-  the shader instead.
+  the shader instead. Hardware rays are tested on NVIDIA only, so set that first if a picture
+  looks wrong on another GPU.
 * Under WSL2, set `WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER=1` (or `true`) to
   let the headless `wgpu-native` compute tracer see non-conformant Vulkan
   adapters such as Mesa Dozen instead of only `llvmpipe`. It is off by default,

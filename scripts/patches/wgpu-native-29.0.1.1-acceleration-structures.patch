@@ -5,6 +5,9 @@ wgpu-native already names the RayQuery feature, but its C API can neither
 enable an experimental feature nor create, build or bind a structure.
 wgpu.h defines WGPU_NATIVE_ACCELERATION_STRUCTURES when this is applied.
 
+A stopgap, licensed like wgpu-native (MIT OR Apache-2.0). wgpu-native has no such
+functions yet. Once its own API can build and bind a structure, drop this patch.
+
 diff --git a/build.rs b/build.rs
 index 0b5f174..0cffd19 100644
 --- a/build.rs

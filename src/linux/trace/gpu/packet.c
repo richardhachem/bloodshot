@@ -17,9 +17,9 @@ typedef struct {
   size_t base,offset,nn,nw;
   V eye;
 } Stream;
-// `moving` keeps only the draws that hardware ray queries leave out, and
-// drops the subtrees where nothing remains.
-static void emit(Stream *s,const Tree *tree,unsigned i,const Bank *bank,const Span *span,const World *moving) {
+// `rest` keeps only the draws that hardware ray queries leave out, and drops
+// the subtrees where nothing remains.
+static void emit(Stream *s,const Tree *tree,unsigned i,const Bank *bank,const Span *span,const World *rest) {
   size_t mark=s->nn;
   Node n=tree->nodes[i],*dst=s->nodes+s->nn++;
   *dst=n;
@@ -29,7 +29,7 @@ static void emit(Stream *s,const Tree *tree,unsigned i,const Bank *bank,const Sp
     uint32_t kept=0;
     for (size_t k=n.start;k<n.start+n.count;k++) {
       unsigned id=tree->order[k];
-      if (moving && pt_still(moving,moving->objects+id)) continue;
+      if (rest && !rest->objects[id].rope) continue;
       kept++;
       if (span) {
         const uint32_t *ix=bank->indices+span->index+3*id;
@@ -52,15 +52,15 @@ static void emit(Stream *s,const Tree *tree,unsigned i,const Bank *bank,const Sp
       V db=vmax(rgb(0),vmax(b.min-s->eye,s->eye-b.max));
       r=dot(db,db)<dot(da,da);
     }
-    emit(s,tree,n.start+r,bank,span,moving);
-    emit(s,tree,n.start+1-r,bank,span,moving);
+    emit(s,tree,n.start+r,bank,span,rest);
+    emit(s,tree,n.start+1-r,bank,span,rest);
     if (s->nn==mark+1) { s->nn=mark; return; }
   }
   dst->count=s->base+s->nn;
 }
-static void append(Stream *s,const Tree *tree,const Bank *bank,const Span *span,const World *moving) {
+static void append(Stream *s,const Tree *tree,const Bank *bank,const Span *span,const World *rest) {
   size_t first=s->nn;
-  emit(s,tree,0,bank,span,moving);
+  emit(s,tree,0,bank,span,rest);
   for (size_t j=first;j<s->nn;j++)
     if (s->nodes[j].count==s->base+s->nn) s->nodes[j].count=UINT32_MAX;
 }
@@ -70,7 +70,7 @@ static void size_mesh(Layout *p,const Mesh *m) {
   p->words+=(m->tree.used+1ull)/2+(p->triangles ? 7ull : 4ull)*(m->span.length/3);
 }
 // A ray query reports a triangle by its position in the mesh, not in a leaf.
-static void triangles(Stream *s,const Bank *bank,const Span *span) {
+static void triples(Stream *s,const Bank *bank,const Span *span) {
   const uint32_t *ix=bank->indices+span->index;
   for (uint32_t k=0;k<span->length/3*3;k++)
     s->words[s->nw++]=span->start+ix[k];
@@ -235,7 +235,7 @@ static const char *hierarchy(Compute *g,TraceBuffers *b,const World *w,const Lay
       b->roots[2*j]=s.base+s.nn;
       if (mesh->tree.used) append(&s,&mesh->tree,bank,&mesh->span,NULL);
       b->roots[2*j+1]=s.offset+s.nw;
-      if (p->triangles) triangles(&s,bank,&mesh->span);
+      if (p->triangles) triples(&s,bank,&mesh->span);
     }
     b->node_count=s.base+s.nn;
     s.nw=aligned(s.nw);
@@ -245,7 +245,7 @@ static const char *hierarchy(Compute *g,TraceBuffers *b,const World *w,const Lay
   for (unsigned j=0;j<w->count;j++) {
     const Object *o=w->objects+j;
     const Mesh *mesh=o->canopy;
-    if (!mesh) { draws[j].mesh=b->roots[2*o->mesh+(p->triangles && pt_still(w,o))]; continue; }
+    if (!mesh) { draws[j].mesh=b->roots[2*o->mesh+(p->triangles && !o->rope)]; continue; }
     // Instances can share a rest mesh but not a pose: move both endpoints
     // together and use absolute indices just like any other swept BLAS.
     draws[j].mesh=s.base+s.nn;

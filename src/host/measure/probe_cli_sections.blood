@@ -373,8 +373,8 @@ priv fn probe_env_json() -> str {
             desc: "Set to 0 to trace wgpu rays in the shader instead of on ray tracing hardware.",
         }),
         probe_env_item(ProbeEnvItem {
-            name: "BLOODSHOT_GPU_DENOISE", values: "0", def_val: "unset", scope: "pathtrace",
-            desc: "Set to 0 to denoise plates that wgpu traced on the CPU instead of on the GPU.",
+            name: "BLOODSHOT_GPU_DENOISE", values: "0|1", def_val: "1, or 0 on Windows", scope: "pathtrace",
+            desc: "Denoises plates that wgpu traced on the GPU (1) or on the CPU (0).",
         }),
         probe_env_item(ProbeEnvItem {
             name: "BLOODSHOT_WGPU_BACKEND", values: "auto|vulkan|d3d12", def_val: "auto", scope: "windows",

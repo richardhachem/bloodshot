@@ -123,6 +123,15 @@ static void uncaptured(WGPUDevice const *,WGPUErrorType type,WGPUStringView m,vo
   }
   atomic_store_explicit(&slot->uncaptured,2,memory_order_release);
 }
+// Never lose the tracer over ray queries: ask again without them.
+static bool refused(Compute *g,WGPUDeviceDescriptor *dd) {
+  if (!g->queries || is_lost(g)) return false;
+  fprintf(stderr,"compute: no device with ray queries (%s)\n",g->error);
+  g->queries=false;
+  g->error[0]=0;
+  dd->requiredFeatureCount=0;
+  return true;
+}
 Compute *bs_compute(void) {
   Compute *g=&tls_compute.gpu;
   if (is_lost(g)) {
@@ -180,14 +189,19 @@ Compute *bs_compute(void) {
   // BLOODSHOT_RAY_QUERY=0 keeps the compute shader's own traversal.
   const char *want=getenv("BLOODSHOT_RAY_QUERY");
   const WGPUFeatureName rays=(WGPUFeatureName)WGPUNativeFeature_RayQuery;
-  if (!g->software && !(want && !strcmp(want,"0")) && wgpuAdapterHasFeature(w.adapter,rays)) {
-    dd.requiredFeatures=&rays; dd.requiredFeatureCount=1;
-    g->queries=true;
+  if (!g->software && wgpuAdapterHasFeature(w.adapter,rays)) {
+    if (getenv("BLOODSHOT_GPU_INFO")) fprintf(stderr,"compute: ray queries available\n");
+    g->queries=!(want && !strcmp(want,"0"));
+    dd.requiredFeatures=&rays; dd.requiredFeatureCount=g->queries;
   }
 #endif
-  w.done=false;
-  wgpuAdapterRequestDevice(w.adapter,&dd,dcb);
-  if (wait(&w)) {
+  bool ok;
+  do {
+    w.done=false;
+    wgpuAdapterRequestDevice(w.adapter,&dd,dcb);
+    ok=wait(&w);
+  } while (!ok && refused(g,&dd));
+  if (ok) {
     g->queue=wgpuDeviceGetQueue(g->device);
     if (!g->queue) {
       wgpuDeviceRelease(g->device);
@@ -288,6 +302,26 @@ bool bs_upload(Compute *gpu,Storage *b,const void *data,size_t n) {
   if (!bs_reserve(gpu,b,n,WGPUBufferUsage_Storage|WGPUBufferUsage_CopyDst) || !gpu->queue) return false;
   wgpuQueueWriteBuffer(gpu->queue,b->handle,0,data,n);
   return true;
+}
+// Submits the commands so far, waits for them and opens the next encoder.
+// Call it between bs_push and bs_pop. wgpu aborts the process when it is given
+// an invalid command buffer, so recording errors have to surface first.
+bool bs_flush(Compute *gpu,WGPUCommandEncoder *enc) {
+  WGPUCommandBuffer cb=wgpuCommandEncoderFinish(*enc,NULL);
+  wgpuCommandEncoderRelease(*enc);
+  *enc=NULL;
+  bool ok=bs_pop(gpu) && cb;
+  bs_push(gpu);
+  if (ok) {
+    wgpuQueueSubmit(gpu->queue,1,&cb);
+    wgpuDevicePoll(gpu->device,true,NULL);
+    if (gpu->instance) wgpuInstanceProcessEvents(gpu->instance);
+    ok=bs_pop(gpu);
+    bs_push(gpu);
+  }
+  if (cb) wgpuCommandBufferRelease(cb);
+  if (ok) *enc=wgpuDeviceCreateCommandEncoder(gpu->device,NULL);
+  return *enc!=NULL;
 }
 bool bs_dispatch(Compute *gpu,WGPUCommandEncoder enc,WGPUComputePipeline pipe,
                  const Binding *args,unsigned count,unsigned nx,unsigned ny,unsigned nz) {

@@ -1,7 +1,9 @@
 // Runs filter.c's à trous passes on the GPU that traced the plate. The CPU
 // filter stays the reference and takes over whenever this one can't run.
-#include "denoise.h"
+#include "../../compute.h"
 #include "../../rows.h"
+#include "../transport.h"
+#include "tile_policy.h"
 #ifdef _WIN32
 #include "../../../win/compat.h"
 #else
@@ -24,6 +26,14 @@ typedef struct { float normal[3],z,tint[3],rough; } Surface32;
 typedef struct { uint32_t id; float second; } Key;
 static_assert(sizeof(Pass)==256 && sizeof(Surface32)==32 && sizeof(Key)==8);
 enum { MaxPasses=6 };
+// One per thread, beside its device: a 1080p plate holds about 400 MB, and
+// a larger one no more, because it goes through in strips.
+typedef struct {
+  WGPUDevice device;
+  WGPUComputePipeline pipe;
+  Storage batch,surfaces,keys,light[2],up[3],read;
+  bool off;
+} Denoise;
 
 static void clear(Denoise *d) {
   if (d->pipe) wgpuComputePipelineRelease(d->pipe);
@@ -133,7 +143,8 @@ static bool strip(Compute *g,Denoise *d,const Exposure *e,unsigned top,unsigned 
   for (unsigned j=0;ok && j<passes;j++) {
     Binding args[]={{{d->batch.handle,(j+1)*sizeof(Pass)},j*sizeof(Pass)},{d->surfaces,0},{d->keys,0},
                     {d->light[j%2],0},{d->light[1-j%2],0}};
-    ok=bs_dispatch(g,enc,d->pipe,args,5,(e->width+7)/8,(rows+7)/8,1);
+    // A pass is one submission, so the OS GPU watchdog never waits for them all.
+    ok=bs_dispatch(g,enc,d->pipe,args,5,(e->width+7)/8,(rows+7)/8,1) && (j+1==passes || bs_flush(g,&enc));
   }
   const V4 *in=ok ? bs_map(g,enc,d->light[passes%2],d->read,n*sizeof(V4)) : NULL;
   if (enc) wgpuCommandEncoderRelease(enc);
@@ -172,13 +183,22 @@ static const char *denoise(Compute *g,Denoise *d,const Exposure *e,V4 *tmp) {
     fprintf(stderr,"trace: denoiser on the GPU, %u passes, %u strips\n",passes,strips);
   return NULL;
 }
+// Off on Windows until we know why an RTX 5090's driver reset there during a test
+// run of this filter (driver 617.24). BLOODSHOT_GPU_DENOISE=1 turns it on.
+#ifdef _WIN32
+static const bool by_default=false;
+#else
+static const bool by_default=true;
+#endif
 // False leaves the plate untouched for the CPU filter. BLOODSHOT_GPU_DENOISE=0
-// always does.
+// always does, and so do software adapters and integrated GPUs, where a pass
+// over a whole plate could take longer than the watchdog allows.
 bool pt_filter_gpu(const Exposure *e,V4 *tmp) {
   const char *want=getenv("BLOODSHOT_GPU_DENOISE");
-  if ((want && !strcmp(want,"0")) || !e->world->c[BS_CAM_DENOISE_PASSES]) return false;
+  if (!(want ? strcmp(want,"0")!=0 : by_default) || !e->world->c[BS_CAM_DENOISE_PASSES]) return false;
   Compute *g=bs_compute();
-  Denoise *d=g->device ? state(g->device) : NULL;
+  if (!g->device || g->software || pt_adapter_is_integrated(g->adapter)) return false;
+  Denoise *d=state(g->device);
   if (!d || d->off) return false;
   const char *err=denoise(g,d,e,tmp);
   if (err) {

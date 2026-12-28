@@ -39,6 +39,7 @@ bool bs_reserve(Compute *gpu,Storage *buf,size_t size,WGPUBufferUsage usage);
 bool bs_upload(Compute *gpu,Storage *buf,const void *bytes,size_t size);
 void bs_push(Compute *gpu);
 bool bs_pop(Compute *gpu);
+bool bs_flush(Compute *gpu,WGPUCommandEncoder *enc);
 bool bs_dispatch(Compute *gpu,WGPUCommandEncoder enc,WGPUComputePipeline pipe,
                  const Binding *args,unsigned count,unsigned nx,unsigned ny,unsigned nz);
 bool bs_dispatch_mask(Compute *gpu,WGPUCommandEncoder enc,WGPUComputePipeline pipe,

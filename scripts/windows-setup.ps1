@@ -621,11 +621,15 @@ function Build-WgpuRays([string]$dest) {
     }
     $saved = @{}
     foreach ($name in $vars.Keys) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
+    # The script reports progress on stderr, which must not count as an error.
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
     try {
         foreach ($name in $vars.Keys) { Set-Item -Path "Env:$name" -Value $vars[$name] }
         & $bash @bashArgs
         if ($LASTEXITCODE -ne 0) { throw "windows-setup: scripts/build-wgpu-native.sh failed (exit $LASTEXITCODE)" }
     } finally {
+        $ErrorActionPreference = $prev
         foreach ($name in $vars.Keys) { Set-OrRemoveEnv $name $saved[$name] ($null -ne $saved[$name]) }
     }
 }
