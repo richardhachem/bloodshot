@@ -5,7 +5,7 @@
 #include "../fuzz.h"
 #include "../reservoir.h"
 #include "../probes.h"
-#include "../mat_ext.h"
+#include "../medium.h"
 
 // Reserve data[0..FuzzWords) for the 32x32x3 LTC sheen LUT so fuzz.wgsl.inc
 // reads the bound table via indexAt() instead of a 12 KiB WGSL const array.
@@ -88,8 +88,8 @@ static const Mips *bound_role(const Maps *m,unsigned j) {
   const Image *image=m->images+j/2;
   return image->active&(1u<<(j%2)) ? &image->role[j%2] : &empty;
 }
-// The tracer has the priorities; say which other extension keeps a scene off it.
-static const char *mat_ext_refusal(const BsMatExt *ext,bool visible) {
+// The tracer has priorities and media; say which other extension keeps a scene off it.
+static const char *mat_ext_refusal(const BsMatExt *ext) {
   if (!ext) return NULL;
   if (ext->present_bits) return "Scene3D Material3D.masks are unsupported on wgpu";
   if (ext->matte_group) return "Scene3D matte_group is unsupported on wgpu";
@@ -98,16 +98,14 @@ static const char *mat_ext_refusal(const BsMatExt *ext,bool visible) {
   if (ext->sheer || ext->fiber_tt || ext->fiber_tint) return "Scene3D Weave sheer and fibers are unsupported on wgpu";
   if (ext->weave_warp || ext->weft_finish || ext->weft_anisotropy!=0.f) return "Scene3D Weave is unsupported on wgpu";
   if (ext->specular_aa!=0.f) return "Scene3D specular_aa is unsupported on wgpu";
-  // pt_mediums_attach clears mask on optically inactive ior==1 null-medium boxes
-  // so they can stay on wgpu; guard any still-visible medium_id defensively.
-  if (visible && ext->medium_id) return "Scene3D Medium3D is unsupported on wgpu";
   return NULL;
 }
 const char *pt_layout(const Exposure *e,size_t storage,bool triangles,Layout *p) {
   const World *w=e->world;
   const Bank *bank=w->bank;
   if (w->spheres) return "Scene3D SphereCloud3D is unsupported on wgpu";
-  if (w->mediums) return "Scene3D Medium3D is unsupported on wgpu";
+  const char *media=pt_media_refusal(w);
+  if (media) return media;
   if (w->alpha) return "Scene3D alpha_map is unsupported on wgpu";
   if (w->holdout) return "Scene3D holdout is unsupported on wgpu";
   if (w->reveal) return "Scene3D PassReveal3D is unsupported on wgpu";
@@ -125,7 +123,7 @@ const char *pt_layout(const Exposure *e,size_t storage,bool triangles,Layout *p)
     if (!mode || strcmp(mode,"wgpu")) return "Scene3D matte AOV is unsupported on wgpu";
   }
   for (unsigned j=0;j<w->count;j++) {
-    const char *err=mat_ext_refusal(w->objects[j].ext,w->objects[j].mask!=0u);
+    const char *err=mat_ext_refusal(w->objects[j].ext);
     if (err) return err;
   }
   if (e->width>65535*8) return "Scene3D width exceeds wgpu dispatch limit";
@@ -368,9 +366,10 @@ const char *pt_pack(Compute *gpu,TraceBuffers *b,const World *w,const Layout *pl
     p->ny.xyz=o->dual.y; p->ny.w=o->pmf;
     p->nz.xyz=o->dual.z; p->nz.w=o->cdf;
     uint8_t prio=pt_obj_prio(o);
-    // Ray masks end at bit 8; MaskAir and MaskPriority explain the rest.
+    // Ray masks end at bit 8; packet.h explains the rest.
     p->mask=o->mask|(uint32_t)prio<<MaskPriority;
     if (o->m.medium.w<=1.f && pt_obj_is_dielectric(o,prio)) p->mask|=MaskAir;
+    if (pt_medium_of_obj(w,o)) p->mask|=o->ext->medium_id<<MaskMedium;
     uint32_t count=o->canopy ? o->canopy->span.count : w->bank->meshes[o->mesh].span.count;
     p->span=count;
     p->light=j<w->light_count || j>=w->count-w->mists ? w->lights[j] : 0;

@@ -25,23 +25,52 @@ fn plate(id:u32,ci:f32)->vec3f {
     let beer=exp(-m.medium.xyz*(m.cone.x/max(1.e-6,ct)));
     return beer*(1.-rho)*(1.-rho)/max(vec3f(1.e-8),1.-rho*rho*beer*beer);
 }
+// The medium a shadow ray starts in, how to track that one, and the key.
+struct Murk { owner:u32, scale:f32, rate:f32, seed:u32, }
 fn visibility(r:Ray,dist:f32,time:f32)->vec3f {
     return visibilityFrom(r,dist,time,0.,0u);
 }
 fn visibilityFrom(r:Ray,dist:f32,time:f32,first:f32,skip:u32)->vec3f {
-    return visibilitySkipped(r,dist,time,first,skip).xyz;
+    return visibilitySkipped(r,dist,time,first,skip,Murk(none,1.,8.,0u)).xyz;
 }
 // W is 1 when the ray stepped through an ignored shadow_group caster, else 0.
-fn visibilitySkipped(r:Ray,dist:f32,time:f32,first:f32,skip:u32)->vec4f {
+fn visibilitySkipped(r:Ray,dist:f32,time:f32,first:f32,skip:u32,murk:Murk)->vec4f {
     let end=dist*(1.-1./262144.);
     var start=first;var trans=vec3f(1);var skipped=0.;
     var solidInst=none;var solidEntry=first;var transHits=0u;
-    var media=MediumStack();
+    var media=MediumStack();var over=false;
+    if(hasVolume && murk.owner!=none && objects[murk.owner].medium.w!=1.) {mediumPush(&media,murk.owner);}
     // A casing or transparent pane may hide a nearer opaque caster.
     let clearShadow=hasGlass && cam.quality.z>0. && cam.history.y==0. && cam.limits.x>0. && cam.reuse.z==0. && cam.quality.y>=4.;
     let mask=select(2u,nearestShadow,skip!=0u || clearShadow || (hasPane && cam.panes!=0u));
     for(var k=0u;k<32u;k++) {
-        let h=traverse(r,time,mask,start,end);
+        var h=Hit(end,vec2f(0),none,none);
+        if(!(hasVolume && over)) {h=traverse(r,time,mask,start,end);}
+        if(hasVolume) {
+            // The top of the stack fills the way to each surface that lets
+            // light in or out, and to the light.
+            var owner=mediumTop(&media);
+            var way=vec2f(solidEntry,end);
+            var fills=owner==none || (mediumId(owner)!=0u && end<.9e5);
+            if(h.id!=none) {
+                fills=false;
+                let o=objects[h.id];
+                let own=skip!=0u && ((u32(o.offset.w)>>1u)&255u)==skip;
+                if(o.finish.w==0. && o.media.w==0. && !own && solidBody(o)) {
+                    let front=dot(face(h,time).normal,r.d)<=0.;
+                    if((u32(o.offset.w)&512u)!=0u && o.lamp.w>0.) {
+                        fills=true;way.y=h.t;
+                        if(owner==none && !front) {owner=h.id;}
+                    } else if(clearShadow && o.optic.z==0. && !front && mediumId(h.id)!=0u) {
+                        fills=true;way=vec2f(start,h.t);owner=h.id;
+                    }
+                }
+            }
+            if(fills) {
+                trans*=volumeShadow(r,way,time,owner,k,murk);
+                if(peak(trans)<=0.) {return vec4f(0);}
+            }
+        }
         if(h.id==none) {return vec4f(trans,skipped);}
         let m=objects[h.id];
         if(skip!=0u && m.finish.w==0. && ((u32(m.offset.w)>>1u)&255u)==skip) {
@@ -57,7 +86,7 @@ fn visibilitySkipped(r:Ray,dist:f32,time:f32,first:f32,skip:u32)->vec4f {
                 trans*=plate(h.id,ci);
                 if(m.lamp.x>0.) {trans*=clearShare(m,r.o+h.t*r.d,ci,0.);}
             }
-        } else if(hasPrio && m.finish.w==0. && (u32(m.offset.w)&512u)!=0u && solidBody(m) && m.media.w==0. && m.lamp.w>0.) {
+        } else if((hasPrio || hasVolume) && m.finish.w==0. && (u32(m.offset.w)&512u)!=0u && solidBody(m) && m.media.w==0. && m.lamp.w>0.) {
             // Follow the same stack as the path, in light.c's order.
             let f=face(h,time);
             let front=dot(f.normal,r.d)<=0.;
@@ -73,11 +102,11 @@ fn visibilitySkipped(r:Ray,dist:f32,time:f32,first:f32,skip:u32)->vec4f {
             }
             var owner=mediumTop(&media);
             if(owner==none && !front) {owner=h.id;}
-            if(owner!=none) {trans*=exp(-objects[owner].medium.xyz*max(0.,h.t-solidEntry));}
+            if(!hasVolume && owner!=none) {trans*=exp(-objects[owner].medium.xyz*max(0.,h.t-solidEntry));}
             mediumStep(&media,h.id,front);
             if(!front && !hidden) {
                 trans*=m.lamp.w;
-                if(peak(m.medium.xyz)<=0.) {trans*=m.base.xyz;}
+                if(peak(m.medium.xyz)<=0. && !(hasVolume && mediumId(h.id)!=0u)) {trans*=m.base.xyz;}
             }
             solidEntry=h.t;
             if(peak(trans)<=0.) {return vec4f(0);}
@@ -121,13 +150,18 @@ fn visibilitySkipped(r:Ray,dist:f32,time:f32,first:f32,skip:u32)->vec4f {
             } else {
                 trans*=1.-f0;
                 if(!(dot(face(h,time).normal,r.d)<=0.)) {
-                    if(peak(m.medium.xyz)>0.) {trans*=exp(-m.medium.xyz*max(0.,h.t-start));}
+                    if(hasVolume && mediumTop(&media)==h.id) {mediumRemove(&media,h.id);solidEntry=h.t;}
+                    if(hasVolume && mediumId(h.id)!=0u) {}
+                    else if(peak(m.medium.xyz)>0.) {trans*=exp(-m.medium.xyz*max(0.,h.t-start));}
                     else {trans*=m.base.xyz;}
                 }
             }
         } else {break;}
         start=h.t+max(1./524288.,h.t/262144.);
-        if(start>=end) {return vec4f(trans,skipped);}
+        if(start>=end) {
+            if(!hasVolume) {return vec4f(trans,skipped);}
+            over=true;
+        }
     }
     return vec4f(0);
 }
@@ -167,7 +201,7 @@ fn terminal(r:Ray,hit:Hit,time:f32,sky:bool,width:f32)->vec4f {
     return vec4f(emitted(hit.id,r.o+r.d*hit.t,-r.d)*lampSpecScale(m),1);
 }
 fn paneLight(r:Ray,time:f32,pitch:f32,walked:f32)->vec4f {
-    if(hasFire || (hasLocal && cam.mists!=0u)) {return vec4f(0);}
+    if(hasFire || (hasLocal && cam.mists!=0u) || (hasVolume && cam.clusters!=0u)) {return vec4f(0);}
     let hit=intersect(r,time,4u,far);
     if(hasLocal && hit.id!=none && cam.fog0.x>0.) {return vec4f(0);}
     let light=terminal(r,hit,time,true,pitch*(walked+hit.t));
@@ -287,7 +321,7 @@ fn panes(start:Segment,time:f32,n:Net,depth:u32,pitch:f32,share:vec3f,exterior:b
 // As in pt_glint, use the next bounce's sample keys for a cover. If the
 // continuation does not terminate on light, discard the probe entirely.
 fn glint(r:Ray,time:f32,n:Net,depth:u32,mask:u32,width:f32,pitch:f32)->vec4f {
-    if(hasFire || (hasLocal && cam.mists!=0u)) {return vec4f(0);}
+    if(hasFire || (hasLocal && cam.mists!=0u) || (hasVolume && cam.clusters!=0u)) {return vec4f(0);}
     let hit=intersect(r,time,mask,far);
     let sky=cam.shutter.z>0.;
     var s=Segment(r,hit,mask,vec3f(1),vec3f(0),0.,vec3f(0));

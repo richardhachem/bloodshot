@@ -243,7 +243,7 @@ fn connect(pick:Candidate,scale:f32,time:f32,key:u32,s:Surface,l:Closure)->Split
         if(h.id!=pick.star) {return Split();}
         vis*=coronaT(objects[pick.star],ray,h.t,key+4u);
     } else {
-        let hit=visibilitySkipped(ray,pick.distance,time,start,pick.skip);
+        let hit=visibilitySkipped(ray,pick.distance,time,start,pick.skip,Murk(none,1.,8.,key));
         vis=hit.xyz;
         skipped=hit.w>0.;
     }
