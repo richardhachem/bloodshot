@@ -575,6 +575,7 @@ const char *pt_raw(Scene *s,Exposure *e) {
   e->has_groups=false;
   const char *err=pt_gpu(s,e,&dispatched);
   if (dispatched) plate_roi_reset(e);
+  e->on_gpu=dispatched;
   if (!err && !dispatched) {
     if (!(e->control&Generic)) pt_specialize(e->world);
     err=pt_bake(e);

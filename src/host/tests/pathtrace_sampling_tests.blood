@@ -70,6 +70,7 @@ test "bloodshot.gpu: Wave 3B two-sample blue Owen net lowers filtered RMSE over 
 }
 
 test "bloodshot.gpu: Wave 3B specialized and all-branches PSOs agree bit for bit and save frame time" {
+    provide { std.sys.SystemEnv, std.sys.SystemProcess } { if ensure_shader_rays_child()? { return } }
     provide { Host, std.sys.Clock.Live, std.sys.SystemStdio, std.sys.SystemEnv } {
         let g = Geometry3D {}
         let panel = g.add(Mesh3D.panel())

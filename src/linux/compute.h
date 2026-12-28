@@ -10,7 +10,7 @@ typedef struct {
   WGPUInstance instance;
   WGPUDevice device;
   WGPUQueue queue;
-  bool software;
+  bool software,queries; // queries: hardware ray queries, with the structures to feed them
   char adapter[256];
   char error[2048];
 } Compute;
@@ -21,7 +21,7 @@ typedef struct {
 } Storage;
 
 typedef struct {
-  WGPUBindGroupEntry entries[6];
+  WGPUBindGroupEntry entries[7];
   unsigned count;
 } Extras;
 typedef struct {
@@ -33,6 +33,7 @@ typedef struct {
 Compute *bs_compute(void);
 WGPUComputePipeline bs_pipeline(Compute *gpu,const WGPUShaderModuleDescriptor *md,const char *entry);
 WGPUComputePipeline bs_wgsl(Compute *gpu,const char *source,const char *entry);
+WGPUComputePipeline bs_wgsl_queries(Compute *gpu,const char *source,const char *entry);
 void bs_release(Storage *buf);
 bool bs_reserve(Compute *gpu,Storage *buf,size_t size,WGPUBufferUsage usage);
 bool bs_upload(Compute *gpu,Storage *buf,const void *bytes,size_t size);
@@ -44,6 +45,9 @@ bool bs_dispatch_mask(Compute *gpu,WGPUCommandEncoder enc,WGPUComputePipeline pi
                       const Binding *args,unsigned mask,unsigned nx,unsigned ny,unsigned nz);
 bool bs_dispatch_inputs(Compute *gpu,WGPUCommandEncoder enc,WGPUComputePipeline pipe,
                         const Binding *args,unsigned mask,const Extras *extra,unsigned nx,unsigned ny,unsigned nz);
+const void *bs_map(Compute *gpu,WGPUCommandEncoder enc,Storage from,Storage staging,size_t n);
+void *bs_map_write(Compute *gpu,Storage *staging,size_t n);
+void bs_unmap(Storage staging);
 bool bs_read(Compute *gpu,WGPUCommandEncoder enc,Storage from,Storage staging,void *result,size_t n);
 bool bs_read_rect(Compute *gpu,WGPUCommandEncoder enc,Storage from,Storage staging,void *result,
                   size_t row_bytes,size_t x_off,size_t y_off,size_t copy_bytes,unsigned rows);

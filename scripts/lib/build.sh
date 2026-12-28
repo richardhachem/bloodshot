@@ -73,6 +73,11 @@ inputs_changed() {
 }
 
 bloodshot_inputs=("$ROOT/workspace.blood" "$ROOT/src" "$ROOT/pkg")
+# Binaries hold the wgpu-native they were compiled against. target/wgpu-cc changes when
+# WGPU_HOME names another copy, and the header changes when that copy is replaced.
+for _input in "$ROOT/target/wgpu-cc" "${WGPU_HOME:-}/include/webgpu/wgpu.h"; do
+  if [[ -f "$_input" ]]; then bloodshot_inputs+=("$_input"); fi
+done
 # Films under src/examples/ never import sibling films, and standalone tools in
 # src/cli/ never import src/examples/, so editing a film only invalidates its
 # own binary while engine, pkg/, and workspace.blood edits still invalidate all

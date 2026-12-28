@@ -17,6 +17,8 @@ param(
     [string]$Packages = '',
     [string]$WgpuVersion = 'v29.0.1.1',
     [string]$WgpuSha256 = '',
+    [string]$WgpuRoot = '',
+    [switch]$RayQuery,
     [switch]$NoPkg,
     [switch]$Force,
     [switch]$SkipVerify
@@ -444,6 +446,7 @@ $WindowsSdkDir = ConvertTo-NativePath $WindowsSdkDir
 $BloodSource   = ConvertTo-NativePath $BloodSource
 $StdStore    = ConvertTo-NativePath $StdStore
 $Packages    = ConvertTo-NativePath $Packages
+$WgpuRoot    = ConvertTo-NativePath $WgpuRoot
 
 # ---------------------------------------------------------------- clang + MSVC
 Step 'Locating Clang, MSVC and the Windows SDK'
@@ -593,14 +596,58 @@ $LibList = @(
 Ok "Windows SDK $sdkv -> $sdkIncBase\$sdkv"
 
 # ----------------------------------------------------------------- wgpu-native
-Step "Installing wgpu-native $WgpuVersion"
-$wgpuZipName = "wgpu-windows-x86_64-msvc-release-$WgpuVersion.zip"
-$wgpuZip = Join-Path $Dl $wgpuZipName
-$wgpuUrl = "https://github.com/gfx-rs/wgpu-native/releases/download/$WgpuVersion/wgpu-windows-x86_64-msvc-release.zip"
-Get-VerifiedArchive $wgpuUrl $wgpuZip $WgpuSha256 $wgpuZipName
-$wgpuX = Join-Path $Dl "wgpu-$WgpuVersion"
-if ($Force -or -not (Test-Path -LiteralPath (Join-Path $wgpuX 'include\webgpu\webgpu.h'))) {
-    Expand-WithTar $wgpuZip $wgpuX
+# -RayQuery builds a wgpu-native that can use ray tracing hardware, or -WgpuRoot takes
+# one built before. Without either, setup installs the stock release.
+function Build-WgpuRays([string]$dest) {
+    $bash = Find-First @(
+        $env:BLOOD_BASH,
+        $(if ($Cygpath) { Join-Path (Split-Path -Parent $Cygpath) '..\..\bin\bash.exe' })
+    )
+    if (-not $bash) { throw 'windows-setup: -RayQuery needs Git Bash (set BLOOD_BASH to its bash.exe)' }
+    if (-not (Test-Path -LiteralPath (Join-Path $clangBin 'libclang.dll'))) {
+        throw "windows-setup: -RayQuery needs libclang.dll in $clangBin"
+    }
+    $script = ConvertTo-PosixPath (Join-Path $Root 'scripts\build-wgpu-native.sh')
+    $bashArgs = @('--noprofile', '--norc', $script)
+    if ($Force) { $bashArgs += '--force' }
+    $bashArgs += (ConvertTo-PosixPath $dest)
+    # Rust links with the same linker, MSVC and SDK as the rest of this checkout.
+    $vars = @{
+        INCLUDE       = $IncludeList
+        LIB           = $LibList
+        LIBCLANG_PATH = $clangBin
+        TMPDIR        = ConvertTo-PosixPath $Dl
+        CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = $lldLink
+    }
+    $saved = @{}
+    foreach ($name in $vars.Keys) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
+    try {
+        foreach ($name in $vars.Keys) { Set-Item -Path "Env:$name" -Value $vars[$name] }
+        & $bash @bashArgs
+        if ($LASTEXITCODE -ne 0) { throw "windows-setup: scripts/build-wgpu-native.sh failed (exit $LASTEXITCODE)" }
+    } finally {
+        foreach ($name in $vars.Keys) { Set-OrRemoveEnv $name $saved[$name] ($null -ne $saved[$name]) }
+    }
+}
+
+if ($RayQuery -and [string]::IsNullOrWhiteSpace($WgpuRoot)) {
+    Step 'Building wgpu-native with ray queries'
+    $WgpuRoot = Join-Path $Dl 'wgpu-rays'
+    Build-WgpuRays $WgpuRoot
+}
+if (-not [string]::IsNullOrWhiteSpace($WgpuRoot)) {
+    Step "Installing wgpu-native from $WgpuRoot"
+    $wgpuX = $WgpuRoot
+} else {
+    Step "Installing wgpu-native $WgpuVersion"
+    $wgpuZipName = "wgpu-windows-x86_64-msvc-release-$WgpuVersion.zip"
+    $wgpuZip = Join-Path $Dl $wgpuZipName
+    $wgpuUrl = "https://github.com/gfx-rs/wgpu-native/releases/download/$WgpuVersion/wgpu-windows-x86_64-msvc-release.zip"
+    Get-VerifiedArchive $wgpuUrl $wgpuZip $WgpuSha256 $wgpuZipName
+    $wgpuX = Join-Path $Dl "wgpu-$WgpuVersion"
+    if ($Force -or -not (Test-Path -LiteralPath (Join-Path $wgpuX 'include\webgpu\webgpu.h'))) {
+        Expand-WithTar $wgpuZip $wgpuX
+    }
 }
 New-Item -ItemType Directory -Force -Path (Join-Path $Inc 'webgpu') | Out-Null
 Copy-File (Join-Path $wgpuX 'include\webgpu\webgpu.h') (Join-Path $Inc 'webgpu\webgpu.h')
@@ -609,6 +656,8 @@ Copy-File (Join-Path $wgpuX 'lib\wgpu_native.dll.lib')  (Join-Path $Lib 'wgpu_na
 Copy-File (Join-Path $wgpuX 'lib\wgpu_native.dll')      (Join-Path $Bin 'wgpu_native.dll')
 $hdr = [System.IO.File]::ReadAllText((Join-Path $Inc 'webgpu\webgpu.h'), $Utf8NoBom)
 if ($hdr -notmatch 'wgpuCreateInstance') { throw 'windows-setup: webgpu.h does not look like a wgpu-native header' }
+$hdr = [System.IO.File]::ReadAllText((Join-Path $Inc 'webgpu\wgpu.h'), $Utf8NoBom)
+if ($WgpuRoot -and $hdr -notmatch 'WGPU_NATIVE_ACCELERATION_STRUCTURES') { Warn "$WgpuRoot has no ray queries" }
 Ok "headers -> $Inc\webgpu, import lib -> $Lib\wgpu_native.lib, dll -> $Bin\wgpu_native.dll"
 
 # --------------------------------------------------------------------- ffmpeg

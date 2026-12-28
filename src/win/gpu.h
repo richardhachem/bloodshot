@@ -55,7 +55,7 @@ typedef struct {
   uint64_t pad_len;
   uint32_t w, h;
   unsigned owner;
-  bool software, fxc, logged;
+  bool software, fxc, queries, logged; // queries: hardware ray queries, for Compute
   char adapter[256];
 } WinBridge;
 static _Thread_local WinBridge win = {.owner = UINT_MAX};
@@ -332,14 +332,30 @@ static void win_log_adapter(void) {
     fprintf(stderr, "compute: %s\n", win.adapter);
   }
 }
-static bool win_open_device(WinCandidate *c, char *err, size_t err_cap) {
+// Vulkan only: win_create_instance holds DXC at shader model 6.0, and ray queries
+// need 6.5. BLOODSHOT_RAY_QUERY=0 keeps the compute shader's own traversal.
+static bool win_rays(const WinCandidate *c) {
+#ifdef WGPU_NATIVE_ACCELERATION_STRUCTURES
+  const char *want = getenv("BLOODSHOT_RAY_QUERY");
+  return c->backend == WGPUBackendType_Vulkan && !c->software && !(want && !strcmp(want, "0")) &&
+         wgpuAdapterHasFeature(c->adapter, (WGPUFeatureName)WGPUNativeFeature_RayQuery);
+#else
+  (void)c;
+  return false;
+#endif
+}
+static WGPUDevice win_request_device(const WinCandidate *c, bool rays, char *err, size_t err_cap) {
   WinRequest *r = calloc(1, sizeof *r);
   if (!r) {
     bs_err_set(err, err_cap, "cannot allocate a wgpu-native device request");
-    win_candidate_release(c);
-    return false;
+    return NULL;
   }
   WGPUDeviceDescriptor descriptor = WGPU_DEVICE_DESCRIPTOR_INIT;
+  const WGPUFeatureName feature = (WGPUFeatureName)WGPUNativeFeature_RayQuery;
+  if (rays) {
+    descriptor.requiredFeatures = &feature;
+    descriptor.requiredFeatureCount = 1;
+  }
   descriptor.deviceLostCallbackInfo.mode = WGPUCallbackMode_AllowProcessEvents;
   descriptor.deviceLostCallbackInfo.callback = win_lost;
   descriptor.uncapturedErrorCallbackInfo.callback = win_uncaptured;
@@ -348,22 +364,30 @@ static bool win_open_device(WinCandidate *c, char *err, size_t err_cap) {
   callback.callback = win_device_done;
   callback.userdata1 = r;
   wgpuAdapterRequestDevice(c->adapter, &descriptor, callback);
-  bool ok = win_wait(c->instance, NULL, r, false);
-  wgpuAdapterRelease(c->adapter);
-  c->adapter = NULL;
-  if (!ok) {
+  if (!win_wait(c->instance, NULL, r, false)) {
     bs_err_set(err, err_cap, "timed out waiting for a wgpu-native device");
-    win_candidate_release(c);
-    return false;
+    return NULL;
   }
   WGPUDevice device = r->device;
-  if (!device) {
+  if (!device)
     bs_err_set(err, err_cap, r->error[0] ? r->error : "cannot create a wgpu-native device");
-    free(r);
+  free(r);
+  return device;
+}
+static bool win_open_device(WinCandidate *c, char *err, size_t err_cap) {
+  bool rays = win_rays(c);
+  WGPUDevice device = win_request_device(c, rays, err, err_cap);
+  // The canvas needs this device too, so never lose it over ray queries.
+  if (!device && rays) {
+    rays = false;
+    device = win_request_device(c, false, err, err_cap);
+  }
+  wgpuAdapterRelease(c->adapter);
+  c->adapter = NULL;
+  if (!device) {
     win_candidate_release(c);
     return false;
   }
-  free(r);
   WGPUQueue queue = wgpuDeviceGetQueue(device);
   if (!queue) {
     wgpuDeviceRelease(device);
@@ -377,6 +401,7 @@ static bool win_open_device(WinCandidate *c, char *err, size_t err_cap) {
   win.queue = queue;
   win.software = c->software;
   win.fxc = c->backend == WGPUBackendType_D3D12 && !c->dxc;
+  win.queries = rays;
   memcpy(win.adapter, c->label, sizeof win.adapter);
   win.logged = false;
   win_log_adapter();
@@ -443,7 +468,7 @@ static bool win_ensure(void) {
 }
 // Borrowed by win/custom.c to populate Compute on the canvas queue.
 bool bs_win_wgpu_borrow(WGPUInstance *instance, WGPUDevice *device, WGPUQueue *queue,
-                        bool *software, char *adapter, size_t adapter_cap,
+                        bool *software, bool *queries, char *adapter, size_t adapter_cap,
                         char *error, size_t error_cap) {
   if (!win_ensure()) {
     if (error && error_cap)
@@ -458,12 +483,13 @@ bool bs_win_wgpu_borrow(WGPUInstance *instance, WGPUDevice *device, WGPUQueue *q
   // software to Compute so BLOODSHOT_TRACE=auto falls back cleanly to CPU while
   // keeping win.device available for 2D canvas passes and stamps.
   if (software) *software = win.software || win.fxc;
+  if (queries) *queries = win.queries;
   if (adapter && adapter_cap) bs_err_set(adapter, adapter_cap, win.adapter);
   return true;
 }
 // Borrowed by callers that only need the device and queue.
 bool bs_win_wgpu(WGPUDevice *device, WGPUQueue *queue) {
-  return bs_win_wgpu_borrow(NULL, device, queue, NULL, NULL, 0, NULL, 0);
+  return bs_win_wgpu_borrow(NULL, device, queue, NULL, NULL, NULL, 0, NULL, 0);
 }
 static void win_release_frame(void) {
   if (win.texture)

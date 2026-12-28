@@ -12,4 +12,5 @@ scripts/**/*.sh text eol=lf
 *.c text eol=lf
 *.m text eol=lf
 *.ps1 text eol=lf
+*.patch text eol=lf -whitespace
 scripts/bloodshot.cmd text eol=crlf

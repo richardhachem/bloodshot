@@ -11,14 +11,20 @@ typedef struct {
   size_t base,offset,nn,nw;
   V eye;
 } Stream;
-static void emit(Stream *s,const Tree *tree,unsigned i,const Bank *bank,const Span *span) {
+// `moving` keeps only the draws that hardware ray queries leave out, and
+// drops the subtrees where nothing remains.
+static void emit(Stream *s,const Tree *tree,unsigned i,const Bank *bank,const Span *span,const World *moving) {
+  size_t mark=s->nn;
   Node n=tree->nodes[i],*dst=s->nodes+s->nn++;
   *dst=n;
   if (n.count) {
-    dst->start=s->offset+s->nw;
-    s->words[s->nw++]=n.count;
+    size_t head=s->nw++;
+    dst->start=s->offset+head;
+    uint32_t kept=0;
     for (size_t k=n.start;k<n.start+n.count;k++) {
       unsigned id=tree->order[k];
+      if (moving && pt_still(moving,moving->objects+id)) continue;
+      kept++;
       if (span) {
         const uint32_t *ix=bank->indices+span->index+3*id;
         for (int j=0;j<3;j++)
@@ -26,6 +32,8 @@ static void emit(Stream *s,const Tree *tree,unsigned i,const Bank *bank,const Sp
       }
       s->words[s->nw++]=id;
     }
+    s->words[head]=kept;
+    if (!kept) { s->nw=head; s->nn=mark; return; }
   } else {
     dst->start=UINT32_MAX;
     // Bias the stackless order towards the primary rays. Camera-
@@ -38,21 +46,28 @@ static void emit(Stream *s,const Tree *tree,unsigned i,const Bank *bank,const Sp
       V db=vmax(rgb(0),vmax(b.min-s->eye,s->eye-b.max));
       r=dot(db,db)<dot(da,da);
     }
-    emit(s,tree,n.start+r,bank,span);
-    emit(s,tree,n.start+1-r,bank,span);
+    emit(s,tree,n.start+r,bank,span,moving);
+    emit(s,tree,n.start+1-r,bank,span,moving);
+    if (s->nn==mark+1) { s->nn=mark; return; }
   }
   dst->count=s->base+s->nn;
 }
-static void append(Stream *s,const Tree *tree,const Bank *bank,const Span *span) {
+static void append(Stream *s,const Tree *tree,const Bank *bank,const Span *span,const World *moving) {
   size_t first=s->nn;
-  emit(s,tree,0,bank,span);
+  emit(s,tree,0,bank,span,moving);
   for (size_t j=first;j<s->nn;j++)
     if (s->nodes[j].count==s->base+s->nn) s->nodes[j].count=UINT32_MAX;
 }
 // Each binary SAH has (nodes + 1) / 2 leaves, each with one length word.
 static void size_mesh(Layout *p,const Mesh *m) {
   p->nodes+=m->tree.used;
-  p->words+=(m->tree.used+1ull)/2+4ull*(m->span.length/3);
+  p->words+=(m->tree.used+1ull)/2+(p->triangles ? 7ull : 4ull)*(m->span.length/3);
+}
+// A ray query reports a triangle by its position in the mesh, not in a leaf.
+static void triangles(Stream *s,const Bank *bank,const Span *span) {
+  const uint32_t *ix=bank->indices+span->index;
+  for (uint32_t k=0;k<span->length/3*3;k++)
+    s->words[s->nw++]=span->start+ix[k];
 }
 static size_t aligned(size_t n) { return (n+3)&~(size_t)3; }
 static size_t tile_bytes(const Exposure *e,unsigned rows) {
@@ -75,7 +90,7 @@ static bool mat_ext_active(const BsMatExt *ext,bool visible) {
                  ext->weave_warp || ext->weft_finish || ext->weft_anisotropy!=0.f ||
                  ext->specular_aa!=0.f || ext->sheer || ext->fiber_tt || ext->fiber_tint);
 }
-const char *pt_layout(const Exposure *e,Layout *p) {
+const char *pt_layout(const Exposure *e,bool triangles,Layout *p) {
   const World *w=e->world;
   const Bank *bank=w->bank;
   if (w->spheres) return "Scene3D SphereCloud3D is unsupported on wgpu";
@@ -98,7 +113,7 @@ const char *pt_layout(const Exposure *e,Layout *p) {
       return "Scene3D MatExt is unsupported on wgpu";
   if (e->width>65535*8) return "Scene3D width exceeds wgpu dispatch limit";
   if (w->count*sizeof(DrawPacket)>BS_STORAGE_LIMIT) return "Scene3D draws exceed a 128 MiB wgpu binding";
-  *p=(Layout){.vertices=bank->packed_nv/8};
+  *p=(Layout){.vertices=bank->packed_nv/8,.triangles=triangles};
   // Align the final BLAS as well as the end of the bank. If a pose
   // replaces it, its first leaf never shares a texel with the prefix.
   size_t last=bank->ns/4-1;
@@ -161,15 +176,16 @@ static const char *hierarchy(Compute *g,TraceBuffers *b,const World *w,const Lay
   // indices and mesh ranges) with new pose, or full replacement. The
   // prefix stamp is the version at its last change. The device may have
   // missed host versions due to validation failures or CPU exposures.
-  bool replace=b->bank_version<bank->prefix || p->paged!=(b->nodes.view!=NULL) ||
+  bool replace=b->bank_version<bank->prefix || p->paged!=(b->nodes.view!=NULL) || p->triangles!=b->triangles ||
                nodes>b->nodes.capacity || words>b->indices.capacity || vertices>b->vertices.capacity;
   size_t first=replace ? 0 : b->bank_version==bank->version ? meshes : meshes-1;
   Stream s={.eye=load3(w->c)};
   if (replace) {
     b->bank_version=0;
-    uint32_t *roots=realloc(b->roots,meshes*4);
+    uint32_t *roots=realloc(b->roots,meshes*8);
     if (!roots) return "cannot allocate mesh roots";
     b->roots=roots;
+    b->triangles=p->triangles;
     const Mesh *last=bank->meshes+meshes-1;
     size_t n=last->span.length/3;
     if (n && n<=512 && meshes>1) {
@@ -183,7 +199,7 @@ static const char *hierarchy(Compute *g,TraceBuffers *b,const World *w,const Lay
     s.base=b->node_count;
     s.offset=b->index_count;
   } else {
-    s.base=b->roots[first];
+    s.base=b->roots[2*first];
     s.offset=b->pose_word;
   }
   s.nodes=malloc((p->nodes-s.base)*sizeof(Node));
@@ -202,8 +218,10 @@ static const char *hierarchy(Compute *g,TraceBuffers *b,const World *w,const Lay
         s.nw=aligned(s.nw);
         b->pose_word=s.offset+s.nw;
       }
-      b->roots[j]=s.base+s.nn;
-      if (mesh->tree.used) append(&s,&mesh->tree,bank,&mesh->span);
+      b->roots[2*j]=s.base+s.nn;
+      if (mesh->tree.used) append(&s,&mesh->tree,bank,&mesh->span,NULL);
+      b->roots[2*j+1]=s.offset+s.nw;
+      if (p->triangles) triangles(&s,bank,&mesh->span);
     }
     b->node_count=s.base+s.nn;
     s.nw=aligned(s.nw);
@@ -213,19 +231,20 @@ static const char *hierarchy(Compute *g,TraceBuffers *b,const World *w,const Lay
   for (unsigned j=0;j<w->count;j++) {
     const Object *o=w->objects+j;
     const Mesh *mesh=o->canopy;
-    if (!mesh) { draws[j].mesh=b->roots[o->mesh]; continue; }
+    if (!mesh) { draws[j].mesh=b->roots[2*o->mesh+(p->triangles && pt_still(w,o))]; continue; }
     // Instances can share a rest mesh but not a pose: move both endpoints
     // together and use absolute indices just like any other swept BLAS.
     draws[j].mesh=s.base+s.nn;
     Span span=mesh->span;
     size_t count=2ull*(span.count&CountMask);
     span.start=next;
-    append(&s,&mesh->tree,bank,&span);
+    append(&s,&mesh->tree,bank,&span,NULL);
     pt_write(g,&b->vertices,next*32,mesh->posed,count*32);
     next+=count;
   }
   batch->top=s.base+s.nn;
-  append(&s,&w->tree,bank,NULL);
+  append(&s,&w->tree,bank,NULL,p->triangles ? w : NULL);
+  if (batch->top==s.base+s.nn) batch->top=UINT32_MAX;
   pt_write(g,&b->nodes,s.base*sizeof(Node),s.nodes,s.nn*sizeof(Node));
   free(s.nodes);
   pt_write(g,&b->indices,s.offset*4,s.words,aligned(s.nw)*4);

@@ -16,14 +16,18 @@ typedef struct {
   WGPUSampler sampler;
   unsigned width,height,depth;
 } Volume;
+typedef struct Query Query;
 typedef struct TraceBuffers {
   Volume volume;
+  Query *query;
   Storage batch,objects,result,read,aux;
   Table nodes,indices,vertices,atlas;
   uint64_t bank_version,maps_version;
   int sky;
+  // Two words per mesh: its root node, then its first triangle (see append).
   uint32_t *roots;
   size_t node_count,index_count,pose_word;
+  bool triangles;
 } TraceBuffers;
 
 // Exact counts include the cached prefix and each posed mesh instance.
@@ -31,7 +35,8 @@ typedef struct TraceBuffers {
 typedef struct {
   size_t nodes,words,vertices,sky,texels;
   unsigned rows;
-  bool paged;
+  // `triangles` adds the vertex triples that hardware ray queries look up.
+  bool paged,triangles;
 } Layout;
 
 // film.wgsl.inc. Chunks use aligned uniform offsets, not queue writes to
@@ -68,6 +73,10 @@ void pt_write(Compute *g,Table *table,size_t offset,const void *data,size_t byte
 size_t pt_clusters(const World *w,Batch *batch);
 const char *pt_volume(Compute *g,TraceBuffers *b,const World *w,Batch *packet,Extras *extra);
 size_t pt_tile(const Exposure *e,Batch *batch);
-const char *pt_layout(const Exposure *e,Layout *plan);
+const char *pt_layout(const Exposure *e,bool triangles,Layout *plan);
+bool pt_still(const World *w,const Object *o);
+bool pt_queryable(const World *w);
+void pt_query_clear(TraceBuffers *b);
+const char *pt_query(Compute *g,TraceBuffers *b,const World *w,Extras *extra);
 const char *pt_pack(Compute *gpu,TraceBuffers *b,const World *w,const Layout *plan,Batch *batch);
 #pragma GCC visibility pop

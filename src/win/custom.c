@@ -7,8 +7,8 @@
 #include <windows.h>
 
 extern bool bs_win_wgpu_borrow(WGPUInstance *instance, WGPUDevice *device,
-                               WGPUQueue *queue, bool *software, char *adapter,
-                               size_t adapter_cap, char *error,
+                               WGPUQueue *queue, bool *software, bool *queries,
+                               char *adapter, size_t adapter_cap, char *error,
                                size_t error_cap);
 
 Compute *bs_compute(void) {
@@ -20,7 +20,7 @@ Compute *bs_compute(void) {
   g = (Compute){.software = true};
   char reason[1024] = {0};
   if (!bs_win_wgpu_borrow(&g.instance, &g.device, &g.queue, &g.software,
-                          g.adapter, sizeof g.adapter, reason, sizeof reason) ||
+                          &g.queries, g.adapter, sizeof g.adapter, reason, sizeof reason) ||
       !g.device || !g.queue) {
     g = (Compute){.software = true};
     snprintf(g.error, sizeof g.error, "%s",
