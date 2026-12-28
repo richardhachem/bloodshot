@@ -336,8 +336,13 @@ fn roughDielectric(id:u32,s:Surface,inDir:vec3f,eta:f32,trRough:f32,depth:u32,
     if(!(peak(scale)>0.)) {return RoughDiel();}
     return RoughDiel(true,!doReflect,isTir,outDir,scale);
 }
-// 8-slot equal-priority nested dielectric stack (mirrors mat_ext.h for prio == 0;
-// non-zero dielectric_priority lives in MatExt and routes to the CPU tracer).
+// Nested dielectrics, sorted by dielectric_priority as in mat_ext.h.
+// packet.c puts the priority in the top byte of the draw mask.
+fn priority(obj:u32)->u32 {return objects[obj].mask>>24u;}
+// A tagged solid of index 1 (an air bubble) also has a boundary.
+fn solidBody(m:Object)->bool {
+    return hasGlass && (m.medium.w>1. || (hasPrio && (m.mask&maskAir)!=0u));
+}
 struct MediumStack { id:array<u32,8>, n:u32, }
 fn mediumTop(st:ptr<function,MediumStack>)->u32 {
     if((*st).n==0u) {return none;}
@@ -354,6 +359,21 @@ fn mediumHas(st:ptr<function,MediumStack>,obj:u32)->bool {
 fn mediumPush(st:ptr<function,MediumStack>,obj:u32) {
     if(mediumHas(st,obj)) {return;}
     let n=(*st).n;
+    if(hasPrio) {
+        let prio=priority(obj);
+        var pos=n;
+        while(pos>0u && priority((*st).id[pos-1u])>prio) {pos--;}
+        if(n<8u) {
+            for(var j=n;j>pos;j--) {(*st).id[j]=(*st).id[j-1u];}
+            (*st).id[pos]=obj;
+            (*st).n=n+1u;
+        } else if(pos==0u) {return;}
+        else if(prio>priority((*st).id[0])) {
+            for(var j=0u;j+1u<pos;j++) {(*st).id[j]=(*st).id[j+1u];}
+            (*st).id[pos-1u]=obj;
+        } else {(*st).id[7u]=obj;}
+        return;
+    }
     if(n<8u) {(*st).id[n]=obj;(*st).n=n+1u;}
     else {(*st).id[7u]=obj;}
 }
@@ -384,6 +404,14 @@ fn mediumAfterRemove(st:ptr<function,MediumStack>,obj:u32)->u32 {
     }
     return mediumTop(st);
 }
+// The solid with the higher priority owns the overlap: the ray passes the
+// other one's surface unbent.
+fn falseBoundary(st:ptr<function,MediumStack>,obj:u32,entering:bool)->bool {
+    let top=mediumTop(st);
+    if(top==none) {return false;}
+    if(entering) {return hasPrio && priority(obj)<priority(top);}
+    return top!=obj;
+}
 fn mediumStep(st:ptr<function,MediumStack>,obj:u32,entering:bool)->u32 {
     if(entering) {mediumPush(st,obj);} else {mediumRemove(st,obj);}
     return mediumTop(st);
@@ -397,6 +425,7 @@ fn mediumEta(st:ptr<function,MediumStack>,hitId:u32,ior:f32,entering:bool,lambda
     let cur=mediumTop(st);
     if(entering) {
         if(cur==none) {return 1./ior;}
+        if(hasPrio && priority(hitId)<priority(cur)) {return 1.;}
         let nFrom=mediumIor(cur,lambda);
         return select(nFrom/ior,1.,nFrom==ior);
     }

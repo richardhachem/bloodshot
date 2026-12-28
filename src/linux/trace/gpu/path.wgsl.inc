@@ -24,6 +24,13 @@ fn filterGlossyAlpha(prev:f32,lobeAlpha:f32,fg:f32)->f32 {
     return max(prev,clamp(lobeAlpha*k,0.,1.));
 }
 
+// What a walk through Medium3D reads and changes. After it, `event` is 0 at the
+// next surface, 1 after scattering and 2 where the path ends.
+struct VolumePath {
+    r:Ray, weight:vec3f, sum:vec3f, veil:vec3f,
+    width:f32, spread:f32, minAlpha:f32, pdf:f32, fogOp:f32,
+    mask:u32, scatters:u32, maxDepth:u32, event:u32,
+}
 fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
     var n=n0;
     var sample=Sample(vec3f(0),vec3f(0),none,vec4f(0,0,0,60000),vec4f(1,1,1,-1),0.,0.,vec3f(0),vec3f(0),vec3f(0),vec2f(1,0));
@@ -44,6 +51,7 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
     var inside=none;
     var media=MediumStack();
     var thinCross=0u;
+    var scatters=0u;
     var lambda=0.;
     var caustic=false;
     var receiver=false;
@@ -63,7 +71,7 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
         r=splitRay;weight=splitWeight;mask=splitMask;width=splitWidth;
         spread=2.*lens0.slope/f32(cam.size.y);minAlpha=0.;pdf=0.;lastDist=0.;lambda=0.;start=0.;
         lastGloss=vec3f(1);fireShare=vec3f(1);fogDist=0.;fogOp=0.;
-        inside=none;media=MediumStack();thinCross=0u;
+        inside=none;media=MediumStack();thinCross=0u;scatters=0u;
         caustic=false;receiver=false;fogPath=false;
         maxDepth=u32(cam.quality.y);n=Net(n0.seed^0x5bd1e995u,n0.sample);
     }
@@ -98,6 +106,22 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
             pdf=tail.pdf;
             if(hasMedia && depth==0u) {sample.vol+=tail.vol;}
             if(depth==0u && mask==4u) {sample.id=paneImage;lastGloss=vec3f(1);}
+        }
+        let within=hasVolume && inside!=none && mediumId(inside)!=0u;
+        if(hasVolume && ((within && hit.id!=none) || (inside==none && cam.clusters!=0u))) {
+            if(within && branch==0u && depth==1u) {sample.second=hit.t;}
+            var v=VolumePath(r,weight,sample.light,sample.vol,width,spread,minAlpha,pdf,fogOp,mask,scatters,maxDepth,0u);
+            walkVolume(&v,inside,hit.t,time,n,key,depth==0u,terminal);
+            weight=v.weight;sample.light=v.sum;fogOp=v.fogOp;
+            if(hasMedia) {sample.vol=v.veil;}
+            if(v.event==2u) {break;}
+            if(v.event==1u) {
+                r=v.r;width=v.width;spread=v.spread;minAlpha=v.minAlpha;pdf=v.pdf;mask=v.mask;
+                scatters=v.scatters;maxDepth=v.maxDepth;
+                lastDist=0.;lastGloss=vec3f(0);
+                fogPath=false;receiver=false;caustic=false;
+                continue;
+            }
         }
         if(hasMedia && depth==0u && mask==1u) {sample.trans=weight;}
         if(hit.id==none) {
@@ -137,7 +161,7 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
             fogDist+=hit.t;
         }
         let m=objects[hit.id];
-        if(hasGlass && inside!=none) {
+        if(hasGlass && inside!=none && !(hasVolume && mediumId(inside)!=0u)) {
             let medium=objects[inside];
             var flight=hit.t;
             let sigmaA=medium.medium.xyz;let sigmaS=medium.scatter.xyz;
@@ -234,13 +258,15 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
         var frame=lens0.axes;
         if(depth>0u) {frame=basis(r.d);}
         var s=surface(hit,r,time,width,frame,depth==0u && mask==1u,depth<2u);
-        if(hasGlass && m.medium.w>1. && m.media.w==0. && !s.front && media.n>0u && media.id[media.n-1u]!=hit.id) {
-            inside=mediumStep(&media,hit.id,false);
+        let solid=solidBody(m);
+        if(solid && m.media.w==0. && falseBoundary(&media,hit.id,s.front)) {
+            inside=mediumStep(&media,hit.id,s.front);
+            if(pdf>0.) {lastDist+=hit.t;}
             if(thinCross<16u) {thinCross++;maxDepth++;}
             r=Ray(offset(s.point,-s.geometric),r.d);
             continue;
         }
-        if(m.medium.w<=1. && !(hasFiber && s.strand.y!=0.)) {
+        if(!solid && m.medium.w<=1. && !(hasFiber && s.strand.y!=0.)) {
             let vn=validReflection(s.geometric,-r.d,s.axes[2]);
             s.axes=tangent(vn,s.axes[0],s.axes[1]);
             if(hasMaps && m.scatter.w>0.) {
@@ -272,8 +298,9 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
         // Remap the residual interval before the next lottery, as in
         // integrate.c. An unconditioned re-test can kill *all* dark paths.
         var residual=draw(n,key+11u);
-        let clear=select(0.,m.lamp.w,hasGlass && m.medium.w>1.);
-        let glass=hasGlass && m.medium.w>1. && (clear>=1. || (!s.front && inside!=none) || mediumHas(&media,hit.id) || residual<clear);
+        var clear=select(0.,m.lamp.w,solid);
+        if(hasVolume && solid && s.front) {clear*=volumeFrost(hit.id,s.point,s.geometric,time);}
+        let glass=solid && (clear>=1. || (!s.front && inside!=none) || mediumHas(&media,hit.id) || residual<clear);
         if(depth==0u) {
             sample.normalZ=vec4f(s.axes[2],sample.normalZ.w);
             var ga=s.base;
