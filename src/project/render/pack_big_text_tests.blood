@@ -1,0 +1,22 @@
+/// Large text on Windows: glyphs over 256 px never reach the DirectWrite atlas,
+/// so one line draws as outlines and larger multi-line text is an error.
+namespace bloodshot
+
+priv fn big_text_pack(size: i64, text: str, extra: str) -> PJson fails { ProjError } {
+    let source = proj_parse_json("{\"type\":\"text\",\"text\":\"$text\",\"size\":$size$extra}")?
+    proj_pack_source_json(source, "media.t")?
+}
+
+test "project.pack: large single-line text draws as outlines on Windows only" {
+    let windows = std.os.target_os() == 2u8
+    assert !pjson_has(big_text_pack(200, "T", "")?, "glyph")
+    assert pjson_has(big_text_pack(400, "T", "")?, "glyph") == windows
+    assert pjson_has(big_text_pack(400, "T", ",\"tracking_em\":0")?, "glyph") == windows
+    assert pjson_has(big_text_pack(64, "T", ",\"tracking_em\":0.1")?, "glyph")
+}
+
+test "project.pack: large multi-line text fails on Windows instead of vanishing" {
+    let _ = big_text_pack(256, "A\\nB", "")?
+    let packed = try { big_text_pack(400, "A\\nB", "")? } catch { _ => PJson.Null }
+    assert pjson_has(packed, "generator") == (std.os.target_os() != 2u8)
+}

@@ -334,6 +334,23 @@ priv fn proj_pack_source_json(gen: PJson, field: str) -> PJson fails { ProjError
             has_spec = true
         }
     }
+    // The Windows glyph atlas stores nothing for a glyph over 256 px, so big
+    // letters vanish. Draw one line as outlines and refuse what cannot switch.
+    if !has_spec && !pjson_has(gen, "text_path") && std.os.target_os() == 2u8 {
+        let em = pjson_as_f64(pjson_get(gen, "size") ?? PJson.Int(64)) ?? 0.0
+        let one_line = !(pjson_get_str(gen, "text") ?? "").contains("\n")
+        proj_require(one_line || em <= 256.0, "$field.size",
+                     "Windows draws multi-line text up to 256; use one clip per line for larger text")?
+        if one_line && em > 200.0 {
+            let still: Vec<PJsonEntry> = []
+            pjson_obj_push(mut still, "opacity", PJson.Int(1))
+            let outlined = pjson_with_field(pjson_clone(gen), "animator", PJson.Obj(move still))
+            if proj_pack_glyph_json(outlined, field)? is .Some(s) {
+                spec_json = s
+                has_spec = true
+            }
+        }
+    }
     if pjson_has(gen, "text_path") {
         let _ = proj_identifier(pjson_get(gen, "text_path") ?? PJson.Null, "$field.text_path")?
         let po_v = pjson_get(gen, "path_offset") ?? PJson.Int(0)
