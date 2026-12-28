@@ -96,6 +96,7 @@ priv fn write_rgba_png(
 }
 
 /// Uploads tightly-packed RGBA8 pixels (`w x h`) into a 1x headless Metal shell and saves a PNG atomically.
+/// The Windows shell saves its target without dividing by alpha, so translucent pixels are encoded here.
 priv fn write_rgba_png_window(
     rgba: [u8],
     w: u64,
@@ -103,6 +104,10 @@ priv fn write_rgba_png_window(
     theme: ui.tokens.Theme,
     out_path: str,
 ) needs { std.sys.Fs, ui.WindowHost } fails { Error } {
+    if std.os.target_os() == 2u8 && has_translucent_px(rgba) {
+        write_staged_png_bytes(measure.encode_png_rgba(w.to_u32(), h.to_u32(), rgba), out_path, "PNG")?
+        return
+    }
     let tmp = staged_png_path(out_path, "PNG")?
     let sh = ui.Window.open(w.to_f32(), h.to_f32(), "PNG Export", theme, ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
     if sh.host_handle() == 0 {
@@ -126,6 +131,13 @@ priv fn write_rgba_png_window(
     let _ = sh.flush_offscreen(empty_bytes.view_of(), ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Open }, false)
     let saved = sh.screenshot(tmp)
     publish_staged_png(saved, tmp, out_path, "PNG")?
+}
+
+priv fn has_translucent_px(rgba: [u8]) -> bool {
+    for i in 0..(rgba.len / 4) {
+        if rgba[i * 4 + 3] != 255u8 { return true }
+    }
+    false
 }
 
 /// Metal stores sRGB(linear * alpha). Dividing the encoded byte brightens translucent edges.
