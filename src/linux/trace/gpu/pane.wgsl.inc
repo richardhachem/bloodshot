@@ -43,9 +43,12 @@ fn visibilitySkipped(r:Ray,dist:f32,time:f32,first:f32,skip:u32)->vec4f {
         let h=traverse(r,time,mask,start,end);
         if(h.id==none) {return vec4f(trans,skipped);}
         let m=objects[h.id];
-        if(skip!=0u && m.finish.w==0. && ((u32(m.offset.w)>>1u)&255u)==skip) {
+        let casing=skip&255u;
+        if(casing!=0u && m.finish.w==0. && ((u32(m.offset.w)>>1u)&255u)==casing) {
             // Step through this source's own casing only.
             skipped=1.;
+        } else if(hasCatcher && skip>255u && m.finish.w>0.) {
+            // PtLampsPass: a lamp in front of another casts no shadow.
         } else if(hasPane && m.finish.w==-6.) {
             let b=pose(h.id,time).axis;
             let ci=saturate(abs(dot(r.d,unit(cross(b[0],b[1])))));

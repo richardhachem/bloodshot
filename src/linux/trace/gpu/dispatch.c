@@ -4,6 +4,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "packet.h"
+#include "../catcher.h"
 #include "tile_policy.h"
 #include "../../gpu_cards.h"
 #include "../../rows.h"
@@ -66,6 +67,8 @@ static const char kernels[]={
 ,
 #embed "pane.wgsl.inc"
 ,
+#embed "catcher.wgsl.inc"
+,
 #embed "reuse.wgsl.inc"
 ,
 #embed "probes.wgsl.inc"
@@ -75,7 +78,7 @@ static const char kernels[]={
 
 enum { MapsOn=1, GlossOn=2, GlassOn=4, DetailOn=8, CoatOn=16, AirOn=32, DiOn=64, GridOn=128,
        PaneOn=256, StarOn=512, PaintOn=1024, LocalOn=2048, SkinOn=4096, FiberOn=8192, FuzzOn=16384, PomOn=32768, Paged=65536,
-           FireOn=131072, MediaOn=262144, QueryOn=524288, FilmOn=1048576, Cache=12 };
+           FireOn=131072, MediaOn=262144, QueryOn=524288, FilmOn=1048576, CatcherOn=4194304, Cache=12 };
 typedef struct {
   uint64_t used;
   unsigned key;
@@ -162,6 +165,7 @@ static unsigned capability(const Exposure *e) {
   if (e->control&Generic) key|=Paged-1;
   if (e->media) key|=MediaOn;
   if (e->film) key|=FilmOn;
+  if (e->caught) key|=CatcherOn;
   return key;
 }
 // A bounded LRU of entry points. A generic spatial PSO may include grid
@@ -185,7 +189,8 @@ static Kernels *compile(Compute *g,SharedCache *sc,unsigned key,bool seed,bool b
         "Skin","Fiber","Fuzz","Pom"};
     const char *thermal=key&FireOn ? hearth : "const hasFire=false;fn sampleVolume(p:vec3f)->vec4f {return vec4f(0); }\n";
     const char *media_hdr=key&MediaOn ? "const hasMedia=true;\n" : "const hasMedia=false;\n";
-    const char *film_hdr=key&FilmOn ? "const hasFilm=true;\n" : "const hasFilm=false;\n";
+    const char *film_hdr=key&CatcherOn ? "const hasFilm=true;\nconst hasCatcher=true;\n" :
+      key&FilmOn ? "const hasFilm=true;\nconst hasCatcher=false;\n" : "const hasFilm=false;\nconst hasCatcher=false;\n";
     const char *header=key&Paged ? pages : tables;
     // WGSL wants its enable directives before any declaration.
     const char *walk=key&QueryOn ? query :
@@ -247,8 +252,8 @@ static double now_ms(void) {
 typedef struct {
   const Exposure *e;
   const Pixel *in;
-  // Pixels in the strip, its first pixel in the image, then the eye media plane.
-  size_t size,offset,media;
+  // Pixels in the strip, its first pixel in the image, then the eye media and catcher planes.
+  size_t size,offset,media,caught;
   unsigned count;
   bool split;
   atomic_size_t bad; // first pixel with an impossible sample count, or SIZE_MAX
@@ -270,6 +275,10 @@ static void unpack(void *ptr,unsigned y) {
     if (e->film) {
       const Pixel *gp=s->in+s->size+j;
       e->film[at]=s->split ? (PtFilm){gp->worst.w,sat(gp->next.w)} : (PtFilm){p->total.w,sat(p->second)};
+    }
+    if (e->caught) {
+      V4 sum=s->in[s->caught+j].total;
+      e->caught[at]=(PtCatch){.share=sum.x/p->samples,.open=sum.y,.lost=sum.z,.power=sum.w};
     }
     if (e->media) {
       const Pixel *mp=s->in+s->media+j;
@@ -326,7 +335,8 @@ static const char *trace(Compute *g,TraceBuffers *b,unsigned key,Exposure *e,con
   bool split=c[BS_CAM_DENOISE_PASSES]!=0;
   bool media=e->media!=NULL;
   size_t media_plane=split ? 2 : 1;
-  size_t planes=media_plane+(media ? 1 : 0);
+  size_t caught_plane=media_plane+(media ? 1 : 0);
+  size_t planes=caught_plane+(e->caught ? 1 : 0);
   size_t n=(size_t)max_rows*e->width*planes*sizeof(Pixel);
   if (!bs_reserve(g,&b->result,n,WGPUBufferUsage_Storage|WGPUBufferUsage_CopySrc|WGPUBufferUsage_CopyDst) ||
       !bs_reserve(g,&b->read,n,WGPUBufferUsage_MapRead|WGPUBufferUsage_CopyDst))
@@ -450,7 +460,7 @@ static const char *trace(Compute *g,TraceBuffers *b,unsigned key,Exposure *e,con
       err=PT_WGPU_DISPATCH_FAILED;
       break;
     }
-    Strip strip={.e=e,.in=in,.size=size,.offset=offset,.media=media_plane*size,.count=count,.split=split};
+    Strip strip={.e=e,.in=in,.size=size,.offset=offset,.media=media_plane*size,.caught=caught_plane*size,.count=count,.split=split};
     atomic_init(&strip.bad,SIZE_MAX);
     bs_rows(packet.rows,unpack,&strip);
     size_t bad=atomic_load_explicit(&strip.bad,memory_order_relaxed);
