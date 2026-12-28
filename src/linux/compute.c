@@ -2,6 +2,7 @@
 // Validation errors, including shader translation failures, go back to the
 // requesting author. Do not continue with an invalid wgpu object.
 #include "compute.h"
+#include "rows.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -294,24 +295,48 @@ WGPUComputePipeline bs_pipeline(Compute *gpu,const WGPUShaderModuleDescriptor *m
   bs_push(gpu);
   return arm(gpu,wgpuDeviceCreateShaderModule(gpu->device,md),entry);
 }
-WGPUComputePipeline bs_wgsl(Compute *gpu,const char *source,const char *entry) {
-  WGPUShaderSourceWGSL wgsl=WGPU_SHADER_SOURCE_WGSL_INIT;
-  wgsl.code=(WGPUStringView){source,strlen(source)};
-  WGPUShaderModuleDescriptor md=WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
-  md.nextInChain=&wgsl.chain;
-  return bs_pipeline(gpu,&md,entry);
+typedef struct {
+  Compute *gpu;
+  WGPUShaderModule module;
+  const char *const *entries;
+  WGPUComputePipeline *pipes;
+} Kernels;
+static void kernel(void *ptr,unsigned j) {
+  Kernels *k=ptr;
+  WGPUComputePipelineDescriptor pd=WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+  pd.compute.module=k->module;
+  pd.compute.entryPoint=(WGPUStringView){k->entries[j],strlen(k->entries[j])};
+  k->pipes[j]=wgpuDeviceCreateComputePipeline(k->gpu->device,&pd);
 }
-// For source that validates its own rays: wgpu's tracking of each query costs
-// a sixth of a trace. Bounds checks and loop limits stay.
-WGPUComputePipeline bs_wgsl_queries(Compute *gpu,const char *source,const char *entry) {
-  if (!gpu || !gpu->device || is_lost(gpu)) return NULL;
+// Compiles several entry points of one source, each on its own thread: a driver
+// can take many seconds for one. All of them succeed, or none is returned.
+// Source with ray queries validates its own rays: wgpu's tracking of each query
+// costs a sixth of a trace. Bounds checks and loop limits stay.
+bool bs_kernels(Compute *gpu,const char *source,bool queries,const char *const *entries,
+                WGPUComputePipeline *pipes,unsigned count) {
+  if (!gpu || !gpu->device || is_lost(gpu)) return false;
   WGPUShaderSourceWGSL wgsl=WGPU_SHADER_SOURCE_WGSL_INIT;
   wgsl.code=(WGPUStringView){source,strlen(source)};
   WGPUShaderModuleDescriptor md=WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
   md.nextInChain=&wgsl.chain;
   bs_push(gpu);
-  return arm(gpu,wgpuDeviceCreateShaderModuleTrusted(gpu->device,&md,
-    WGPUShaderRuntimeChecks_BoundsChecks|WGPUShaderRuntimeChecks_ForceLoopBounding),entry);
+  WGPUShaderModule module=queries
+    ? wgpuDeviceCreateShaderModuleTrusted(gpu->device,&md,WGPUShaderRuntimeChecks_BoundsChecks|WGPUShaderRuntimeChecks_ForceLoopBounding)
+    : wgpuDeviceCreateShaderModule(gpu->device,&md);
+  if (!bs_pop(gpu) || !module) { if (module) wgpuShaderModuleRelease(module); return false; }
+  for (unsigned j=0;j<count;j++) pipes[j]=NULL;
+  // Error scopes belong to the device, so one pair covers all the threads.
+  bs_push(gpu);
+  bs_rows(count,kernel,&(Kernels){gpu,module,entries,pipes});
+  bool ok=bs_pop(gpu);
+  wgpuShaderModuleRelease(module);
+  for (unsigned j=0;j<count;j++) ok=ok && pipes[j];
+  if (!ok) for (unsigned j=0;j<count;j++) if (pipes[j]) { wgpuComputePipelineRelease(pipes[j]); pipes[j]=NULL; }
+  return ok;
+}
+WGPUComputePipeline bs_wgsl(Compute *gpu,const char *source,const char *entry) {
+  WGPUComputePipeline pipe;
+  return bs_kernels(gpu,source,false,&entry,&pipe,1) ? pipe : NULL;
 }
 void bs_release(Storage *b) {
   if (b->handle) wgpuBufferRelease(b->handle);
