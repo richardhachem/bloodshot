@@ -11,6 +11,8 @@ typedef struct {
   WGPUDevice device;
   WGPUQueue queue;
   bool software,queries; // queries: hardware ray queries, with the structures to feed them
+  size_t storage;        // bytes in one storage buffer
+  unsigned slots;        // storage buffers in one shader
   char adapter[256];
   char error[2048];
 } Compute;
@@ -28,9 +30,10 @@ typedef struct {
   Storage storage;
   size_t offset;
 } Binding;
-#define BS_STORAGE_LIMIT (128ull << 20)
 #pragma GCC visibility push(hidden)
 Compute *bs_compute(void);
+void bs_raise(WGPUAdapter adapter,WGPULimits *want);
+void bs_limits(Compute *gpu);
 WGPUComputePipeline bs_pipeline(Compute *gpu,const WGPUShaderModuleDescriptor *md,const char *entry);
 WGPUComputePipeline bs_wgsl(Compute *gpu,const char *source,const char *entry);
 WGPUComputePipeline bs_wgsl_queries(Compute *gpu,const char *source,const char *entry);

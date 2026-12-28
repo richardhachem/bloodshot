@@ -500,22 +500,24 @@ static void note_cpu_fallback(const char *reason,const char *detail) {
     fprintf(stderr,"trace: falling back to CPU (%s); set BLOODSHOT_TRACE=cpu to silence or BLOODSHOT_GPU_INFO=1 for details\n",
             reason);
 }
+// An explicit request fails with the reason; auto renders on the CPU instead.
+static const char *refuse(const char *err,bool force) {
+  if (!force) { note_cpu_fallback(err,NULL); return NULL; }
+  if (getenv("BLOODSHOT_GPU_INFO")) fprintf(stderr,"trace: failed (%s)\n",err);
+  return err;
+}
+// wgpu-native 29 files most full allocations under validation, so go by the words.
+static bool out_of_memory(const Compute *g) {
+  return strstr(g->error,"Not enough memory left") || strstr(g->error,"Out of Memory");
+}
 const char *pt_gpu(Scene *s,Exposure *e,bool *active) {
   const char *mode=getenv("BLOODSHOT_TRACE");
   *active=false;
   if (mode && !strcmp(mode,"cpu")) return NULL;
   bool force=mode && !strcmp(mode,"wgpu");
   if (mode && !force && strcmp(mode,"auto")) return "BLOODSHOT_TRACE must be auto, cpu or wgpu";
-  Layout layout;
-  const char *err=pt_layout(e,false,&layout);
-  if (err) {
-    if (force) {
-      if (getenv("BLOODSHOT_GPU_INFO")) fprintf(stderr,"trace: failed (%s)\n",err);
-      return err;
-    }
-    note_cpu_fallback(err,NULL);
-    return NULL;
-  }
+  const char *err=pt_layout(e,0,false,NULL);
+  if (err) return refuse(err,force);
   Compute *g=bs_compute();
   if (!g->device || g->software) {
     if (!force) {
@@ -525,11 +527,14 @@ const char *pt_gpu(Scene *s,Exposure *e,bool *active) {
     }
     if (!g->device) return g->error;
   }
+  Layout layout;
+  err=pt_layout(e,g->storage,false,&layout);
+  if (err) return refuse(err,force);
   unsigned key=capability(e);
   if (!s->device) s->device=calloc(1,sizeof(TraceBuffers));
   if (!s->device) return "cannot allocate wgpu path state";
   Layout wide;
-  if (g->queries && !pt_layout(e,true,&wide)) {
+  if (g->queries && !pt_layout(e,g->storage,true,&wide)) {
     unsigned hard=key|(wide.paged ? Paged : 0)|(pt_split(e->world) ? QueryOn : 0);
     err=trace(g,s->device,hard,e,&wide);
     if (!err) { *active=true; return NULL; }
@@ -542,6 +547,10 @@ const char *pt_gpu(Scene *s,Exposure *e,bool *active) {
   if (layout.paged) key|=Paged;
   err=trace(g,s->device,key,e,&layout);
   *active=!err;
+  if (err && out_of_memory(g)) {
+    snprintf(g->error,sizeof g->error,"out of GPU memory: %s",err);
+    return refuse(g->error,force);
+  }
   if (err && g->error[0]) {
     fprintf(stderr,"%s: %s\n",err,g->error);
     return g->error;

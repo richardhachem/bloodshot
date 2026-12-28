@@ -15,8 +15,8 @@
 
 // Per-axis and per-buffer ceilings for the wgpu shutter backends (Linux and
 // Windows). Each RGBA32Float shutter storage buffer holds 16 bytes/pixel and
-// must fit in WebGPU's default 128 MiB maxStorageBufferBindingSize (neither
-// pkg/ui/linux nor src/win/gpu.h requests a higher storage-buffer limit).
+// must fit in WebGPU's default 128 MiB maxStorageBufferBindingSize: Linux draws
+// on the pkg/ui device, which requests no more, and Windows keeps the same cap.
 enum {
   BS_CANVAS_WGPU_MAX_DIM = 4096u,
   BS_CANVAS_SHUTTER_BPP = 16u,

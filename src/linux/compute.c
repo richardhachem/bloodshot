@@ -36,6 +36,29 @@ static bool wait(Wait *w) {
   }
   return w->ok && !is_lost(w->gpu);
 }
+static uint64_t lift(uint64_t base,uint64_t have,uint64_t most) {
+  return have<=base ? base : have<most ? have : most;
+}
+// WebGPU promises every shader eight storage buffers of 128 MiB. Ask for what this
+// adapter has instead: up to 4 GiB, where 32-bit addresses end, and the 16
+// resources that bs_dispatch_inputs can bind.
+void bs_raise(WGPUAdapter adapter,WGPULimits *want) {
+  WGPULimits have=WGPU_LIMITS_INIT;
+  if (wgpuAdapterGetLimits(adapter,&have)!=WGPUStatus_Success) return;
+  const uint64_t most=UINT32_MAX&~3u;
+  want->maxStorageBufferBindingSize=lift(128u<<20,have.maxStorageBufferBindingSize,most);
+  want->maxBufferSize=lift(256u<<20,have.maxBufferSize,most);
+  want->maxStorageBuffersPerShaderStage=(uint32_t)lift(8,have.maxStorageBuffersPerShaderStage,16);
+}
+void bs_limits(Compute *g) {
+  WGPULimits l=WGPU_LIMITS_INIT;
+  bool ok=wgpuDeviceGetLimits(g->device,&l)==WGPUStatus_Success;
+  uint64_t n=l.maxStorageBufferBindingSize<l.maxBufferSize ? l.maxStorageBufferBindingSize : l.maxBufferSize;
+  g->storage=ok ? (size_t)(n&~3ull) : 128u<<20;
+  g->slots=ok ? l.maxStorageBuffersPerShaderStage : 8;
+  if (getenv("BLOODSHOT_GPU_INFO"))
+    fprintf(stderr,"compute: storage=%zu MiB, %u storage buffers per shader\n",g->storage>>20,g->slots);
+}
 #ifndef _WIN32
 #include "compute_instance.h"
 typedef struct {
@@ -182,6 +205,9 @@ Compute *bs_compute(void) {
   dd.deviceLostCallbackInfo.userdata1=&tls_compute;
   dd.uncapturedErrorCallbackInfo.callback=uncaptured;
   dd.uncapturedErrorCallbackInfo.userdata1=&tls_compute;
+  WGPULimits limits=WGPU_LIMITS_INIT;
+  if (!g->software) bs_raise(w.adapter,&limits);
+  dd.requiredLimits=&limits;
   WGPURequestDeviceCallbackInfo dcb=WGPU_REQUEST_DEVICE_CALLBACK_INFO_INIT;
   dcb.mode=WGPUCallbackMode_AllowSpontaneous;
   dcb.callback=device; dcb.userdata1=&w;
@@ -207,7 +233,7 @@ Compute *bs_compute(void) {
       wgpuDeviceRelease(g->device);
       g->device=NULL;
       strcpy(g->error,"cannot create Vulkan compute queue");
-    }
+    } else bs_limits(g);
   }
 done:
   if (is_lost(g) && g->device) { wgpuDeviceRelease(g->device); g->device=NULL; }
@@ -284,8 +310,9 @@ void bs_release(Storage *b) {
 }
 bool bs_reserve(Compute *gpu,Storage *buf,size_t n,WGPUBufferUsage usage) {
   if (!gpu || !gpu->device || is_lost(gpu)) return false;
-  if (!n || n>BS_STORAGE_LIMIT || (n&3)) {
-    strcpy(gpu->error,"wgpu storage buffer outside aligned 128 MiB limit");
+  if (!n || n>gpu->storage || (n&3)) {
+    snprintf(gpu->error,sizeof gpu->error,"wgpu storage buffer of %zu B outside aligned %zu MiB limit",
+             n,gpu->storage>>20);
     return false;
   }
   if (buf->size>=n) return true;

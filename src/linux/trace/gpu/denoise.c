@@ -162,7 +162,7 @@ static const char *denoise(Compute *g,Denoise *d,const Exposure *e,V4 *tmp) {
   unsigned passes=(unsigned)e->world->c[BS_CAM_DENOISE_PASSES],height=e->height;
   if (passes>MaxPasses) return "too many passes";
   // 64 MiB a binding is one 1080p plate, at 32 bytes a pixel in the widest.
-  size_t most=BS_STORAGE_LIMIT/2/sizeof(Surface32)/e->width;
+  size_t most=(64u<<20)/sizeof(Surface32)/e->width;
   unsigned rows=most<height ? (unsigned)most : height,rim=halo(passes);
   if (rows<height && rows<=2*rim) return "plate too wide";
   // Later strips still read the rows above them, so they can't land in place.

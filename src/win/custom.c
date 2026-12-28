@@ -25,7 +25,7 @@ Compute *bs_compute(void) {
     g = (Compute){.software = true};
     snprintf(g.error, sizeof g.error, "%s",
              reason[0] ? reason : "cannot borrow the Windows canvas device");
-  }
+  } else bs_limits(&g);
   return &g;
 }
 

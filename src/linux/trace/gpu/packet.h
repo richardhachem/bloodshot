@@ -73,7 +73,8 @@ void pt_write(Compute *g,Table *table,size_t offset,const void *data,size_t byte
 size_t pt_clusters(const World *w,Batch *batch);
 const char *pt_volume(Compute *g,TraceBuffers *b,const World *w,Batch *packet,Extras *extra);
 size_t pt_tile(const Exposure *e,Batch *batch);
-const char *pt_layout(const Exposure *e,bool triangles,Layout *plan);
+// Without a plan, checks only what the scene uses: that needs no device.
+const char *pt_layout(const Exposure *e,size_t storage,bool triangles,Layout *plan);
 bool pt_split(World *w);
 void pt_query_clear(TraceBuffers *b);
 const char *pt_query(Compute *g,TraceBuffers *b,const World *w,Extras *extra);

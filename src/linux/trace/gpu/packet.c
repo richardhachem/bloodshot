@@ -96,7 +96,7 @@ static bool mat_ext_active(const BsMatExt *ext,bool visible) {
                  ext->weave_warp || ext->weft_finish || ext->weft_anisotropy!=0.f ||
                  ext->specular_aa!=0.f || ext->sheer || ext->fiber_tt || ext->fiber_tint);
 }
-const char *pt_layout(const Exposure *e,bool triangles,Layout *p) {
+const char *pt_layout(const Exposure *e,size_t storage,bool triangles,Layout *p) {
   const World *w=e->world;
   const Bank *bank=w->bank;
   if (w->spheres) return "Scene3D SphereCloud3D is unsupported on wgpu";
@@ -121,7 +121,8 @@ const char *pt_layout(const Exposure *e,bool triangles,Layout *p) {
     if (mat_ext_active(w->objects[j].ext,w->objects[j].mask!=0u))
       return "Scene3D MatExt is unsupported on wgpu";
   if (e->width>65535*8) return "Scene3D width exceeds wgpu dispatch limit";
-  if (w->count*sizeof(DrawPacket)>BS_STORAGE_LIMIT) return "Scene3D draws exceed a 128 MiB wgpu binding";
+  if (!p) return NULL;
+  if (w->count*sizeof(DrawPacket)>storage) return "Scene3D draws exceed a wgpu storage buffer";
   *p=(Layout){.words=FuzzWords,.vertices=bank->packed_nv/8,.triangles=triangles};
   // Align the final BLAS as well as the end of the bank. If a pose
   // replaces it, its first leaf never shares a texel with the prefix.
@@ -152,29 +153,28 @@ const char *pt_layout(const Exposure *e,bool triangles,Layout *p) {
   p->texels=p->sky+1+(w->dome ? (size_t)w->dome->width*w->dome->height : 0);
   // When any immutable table or geometry stream would exceed a storage
   // binding, address all four as unfiltered, byte-preserving texture pages.
-  size_t limit=PageWidth*(size_t)MaxPages;
-  if (p->nodes>limit/2 || p->words>limit*4 || p->vertices>limit/2 ||
-      p->texels>limit) return "Scene3D table exceeds 8192^2 uint4 pages";
-  size_t n=p->nodes*2,i=p->words/4,v=p->vertices*2,t=p->texels;
-  if (n+i+v+t>2*limit) return "Scene3D tables exceed a 2 GiB wgpu budget";
-  limit=BS_STORAGE_LIMIT/16;
+  size_t n=p->nodes*2,i=p->words/4,v=p->vertices*2,t=p->texels,limit=storage/16;
   p->paged=n>limit || i>limit || v>limit || t>limit;
+  if (p->paged) {
+    limit=PageWidth*(size_t)MaxPages;
+    if (n>limit || i>limit || v>limit || t>limit) return "Scene3D table exceeds 8192^2 uint4 pages";
+    if (n+i+v+t>2*limit) return "Scene3D tables exceed a 2 GiB wgpu budget";
+  }
   // A wide strip can spend more space on halos than on the image. Find
   // an admissible number of rows before committing to a device exposure.
   p->rows=262144/e->width;
   if (!p->rows) p->rows=1;
   if (p->rows>e->height) p->rows=e->height;
-  while (tile_bytes(e,p->rows)>BS_STORAGE_LIMIT) {
+  while (tile_bytes(e,p->rows)>storage) {
     p->rows/=2;
-    if (!p->rows) return "Scene3D fields exceed a 128 MiB wgpu binding";
+    if (!p->rows) return "Scene3D fields exceed a wgpu storage buffer";
   }
   return NULL;
 }
 // For a small final mesh (<= 512 triangles), leave enough room for a sampled
 // pose's SAH to split differently on every tap without reallocating. Larger
 // final meshes grow via the capacity check in hierarchy().
-static size_t with_slack(size_t size,size_t extra,bool paged) {
-  size_t limit=paged ? (size_t)PageWidth*MaxPages*16 : BS_STORAGE_LIMIT;
+static size_t with_slack(size_t size,size_t extra,size_t limit) {
   return size<=limit-extra ? size+extra : limit;
 }
 static const char *hierarchy(Compute *g,TraceBuffers *b,const World *w,const Layout *p,
@@ -199,9 +199,9 @@ static const char *hierarchy(Compute *g,TraceBuffers *b,const World *w,const Lay
     const Mesh *last=bank->meshes+meshes-1;
     size_t n=last->span.length/3;
     if (n && n<=512 && meshes>1) {
-      size_t extra=2*n-1-last->tree.used;
-      nodes=with_slack(nodes,extra*sizeof(Node),p->paged);
-      words=with_slack(words,aligned(extra/2)*4,p->paged);
+      size_t extra=2*n-1-last->tree.used,limit=p->paged ? (size_t)PageWidth*MaxPages*16 : g->storage;
+      nodes=with_slack(nodes,extra*sizeof(Node),limit);
+      words=with_slack(words,aligned(extra/2)*4,limit);
     }
     if (!pt_reserve(g,&b->nodes,p->paged,nodes) || !pt_reserve(g,&b->indices,p->paged,words) ||
         !pt_reserve(g,&b->vertices,p->paged,vertices)) return "cannot reserve Scene3D geometry";

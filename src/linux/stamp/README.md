@@ -50,14 +50,14 @@ render. There is no substitute image or CPU evaluation of shader text.
   shader work. Do not shadow pointer names or use nonlocal output writes.
 * Linux limits: 512 KiB per source, 15 s glslc per entry, 65,536 iterations
   per loop (including data-dependent bounds), 64 immutable view handles
-  per thread, 512 MiB accounted persistent stamp payloads, 128 MiB per
-  storage binding including **the combined field plane arena and clock
-  scratch**. RGBA16F base, cover, derived, gather and tape take 8 bytes per
-  sample (include mips on static surfaces); tracer and detail use 4 bytes,
-  state 32 bytes per cell of the larger grid. Scale recording resolution
-  and duration at authoring time for this budget. Large Metal surveys do
-  not silently shrink. Handles are local to the render thread, not cache
-  keys to persist across processes.
+  per thread, 512 MiB accounted persistent stamp payloads. **The combined
+  field plane arena and clock scratch** fit one storage buffer, which is
+  128 MiB on software and small adapters. RGBA16F base, cover, derived,
+  gather and tape take 8 bytes per sample (include mips on static surfaces);
+  tracer and detail use 4 bytes, state 32 bytes per cell of the larger grid.
+  Scale recording resolution and duration at authoring time for this budget.
+  Large Metal surveys do not silently shrink. Handles are local to the render
+  thread, not cache keys to persist across processes.
 
 Exercise with `./scripts/bloodshot test --only gpu_custom_tests --only gpu_map_tests
 --only gpu_field_tests --only gpu_flood_tests --only gpu_rapids_tests --only gpu_hdr_tests --only gpu_cloud_tests`

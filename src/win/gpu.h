@@ -33,6 +33,7 @@
 #include <string.h>
 #include <webgpu/webgpu.h>
 #include <webgpu/wgpu.h>
+#include "../linux/compute.h"
 #include "../mac/err_shared.h"
 #include "png_write.h"
 
@@ -347,7 +348,8 @@ static bool win_rays(const WinCandidate *c) {
   return false;
 #endif
 }
-static WGPUDevice win_request_device(const WinCandidate *c, bool rays, char *err, size_t err_cap) {
+static WGPUDevice win_request_device(const WinCandidate *c, bool rays, bool raise, char *err,
+                                     size_t err_cap) {
   WinRequest *r = calloc(1, sizeof *r);
   if (!r) {
     bs_err_set(err, err_cap, "cannot allocate a wgpu-native device request");
@@ -359,6 +361,9 @@ static WGPUDevice win_request_device(const WinCandidate *c, bool rays, char *err
     descriptor.requiredFeatures = &feature;
     descriptor.requiredFeatureCount = 1;
   }
+  WGPULimits limits = WGPU_LIMITS_INIT;
+  if (raise) bs_raise(c->adapter, &limits);
+  descriptor.requiredLimits = &limits;
   descriptor.deviceLostCallbackInfo.mode = WGPUCallbackMode_AllowProcessEvents;
   descriptor.deviceLostCallbackInfo.callback = win_lost;
   descriptor.uncapturedErrorCallbackInfo.callback = win_uncaptured;
@@ -379,12 +384,12 @@ static WGPUDevice win_request_device(const WinCandidate *c, bool rays, char *err
 }
 static bool win_open_device(WinCandidate *c, char *err, size_t err_cap) {
   bool rays = win_rays(c);
-  WGPUDevice device = win_request_device(c, rays, err, err_cap);
-  // The canvas needs this device too, so never lose it over ray queries.
-  if (!device && rays) {
-    fprintf(stderr, "compute: no device with ray queries (%s)\n", err);
+  WGPUDevice device = win_request_device(c, rays, !c->software, err, err_cap);
+  // The canvas needs this device too, so never lose it over ray queries or limits.
+  if (!device && !c->software) {
+    fprintf(stderr, "compute: no device with %s (%s)\n", rays ? "ray queries" : "raised limits", err);
     rays = false;
-    device = win_request_device(c, false, err, err_cap);
+    device = win_request_device(c, false, false, err, err_cap);
   }
   wgpuAdapterRelease(c->adapter);
   c->adapter = NULL;

@@ -141,7 +141,7 @@ static bool bake(Compute *g,Program *p,Storage *args) {
     if (size>scratch) scratch=size;
   }
   size_t bytes=(words+scratch)*4;
-  if (bytes>BS_STORAGE_LIMIT) return stamp_error("field exceeds Linux 128 MiB plane arena; reduce resolution or samples");
+  if (bytes>g->storage) return stamp_error("field exceeds one wgpu storage buffer; reduce resolution or samples");
   if (!bs_reserve(g,&r->atlas,bytes,WGPUBufferUsage_Storage) ||
       !bs_upload(g,&r->data,p->spec.input,p->spec.n*4) ||
       (clock[Index].w && !bs_reserve(g,&r->index,8*p->spec.n,WGPUBufferUsage_Storage)))
@@ -182,7 +182,7 @@ static bool mapped(Compute *g,Recording *r,const Spec *s) {
   }
   r->plane[0]=plane(w,h,&words,1,1,true);
   r->live=1;
-  uint8_t *data=(words<=BS_STORAGE_LIMIT/4) ? malloc(words*4) : NULL;
+  uint8_t *data=(words<=g->storage/4) ? malloc(words*4) : NULL;
   bool ok=data && bloodshot_image_copy_slice(handle,data,size[2])==size[2];
   bloodshot_image_close(handle);
   if (!ok) { free(data); return stamp_error("missing or oversized data map pyramid"); }

@@ -31,34 +31,30 @@ bool pt_reserve(Compute *g,Table *t,bool paged,size_t bytes) {
   return true;
 }
 void pt_write(Compute *g,Table *t,size_t offset,const void *data,size_t bytes) {
-  if (!t->view) {
-    wgpuQueueWriteBuffer(g->queue,t->buffer.handle,offset,data,bytes);
-    t->written+=bytes;
-    return;
-  }
   WGPUTexelCopyTextureInfo target=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
   target.texture=t->texture;
   WGPUTexelCopyBufferLayout layout=WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
   layout.bytesPerRow=16*PageWidth;
-  // TLAS and dynamic poses can begin mid-row on subsequent exposures.
-  // Keep them out of the persistent prefix, including a partial last row.
   const char *src=data;
-  unsigned i=offset/16,n=bytes/16;
-  while (n) {
-    unsigned x=i%PageWidth,w=PageWidth-x,h=1;
-    if (w>n) w=n;
-    if (w==PageWidth) h=n/w;
-    if (h>256) h=256;
-    target.origin=(WGPUOrigin3D){x,i/PageWidth,0};
-    WGPUExtent3D size={w,h,1};
-    wgpuQueueWriteTexture(g->queue,&target,src,w*h*16,&layout,&size);
-    t->written+=w*h*16;
-    src+=w*h*16;
-    i+=w*h;
-    n-=w*h;
+  while (bytes) {
+    size_t n=bytes<(32u<<20) ? bytes : 32u<<20;
+    if (t->view) {
+      // TLAS and dynamic poses can begin mid-row on subsequent exposures.
+      // Keep them out of the persistent prefix, including a partial last row.
+      unsigned i=offset/16,x=i%PageWidth,w=PageWidth-x,h=1;
+      if (w>n/16) w=n/16;
+      if (w==PageWidth) h=n/16/w;
+      n=16ull*w*h;
+      target.origin=(WGPUOrigin3D){x,i/PageWidth,0};
+      wgpuQueueWriteTexture(g->queue,&target,src,n,&layout,&(WGPUExtent3D){w,h,1});
+    } else wgpuQueueWriteBuffer(g->queue,t->buffer.handle,offset,src,n);
+    t->written+=n;
+    src+=n;
+    offset+=n;
+    bytes-=n;
     // Queue writes otherwise keep a second full copy live until the first
     // trace command. Drain only large transfers, not the per-frame TLAS.
-    if (w*h>=(1u<<20)) {
+    if (n>=(16u<<20)) {
       wgpuQueueSubmit(g->queue,0,NULL);
       wgpuDevicePoll(g->device,true,NULL);
     }

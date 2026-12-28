@@ -6,7 +6,8 @@
 #ifdef WGPU_NATIVE_ACCELERATION_STRUCTURES
 // One submission builds this much at most and stays far below the watchdog.
 enum { BuildMeshes=4096, BuildTriangles=1<<20 };
-// wgpu's default maxBufferSize, which bs_compute leaves as it is.
+// wgpu's default maxBufferSize, which every device has. Larger meshes would also pass
+// the size of one build, so they stay with the shader.
 #define BufferLimit (256ull<<20)
 typedef struct {
   WGPUBlasBuildEntry entry[BuildMeshes];
