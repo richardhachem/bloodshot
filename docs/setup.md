@@ -237,6 +237,11 @@ source target/win/env.sh
   with exit code 1. The UI package still draws flat shapes and text on the card that Windows
   ranks as saving the most power. On Linux the variable moves the path tracer and compute
   passes; the UI package chooses the canvas's card.
+- **Another PC.** `./scripts/bloodshot package <film> [dir]` makes a folder with the film,
+  its DLLs, FFmpeg, licences and the assets its source names (add others with `--asset PATH`).
+  Copy the folder and run the film from inside it. The other PC needs Windows 10 or 11 x64
+  and a graphics driver, not the toolchain. A film with custom shaders also needs `glslc.exe`
+  in the folder; the command copies it when it is on `PATH`.
 - **Video encoding.** `--backend ffmpeg` uses software encoding (`libx264` /
   `libx265`, requires the `gpl` FFmpeg build); `--backend nvenc` and
   `--backend mf` select FFmpeg's NVIDIA or Media Foundation encoders

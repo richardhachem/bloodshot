@@ -17,6 +17,7 @@
 #   ./scripts/bloodshot beats <example> [dir] [extra flags...]
 #   ./scripts/bloodshot proof <example> <out-stem> --at 260,351 --size 800x734 --samples 1
 #   ./scripts/bloodshot render <example> [out.mp4] [extra flags...]
+#   ./scripts/bloodshot package <example> [dir] [--asset PATH]
 #   ./scripts/bloodshot lab <a.mp4> <b.mp4> <out.mp4>
 #   ./scripts/bloodshot frames <movie.mp4> --at f180 --out frame.png [--json]
 #   ./scripts/bloodshot sync
@@ -42,6 +43,8 @@ source "$ROOT/scripts/lib/checks.sh"
 source "$ROOT/scripts/lib/build.sh"
 # shellcheck source=scripts/lib/render.sh
 source "$ROOT/scripts/lib/render.sh"
+# shellcheck source=scripts/lib/package.sh
+source "$ROOT/scripts/lib/package.sh"
 
 cmd="${1:-help}"
 shift || true
@@ -343,6 +346,9 @@ case "$cmd" in
   render)
     run_render "$@"
     ;;
+  package)
+    run_package "$@"
+    ;;
   sync)
     exec "$ROOT/scripts/sync-upstream.sh" "$@"
     ;;
@@ -398,6 +404,7 @@ Films (<example> is a short name, whichever folder of src/examples/ holds it)
   ./scripts/bloodshot render <example> [out.mp4] [--from f30 --to f150] [--timeout S]
                                                End exclusive. See render --help for rate, size and shutter.
   ./scripts/bloodshot render <example> cut.mp4 --set NAME=VALUE --around NAME --pad f12
+  ./scripts/bloodshot package <example> [dir] [--asset PATH]  Folder that runs on another Windows PC
   ./scripts/bloodshot golden [<film>|--all] [--update]  Check or record 960x540 beat fingerprints and exact GPU repeats
 
 Studio
