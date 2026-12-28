@@ -444,3 +444,16 @@ test "bloodshot.display: MaskedRise, Odometer, and MirrorReflect scale LayerEffe
         }
     }
 }
+test "bloodshot.stage: Windows display outlines stay round when scaled up" {
+    if std.os.target_os() != 2u8 { return }
+    provide { TextHost } {
+        let line = DisplayLine.shape("O", DisplayFace { slot: ui.FACE_MEDIUM, size_pt: 200.0 })?
+        // A letter O split at a 0.25 tolerance has about 50 triangles and visible corners.
+        assert line.layout.cluster_triangles(0).len >= 80
+        // A full-length title must still leave room in the 4,096-triangle frame budget.
+        let title = DisplayLine.shape("The machine nobody expected to work", DisplayFace { slot: ui.FACE_MEDIUM, size_pt: 60.0 })?
+        let n = 0u64
+        for i in 0..title.layout.clusters.len() { n += title.layout.cluster_triangles(i).len }
+        assert n > 500 && n < 3000
+    }
+}

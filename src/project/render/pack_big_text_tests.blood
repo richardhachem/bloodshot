@@ -17,6 +17,6 @@ test "project.pack: large single-line text draws as outlines on Windows only" {
 
 test "project.pack: large multi-line text fails on Windows instead of vanishing" {
     let _ = big_text_pack(256, "A\\nB", "")?
-    let packed = try { big_text_pack(400, "A\\nB", "")? } catch { _ => PJson.Null }
-    assert pjson_has(packed, "generator") == (std.os.target_os() != 2u8)
+    let refused = try { big_text_pack(400, "A\\nB", "")?; "" } catch { e => e.message }
+    assert refused.contains("multi-line") == (std.os.target_os() == 2u8)
 }

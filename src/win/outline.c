@@ -235,7 +235,9 @@ static bool bs_glyph_mesh(IDWriteFontFace *face, uint16_t gid, float em,
     gs->lpVtbl->Release(gs);
     ok = SUCCEEDED(hr);
     if (ok) {
-      HRESULT th = path->lpVtbl->Tessellate(path, NULL, 0.25f, sink);
+      // Display lines shape near 42 pt and scale up, so a 0.25 tolerance shows as
+      // facets. 0.06 fits 41 letters in one frame; set shape_scale 1 on hero titles.
+      HRESULT th = path->lpVtbl->Tessellate(path, NULL, 0.06f, sink);
       ok = SUCCEEDED(th) && !sink->overflow;
     }
   }
