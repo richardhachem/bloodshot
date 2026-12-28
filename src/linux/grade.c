@@ -261,7 +261,7 @@ bool bs_grade_sheet(const GradeSheet *from,void *out) {
   Grade *s=open_grade(from->state);
   if (!s) return false;
   const float *g=from->grade;
-  Compute gpu={.instance=from->instance,.device=from->device,.queue=wgpuDeviceGetQueue(from->device)};
+  Compute gpu=bs_borrow(from->instance,from->device);
   const Area full={0,from->w,from->h,0};
   begin(s,g,from->w,from->h,false);
   if (from->stride) add(s,Decode,(Area){0,from->stride,from->h,0},full,0,0,0,0);
@@ -282,7 +282,7 @@ bool bs_grade_sheet(const GradeSheet *from,void *out) {
 bool bs_grade_plate(const GradePlate *to,Raster film,bool stellar,const float *g,uint32_t seed) {
   Grade *s=open_grade(to->state);
   if (!s) return false;
-  Compute gpu={.instance=to->instance,.device=to->device,.queue=wgpuDeviceGetQueue(to->device)};
+  Compute gpu=bs_borrow(to->instance,to->device);
   begin(s,g,film.w,film.h,true);
   Look *l=&s->look;
   float weave=seed ? bound(g[BS_CINEMA_GATE_WEAVE],0.f,BS_CINEMA_GATE_WEAVE_MAX)*film.w/1920.f : 0.f;

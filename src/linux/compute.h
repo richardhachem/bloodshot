@@ -34,6 +34,7 @@ typedef struct {
 Compute *bs_compute(void);
 void bs_raise(WGPUAdapter adapter,WGPULimits *want);
 void bs_limits(Compute *gpu);
+Compute bs_borrow(WGPUInstance instance,WGPUDevice device);
 WGPUComputePipeline bs_pipeline(Compute *gpu,const WGPUShaderModuleDescriptor *md,const char *entry);
 WGPUComputePipeline bs_wgsl(Compute *gpu,const char *source,const char *entry);
 WGPUComputePipeline bs_wgsl_queries(Compute *gpu,const char *source,const char *entry);

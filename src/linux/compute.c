@@ -50,12 +50,21 @@ void bs_raise(WGPUAdapter adapter,WGPULimits *want) {
   want->maxBufferSize=lift(256u<<20,have.maxBufferSize,most);
   want->maxStorageBuffersPerShaderStage=(uint32_t)lift(8,have.maxStorageBuffersPerShaderStage,16);
 }
-void bs_limits(Compute *g) {
+static void measure(Compute *g) {
   WGPULimits l=WGPU_LIMITS_INIT;
   bool ok=wgpuDeviceGetLimits(g->device,&l)==WGPUStatus_Success;
   uint64_t n=l.maxStorageBufferBindingSize<l.maxBufferSize ? l.maxStorageBufferBindingSize : l.maxBufferSize;
   g->storage=ok ? (size_t)(n&~3ull) : 128u<<20;
   g->slots=ok ? l.maxStorageBuffersPerShaderStage : 8;
+}
+// A canvas device on loan, with the limits that bs_reserve checks. The caller releases the queue.
+Compute bs_borrow(WGPUInstance instance,WGPUDevice device) {
+  Compute g={.instance=instance,.device=device,.queue=wgpuDeviceGetQueue(device)};
+  measure(&g);
+  return g;
+}
+void bs_limits(Compute *g) {
+  measure(g);
   if (getenv("BLOODSHOT_GPU_INFO"))
     fprintf(stderr,"compute: storage=%zu MiB, %u storage buffers per shader\n",g->storage>>20,g->slots);
 }
