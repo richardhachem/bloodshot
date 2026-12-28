@@ -4,12 +4,10 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
-#include <sched.h>
 #elif !defined(_WIN32)
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "clock.h"
-#include <stdatomic.h>
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -19,7 +17,6 @@
 #endif
 #include <windows.h>
 #else
-#include <unistd.h>
 #include <pthread.h>
 #endif
 
@@ -39,28 +36,6 @@ typedef struct {
   Team *team;
   unsigned id;
 } Worker;
-static unsigned cpu_budget(void) {
-  static _Atomic unsigned cached;
-  unsigned n=atomic_load_explicit(&cached,memory_order_relaxed);
-  if (n) return n;
-  long detected=0;
-#ifdef _WIN32
-  DWORD_PTR proc_mask=0,sys_mask=0;
-  if (GetProcessAffinityMask(GetCurrentProcess(),&proc_mask,&sys_mask) && proc_mask)
-    detected=(long)__builtin_popcountll((unsigned long long)proc_mask);
-  if (detected<=0) detected=(long)GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
-#else
-#ifdef __linux__
-  cpu_set_t set;
-  CPU_ZERO(&set);
-  if (sched_getaffinity(0,sizeof set,&set)==0) detected=CPU_COUNT(&set);
-#endif
-  if (detected<=0) detected=sysconf(_SC_NPROCESSORS_ONLN);
-#endif
-  n=detected>1 ? (detected>16 ? 16u : (unsigned)detected) : 1u;
-  atomic_store_explicit(&cached,n,memory_order_relaxed);
-  return n;
-}
 static void sync_phase(Team *team) {
 #ifdef _WIN32
   if (team->count>1) EnterSynchronizationBarrier(&team->barrier,0);
@@ -131,7 +106,7 @@ const char *fire_advance(Fire *f,unsigned end) {
   }
   if (!end) return NULL;
   unsigned cap=f->box.n.z<16 ? f->box.n.z : 16;
-  unsigned workers=cpu_budget();
+  unsigned workers=bs_cpu_budget();
   if (workers>cap) workers=cap;
   if (workers<1) workers=1;
   Team team={.f=f,.count=1,.first=first+1,.last=end,.bytes=bytes};

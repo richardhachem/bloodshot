@@ -85,6 +85,135 @@ uint64_t bloodshot_lens_last_error(uint8_t *out, uint64_t n) {
 static inline float clamp_unit_fin(float x) {
   return !(x > 0.f) ? 0.f : (x >= 1.f ? 1.f : x);
 }
+// Every output pixel reads only the frozen source and glow planes, so rows can
+// run in any order. A quarter-size glow cell owns its four source rows.
+typedef struct {
+  uint8_t *dst_bgra;
+  float *dst_rgba;
+  const float *gp;
+  Plane src, core, tail;
+  unsigned w, h, qw;
+  uint32_t seed;
+  bool sep_hal, glow, pyramid;
+  float th, knee, hth, hknee, falloff, radius, aspect;
+} Grade;
+static void grade_load(void *ptr, unsigned y) {
+  const Grade *g = ptr;
+  for (size_t i = (size_t)y * g->w, end = i + g->w; i < end; i++) {
+    if (g->dst_bgra) {
+      g->src.v[i] = load(g->dst_bgra + 4 * i);
+    } else {
+      const float *s = g->dst_rgba + 4 * i;
+      g->src.v[i] = (Pixel){clamp_unit_fin(s[0]), clamp_unit_fin(s[1]),
+                            clamp_unit_fin(s[2]), clamp_unit_fin(s[3])};
+    }
+  }
+}
+static void grade_gather(void *ptr, unsigned j) {
+  const Grade *g = ptr;
+  const Plane src = g->src, core = g->core;
+  const unsigned w = g->w, h = g->h, qw = g->qw;
+  const bool sep_hal = g->sep_hal;
+  const float th = g->th, knee = g->knee, hth = g->hth, hknee = g->hknee;
+  for (unsigned y = 4 * j; y < h && y < 4 * j + 4; y++)
+    for (unsigned x = 0; x < w; x++) {
+      Pixel c = src.v[y * w + x];
+      float peak = fmaxf(c.r, fmaxf(c.g, c.b));
+      float soft = fminf(2 * knee, fmaxf(0, peak - th + knee));
+      float gain = fmaxf(soft * soft / (4 * knee + .00001f), peak - th) /
+                   fmaxf(peak, .00001f) / 16;
+      Pixel *slot = &core.v[(y / 4) * qw + x / 4];
+      slot->rgb += c.rgb * gain;
+      if (sep_hal) {
+        float hs = fminf(2 * hknee, fmaxf(0, peak - hth + hknee));
+        float hgain = fmaxf(hs * hs / (4 * hknee + .00001f), peak - hth) /
+                      fmaxf(peak, .00001f) / 16;
+        slot->a += dot(c.rgb * hgain, (RGB){.55f, .35f, .10f});
+      }
+    }
+}
+static void grade_row(void *ptr, unsigned y) {
+  const Grade *g = ptr;
+  uint8_t *dst_bgra = g->dst_bgra;
+  float *dst_rgba = g->dst_rgba;
+  const float *gp = g->gp;
+  const Plane src = g->src, core = g->core, tail = g->tail;
+  const unsigned w = g->w, h = g->h;
+  const uint32_t seed = g->seed;
+  const bool sep_hal = g->sep_hal, glow = g->glow, pyramid = g->pyramid;
+  const float falloff = g->falloff, radius = g->radius, aspect = g->aspect;
+  for (unsigned x = 0; x < w; x++) {
+    unsigned i = y * w + x;
+    float u = (x + .5f) / w, v = (y + .5f) / h, dx = (u - .5f) * aspect,
+          dy = v - .5f;
+    float r2 = (dx * dx + dy * dy) * 4 / (aspect * aspect + 1);
+    RGB c = src.v[i].rgb;
+    if (gp[BS_CINEMA_CA] > 0) {
+      float offset = gp[BS_CINEMA_CA] * r2 / fmaxf(.000001f, hypotf(dx, dy));
+      c.r = edge(src, x - dx * offset, y - dy * offset).r;
+      c.b = edge(src, x + dx * offset, y + dy * offset).b;
+    }
+    if (gp[BS_CINEMA_AMB_STRENGTH] > 0) {
+      float a = (u - gp[BS_CINEMA_AMB_U]) * aspect, b = v - gp[BS_CINEMA_AMB_V];
+      c += (RGB){gp[BS_CINEMA_AMB_R], gp[BS_CINEMA_AMB_G], gp[BS_CINEMA_AMB_B]} *
+           gp[BS_CINEMA_AMB_STRENGTH] *
+           expf(-(a * a + b * b) / (radius * radius)) * (1.f - c);
+    }
+    if (pyramid) {
+      // Pixel centres on the half-size grid, including odd source
+      // dimensions. Lens stretch never widens the red film stain.
+      Pixel light = edge(core, (x + .5f) / 2 - .5f, (y + .5f) / 2 - .5f);
+      c += light.rgb * gp[BS_CINEMA_BLOOM] + (RGB){1, .095f, .035f} * (light.a * gp[BS_CINEMA_HALATION]);
+    } else if (glow) {
+      float a = (x + .5f) / 4 - .5f, b = (y + .5f) / 4 - .5f;
+      Pixel far4 = edge(tail, a, b);
+      RGB far = far4.rgb;
+      c += (edge(core, a, b).rgb * .55f + far * .45f) * gp[BS_CINEMA_BLOOM];
+      float hstain = sep_hal ? far4.a : dot(far, (RGB){.55f, .35f, .10f});
+      c += (RGB){1, .26, .08} * (hstain * gp[BS_CINEMA_HALATION]);
+    }
+    float gain = 1 / (1 + falloff * r2);
+    if (!dst_bgra && !gp[BS_CINEMA_TOOTH] && !(gp[BS_CINEMA_GRAIN] > 0.f)) {
+      // Stay in linear light for the deep canvas; the caller encodes once.
+      for (int k = 0; k < 3; k++)
+        dst_rgba[4 * (size_t)i + (size_t)k] = clamp_unit_fin(c[k] * gain * gain);
+      dst_rgba[4 * (size_t)i + 3] = src.v[i].a;
+      continue;
+    }
+    for (int k = 0; k < 3; k++)
+      c[k] = encode(c[k] * gain * gain);
+    if (gp[BS_CINEMA_TOOTH]) {
+      float a = (x + .5f) * 459 / h, b = (y + .5f) * 459 / h;
+      c *= 1 - .24f * gp[BS_CINEMA_TOOTH] * (1 - unit(4 * tooth(a, b, 4) - 1.1f));
+      c += .025f * gp[BS_CINEMA_TOOTH] * unit(2.6f - 4 * tooth(a, b, 9)) * (1.f - c);
+    }
+    if (gp[BS_CINEMA_GRAIN] > 0.f) {
+      float l = dot(c, (RGB){.2126, .7152, .0722});
+      if (gp[BS_CINEMA_GRAIN_SIZE] > 0.f || gp[BS_CINEMA_GRAIN_CHROMA] > 0.f) {
+        float gsz = isfinite(gp[BS_CINEMA_GRAIN_SIZE]) ? fminf(BS_CINEMA_GRAIN_SIZE_MAX, fmaxf(0.f, gp[BS_CINEMA_GRAIN_SIZE])) : 0.f;
+        float gch = isfinite(gp[BS_CINEMA_GRAIN_CHROMA]) ? fminf(1.f, fmaxf(0.f, gp[BS_CINEMA_GRAIN_CHROMA])) : 0.f;
+        float sin_w = smooth(l, .14f);
+        float hi_w = 1.f - smooth(fmaxf(0.f, l - .45f), .55f);
+        float l2 = l * l;
+        float dw = sin_w * (.2f + .8f * hi_w) * (1.f - l2 * l2);
+        c += grain_rgb(x, y, (float)w, gsz, gch, seed) * (gp[BS_CINEMA_GRAIN] * dw);
+      } else {
+        c += grain(x, y, seed) * gp[BS_CINEMA_GRAIN] * (1 - l * l) *
+             (.4f + .6f * smooth(l, .2f));
+      }
+    }
+    if (dst_bgra) {
+      float d = noise(x, y, 0x51ed270bu) - noise(x, y, 0xb5297a4du);
+      for (int k = 0; k < 3; k++)
+        dst_bgra[4 * i + 2 - k] =
+            byte(c[k] + d / 255 * unit(255 * fminf(c[k], 1 - c[k])));
+    } else {
+      for (int k = 0; k < 3; k++)
+        dst_rgba[4 * (size_t)i + (size_t)k] = bs_srgb_to_lin(clamp_unit_fin(c[k]));
+      dst_rgba[4 * (size_t)i + 3] = src.v[i].a;
+    }
+  }
+}
 static uint64_t cinema_post_run(uint8_t *dst_bgra, float *dst_rgba, uint32_t w,
                                 uint32_t h, const float *p, uint32_t seed) {
   float gp[BS_CINEMA_SLOTS];
@@ -100,17 +229,10 @@ static uint64_t cinema_post_run(uint8_t *dst_bgra, float *dst_rgba, uint32_t w,
   Plane src = {layer_buf_get(1, (size_t)w * (size_t)h, &src_owned), (int)w, (int)h};
   if (!src.v)
     return 0;
-  if (dst_bgra) {
-    for (size_t i = 0; i < (size_t)w * h; i++)
-      src.v[i] = load(dst_bgra + 4 * i);
-  } else {
-    for (size_t i = 0; i < (size_t)w * h; i++) {
-      const float *s = dst_rgba + 4 * i;
-      src.v[i] = (Pixel){clamp_unit_fin(s[0]), clamp_unit_fin(s[1]),
-                         clamp_unit_fin(s[2]), clamp_unit_fin(s[3])};
-    }
-  }
   unsigned qw = (w + 3) / 4, qh = (h + 3) / 4;
+  Grade g = {.dst_bgra = dst_bgra, .dst_rgba = dst_rgba, .gp = gp, .src = src,
+             .w = w, .h = h, .qw = qw, .seed = seed, .sep_hal = sep_hal, .glow = glow};
+  bs_rows(h, grade_load, &g);
   Plane core = {NULL, (int)qw, (int)qh}, tail = core;
   bool pyramid = glow && gp[BS_CINEMA_PYRAMID] >= 1;
   if (pyramid) {
@@ -131,22 +253,9 @@ static uint64_t cinema_post_run(uint8_t *dst_bgra, float *dst_rgba, uint32_t w,
     float th = lin(unit(gp[BS_CINEMA_THRESHOLD])), knee = fmaxf(.0001f, th * .5f);
     float hth = 0.f, hknee = 0.f;
     if (sep_hal) bs_halation_knee(gp[BS_CINEMA_HAL_THRESHOLD], false, &hth, &hknee);
-    for (unsigned y = 0; y < h; y++)
-      for (unsigned x = 0; x < w; x++) {
-        Pixel c = src.v[y * w + x];
-        float peak = fmaxf(c.r, fmaxf(c.g, c.b));
-        float soft = fminf(2 * knee, fmaxf(0, peak - th + knee));
-        float gain = fmaxf(soft * soft / (4 * knee + .00001f), peak - th) /
-                     fmaxf(peak, .00001f) / 16;
-        Pixel *slot = &core.v[(y / 4) * qw + x / 4];
-        slot->rgb += c.rgb * gain;
-        if (sep_hal) {
-          float hs = fminf(2 * hknee, fmaxf(0, peak - hth + hknee));
-          float hgain = fmaxf(hs * hs / (4 * hknee + .00001f), peak - hth) /
-                        fmaxf(peak, .00001f) / 16;
-          slot->a += dot(c.rgb * hgain, (RGB){.55f, .35f, .10f});
-        }
-      }
+    g.th = th, g.knee = knee, g.hth = hth, g.hknee = hknee;
+    g.core = core;
+    bs_rows(qh, grade_gather, &g);
     float sigma = fminf(64, fmaxf(.8f, gp[BS_CINEMA_SIGMA] * .25f));
     blur(core, core.v + 2 * n, sigma, true);
     memcpy(tail.v, core.v, n * sizeof(Pixel));
@@ -154,81 +263,12 @@ static uint64_t cinema_post_run(uint8_t *dst_bgra, float *dst_rgba, uint32_t w,
     float tsigma = hs > 0.f ? fminf(sigma * 1.7320508f * (1.f + hs), 128.f) : sigma * 1.7320508f;
     blur(tail, core.v + 2 * n, tsigma, true);
   }
-  float falloff = 1 / sqrtf(1 - fminf(BS_CINEMA_VIGNETTE_MAX, unit(gp[BS_CINEMA_VIGNETTE]))) - 1;
-  float radius = fmaxf(gp[BS_CINEMA_AMB_RADIUS], BS_CINEMA_AMB_RADIUS_MIN);
-  float aspect = (float)w / h;
-  for (unsigned y = 0; y < h; y++)
-    for (unsigned x = 0; x < w; x++) {
-      unsigned i = y * w + x;
-      float u = (x + .5f) / w, v = (y + .5f) / h, dx = (u - .5f) * aspect,
-            dy = v - .5f;
-      float r2 = (dx * dx + dy * dy) * 4 / (aspect * aspect + 1);
-      RGB c = src.v[i].rgb;
-      if (gp[BS_CINEMA_CA] > 0) {
-        float offset = gp[BS_CINEMA_CA] * r2 / fmaxf(.000001f, hypotf(dx, dy));
-        c.r = edge(src, x - dx * offset, y - dy * offset).r;
-        c.b = edge(src, x + dx * offset, y + dy * offset).b;
-      }
-      if (gp[BS_CINEMA_AMB_STRENGTH] > 0) {
-        float a = (u - gp[BS_CINEMA_AMB_U]) * aspect, b = v - gp[BS_CINEMA_AMB_V];
-        c += (RGB){gp[BS_CINEMA_AMB_R], gp[BS_CINEMA_AMB_G], gp[BS_CINEMA_AMB_B]} *
-             gp[BS_CINEMA_AMB_STRENGTH] *
-             expf(-(a * a + b * b) / (radius * radius)) * (1.f - c);
-      }
-      if (pyramid) {
-        // Pixel centres on the half-size grid, including odd source
-        // dimensions. Lens stretch never widens the red film stain.
-        Pixel light = edge(core, (x + .5f) / 2 - .5f, (y + .5f) / 2 - .5f);
-        c += light.rgb * gp[BS_CINEMA_BLOOM] + (RGB){1, .095f, .035f} * (light.a * gp[BS_CINEMA_HALATION]);
-      } else if (glow) {
-        float a = (x + .5f) / 4 - .5f, b = (y + .5f) / 4 - .5f;
-        Pixel far4 = edge(tail, a, b);
-        RGB far = far4.rgb;
-        c += (edge(core, a, b).rgb * .55f + far * .45f) * gp[BS_CINEMA_BLOOM];
-        float hstain = sep_hal ? far4.a : dot(far, (RGB){.55f, .35f, .10f});
-        c += (RGB){1, .26, .08} * (hstain * gp[BS_CINEMA_HALATION]);
-      }
-      float gain = 1 / (1 + falloff * r2);
-      if (!dst_bgra && !gp[BS_CINEMA_TOOTH] && !(gp[BS_CINEMA_GRAIN] > 0.f)) {
-        // Stay in linear light for the deep canvas; the caller encodes once.
-        for (int k = 0; k < 3; k++)
-          dst_rgba[4 * (size_t)i + (size_t)k] = clamp_unit_fin(c[k] * gain * gain);
-        dst_rgba[4 * (size_t)i + 3] = src.v[i].a;
-        continue;
-      }
-      for (int k = 0; k < 3; k++)
-        c[k] = encode(c[k] * gain * gain);
-      if (gp[BS_CINEMA_TOOTH]) {
-        float a = (x + .5f) * 459 / h, b = (y + .5f) * 459 / h;
-        c *= 1 - .24f * gp[BS_CINEMA_TOOTH] * (1 - unit(4 * tooth(a, b, 4) - 1.1f));
-        c += .025f * gp[BS_CINEMA_TOOTH] * unit(2.6f - 4 * tooth(a, b, 9)) * (1.f - c);
-      }
-      if (gp[BS_CINEMA_GRAIN] > 0.f) {
-        float l = dot(c, (RGB){.2126, .7152, .0722});
-        if (gp[BS_CINEMA_GRAIN_SIZE] > 0.f || gp[BS_CINEMA_GRAIN_CHROMA] > 0.f) {
-          float gsz = isfinite(gp[BS_CINEMA_GRAIN_SIZE]) ? fminf(BS_CINEMA_GRAIN_SIZE_MAX, fmaxf(0.f, gp[BS_CINEMA_GRAIN_SIZE])) : 0.f;
-          float gch = isfinite(gp[BS_CINEMA_GRAIN_CHROMA]) ? fminf(1.f, fmaxf(0.f, gp[BS_CINEMA_GRAIN_CHROMA])) : 0.f;
-          float sin_w = smooth(l, .14f);
-          float hi_w = 1.f - smooth(fmaxf(0.f, l - .45f), .55f);
-          float l2 = l * l;
-          float dw = sin_w * (.2f + .8f * hi_w) * (1.f - l2 * l2);
-          c += grain_rgb(x, y, (float)w, gsz, gch, seed) * (gp[BS_CINEMA_GRAIN] * dw);
-        } else {
-          c += grain(x, y, seed) * gp[BS_CINEMA_GRAIN] * (1 - l * l) *
-               (.4f + .6f * smooth(l, .2f));
-        }
-      }
-      if (dst_bgra) {
-        float d = noise(x, y, 0x51ed270bu) - noise(x, y, 0xb5297a4du);
-        for (int k = 0; k < 3; k++)
-          dst_bgra[4 * i + 2 - k] =
-              byte(c[k] + d / 255 * unit(255 * fminf(c[k], 1 - c[k])));
-      } else {
-        for (int k = 0; k < 3; k++)
-          dst_rgba[4 * (size_t)i + (size_t)k] = bs_srgb_to_lin(clamp_unit_fin(c[k]));
-        dst_rgba[4 * (size_t)i + 3] = src.v[i].a;
-      }
-    }
+  g.pyramid = pyramid;
+  g.falloff = 1 / sqrtf(1 - fminf(BS_CINEMA_VIGNETTE_MAX, unit(gp[BS_CINEMA_VIGNETTE]))) - 1;
+  g.radius = fmaxf(gp[BS_CINEMA_AMB_RADIUS], BS_CINEMA_AMB_RADIUS_MIN);
+  g.aspect = (float)w / h;
+  g.core = core, g.tail = tail;
+  bs_rows(h, grade_row, &g);
   free(core.v);
   layer_buf_put(src.v, src_owned);
   return 1;

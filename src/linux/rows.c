@@ -12,6 +12,7 @@
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -22,7 +23,30 @@ typedef struct {
   void *context;
 } Rows;
 
-static unsigned cpu_budget(void) {
+#ifdef __linux__
+static void read_numbers(const char *root, const char *name, long *a, long *b) {
+  char path[256];
+  snprintf(path, sizeof path, "%s/%s", root, name);
+  FILE *f = fopen(path, "re");
+  if (!f) return;
+  if (fscanf(f, "%ld %ld", a, b) < 1) *a = 0;
+  fclose(f);
+}
+
+// CPUs a container's cgroup quota allows, rounded up, or 0 without one. Its cgroup is mounted at
+// `root`: cgroup v2 has the quota and period in cpu.max, v1 has a file for each.
+static long quota_cpus(const char *root) {
+  long quota = 0, period = 0, unused;
+  read_numbers(root, "cpu.max", &quota, &period);
+  if (!period) {
+    read_numbers(root, "cpu/cpu.cfs_quota_us", &quota, &unused);
+    read_numbers(root, "cpu/cpu.cfs_period_us", &period, &unused);
+  }
+  return quota > 0 && period > 0 ? (quota - 1) / period + 1 : 0;
+}
+#endif
+
+unsigned bs_cpu_budget(void) {
   static _Atomic unsigned cached;
   unsigned n = atomic_load_explicit(&cached, memory_order_relaxed);
   if (n) return n;
@@ -33,6 +57,10 @@ static unsigned cpu_budget(void) {
   if (sched_getaffinity(0, sizeof set, &set) == 0) detected = CPU_COUNT(&set);
 #endif
   if (detected <= 0) detected = sysconf(_SC_NPROCESSORS_ONLN);
+#ifdef __linux__
+  long quota = quota_cpus("/sys/fs/cgroup");
+  if (quota && quota < detected) detected = quota;
+#endif
   n = detected > 1 ? (detected > 32 ? 32u : (unsigned)detected) : 1u;
   atomic_store_explicit(&cached, n, memory_order_relaxed);
   return n;
@@ -139,7 +167,7 @@ static void pool_ensure(unsigned want) {
 
 void bs_rows(unsigned count, RowFn fn, void *context) {
   if (!count) return;
-  unsigned budget = cpu_budget();
+  unsigned budget = bs_cpu_budget();
   if (count == 1 || budget <= 1) {
     for (unsigned y = 0; y < count; y++)
       fn(context, y);

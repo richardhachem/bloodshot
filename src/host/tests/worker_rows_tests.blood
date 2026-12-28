@@ -1,0 +1,155 @@
+/// Tests for the CPU worker pool (`src/linux/rows.c`, `src/win/rows.c`) that need its internals:
+/// C23 harnesses built from the real sources.
+namespace bloodshot.gpu
+
+/// Builds `source` with the repo's own `parts` in the folder `dir`, runs it on `args` and asserts that
+/// it exits with 0. Does nothing without a clang.
+priv fn run_harness(dir: str, source: str, parts: [str], args: [str]) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let probe = std.sys.command("clang")
+    probe.args = ["--version"]
+    let has_cc = try {
+        std.sys.Process.run_status(probe)?.status is std.sys.Exit.Code { code: 0u8 }
+    } catch { std.sys.IoError { .. } => false }
+    if !has_cc { return }
+    std.sys.write_text("$dir/harness.c", source)?
+    let cc = std.sys.command("clang")
+    cc.args = ["-std=c23", "-O2", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-I.", "$dir/harness.c",
+        "-o", "$dir/harness.exe"]
+    for part in parts { cc.args.push(part.clone()) }
+    if std.os.target_os() == 0u8 { cc.args.push("-lm") }
+    let built = std.sys.Process.run_status(cc)?
+    assert built.stderr == ""
+    assert built.status is std.sys.Exit.Code { code: 0u8 }
+    let run = std.sys.command("$dir/harness.exe")
+    run.args = args.to_vec()
+    assert std.sys.Process.run_status(run)?.status is std.sys.Exit.Code { code: 0u8 }
+}
+
+/// The film grade (`src/linux/optics.h`) on the pool against the same grade one row at a time.
+/// argv: the grades' parameter blocks as raw f32.
+priv const CINEMA_ROWS_HARNESS: str = """
+#define bs_rows pool_rows
+#ifdef _WIN32
+#include "src/win/rows.c"
+#else
+#include "src/linux/rows.c"
+#endif
+#undef bs_rows
+#include "src/gpu/cinema_abi.h"
+#include <stdio.h>
+#include <string.h>
+
+static bool serial;
+static unsigned pooled;
+void bs_rows(unsigned count, RowFn fn, void *context) {
+  if (serial) {
+    for (unsigned y = 0; y < count; y++) fn(context, y);
+  } else {
+    pooled += count;
+    pool_rows(count, fn, context);
+  }
+}
+uint64_t bloodshot_cinema_post_slice(uint8_t *, uint64_t, uint32_t, uint32_t, const float *, uint64_t, uint32_t);
+uint64_t bs_cinema_post_linear(float *, uint64_t, uint32_t, uint32_t, const float *, uint64_t, uint32_t);
+
+enum { W = 321, H = 181, N = 4 * W * H };
+static uint8_t frame[N], byte_out[2][N];
+static float plate[N], float_out[2][N];
+
+int main(int argc, char **argv) {
+  if (argc != 2) return 2;
+  for (unsigned i = 0; i < N; i++) {
+    frame[i] = (uint8_t)(i * 37 + i / 251 * 11);
+    plate[i] = frame[i] / 200.f - .1f;
+  }
+  FILE *f = fopen(argv[1], "rb");
+  float p[BS_CINEMA_SLOTS];
+  int grades = 0;
+  while (f && fread(p, sizeof p, 1, f) == 1) {
+    grades++;
+    for (int one = 0; one < 2; one++) {
+      serial = one;
+      pooled = 0;
+      memcpy(byte_out[one], frame, sizeof frame);
+      memcpy(float_out[one], plate, sizeof plate);
+      if (!bloodshot_cinema_post_slice(byte_out[one], N, W, H, p, BS_CINEMA_SLOTS, 7) ||
+          !bs_cinema_post_linear(float_out[one], N, W, H, p, BS_CINEMA_SLOTS, 7)) return 3;
+      // Loading and writing alone are two passes over every row of both frames.
+      if (!one && pooled < 4 * H) return 4;
+    }
+    if (!memcmp(byte_out[0], frame, sizeof frame) || !memcmp(float_out[0], plate, sizeof plate)) return 5;
+    if (memcmp(byte_out[0], byte_out[1], sizeof frame) || memcmp(float_out[0], float_out[1], sizeof plate)) return 6;
+  }
+  return grades ? 0 : 7;
+}
+"""
+
+test "bloodshot.gpu: the CPU CinemaGrade is byte-identical on the worker pool and one row at a time" {
+    // macOS grades in Metal and has no CPU pass.
+    if std.os.target_os() == 1u8 { return }
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        // `clean_digital` is absent: it changes 3D plates only.
+        let bytes = std.bytes.Bytes.new()
+        for g in [
+            CinemaGrade.apple_dark(), CinemaGrade.crimson_halation(), CinemaGrade.neon_dark(), CinemaGrade.crimson_cinema(),
+            CinemaGrade.studio_neutral(), CinemaGrade.film_35mm(), CinemaGrade.editorial_print(),
+            CinemaGrade.kodak_5219_35mm(), CinemaGrade.kodak_5247_1980(), CinemaGrade.kodak_2383_warm(),
+            CinemaGrade.kodak_2383_cool(), CinemaGrade.super16_grain(),
+            // What no look sets: printed tooth, and a halation threshold on the quarter-size glow.
+            CinemaGrade { print_tooth: 0.85, halation_threshold: 0.7, halation_spread: 0.5, ..CinemaGrade.editorial_print() },
+            // No grain or tooth: the float frame stays in linear light.
+            CinemaGrade { vignette: 0.3, ca_px: 2.0 },
+        ] {
+            for v in g.gpu_params(1080.0) { bytes.push_u32_le(std.f32.to_bits(v)) }
+        }
+
+        let (pid, nonce) = std.sys.Fs.temp_seed("cinema-rows")
+        let dir = "target/cinema-rows-${pid}-${nonce}"
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write("$dir/grades.f32", std.bytes.Bytes.into_vec(move bytes))?
+        run_harness(dir, CINEMA_ROWS_HARNESS, ["src/linux/layer.c", "src/linux/bloom.c", "src/linux/fx_banks.c"],
+            ["$dir/grades.f32"])?
+    }
+}
+
+/// argv: an empty folder that stands in for a container's /sys/fs/cgroup.
+priv const CPU_QUOTA_HARNESS: str = """
+#include "src/linux/rows.c"
+#include <sys/stat.h>
+
+static const char *root;
+static bool put(const char *name, const char *text) {
+  char path[256];
+  snprintf(path, sizeof path, "%s/%s", root, name);
+  FILE *f = fopen(path, "w");
+  return f && fputs(text, f) >= 0 && !fclose(f);
+}
+
+int main(int argc, char **argv) {
+  char cpu[256];
+  root = argv[argc - 1];
+  snprintf(cpu, sizeof cpu, "%s/cpu", root);
+  if (quota_cpus(root) || mkdir(cpu, 0700)) return 1;
+  // cgroup v1: -1 is no limit.
+  if (!put("cpu/cpu.cfs_period_us", "100000") || !put("cpu/cpu.cfs_quota_us", "-1") || quota_cpus(root)) return 2;
+  if (!put("cpu/cpu.cfs_quota_us", "400000") || quota_cpus(root) != 4) return 3;
+  // cgroup v2, parts of a CPU rounded up.
+  if (!put("cpu.max", "800000 100000") || quota_cpus(root) != 8) return 4;
+  if (!put("cpu.max", "150000 100000") || quota_cpus(root) != 2) return 5;
+  if (!put("cpu.max", "50000 100000") || quota_cpus(root) != 1) return 6;
+  if (!put("cpu/cpu.cfs_quota_us", "-1") || !put("cpu.max", "max 100000") || quota_cpus(root)) return 7;
+  return 0;
+}
+"""
+
+test "bloodshot.gpu: a container's cgroup quota bounds the Linux worker team" {
+    if std.os.target_os() != 0u8 { return }
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let (pid, nonce) = std.sys.Fs.temp_seed("cpu-quota")
+        let dir = "target/cpu-quota-${pid}-${nonce}"
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        std.sys.Fs.make_dir_all("$dir/cgroup")?
+        run_harness(dir, CPU_QUOTA_HARNESS, [], ["$dir/cgroup"])?
+    }
+}
