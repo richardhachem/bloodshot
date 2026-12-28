@@ -97,6 +97,7 @@ fetch "https://static.rust-lang.org/rustup/archive/$RUSTUP_VER/$HOST/rustup-init
 apply wgpu-core "wgpu-core-$CORE_VER-map-read-barrier"
 apply wgpu-native wgpu-native-29.0.1.1-local-core
 apply wgpu-native wgpu-native-29.0.1.1-acceleration-structures
+apply wgpu-native wgpu-native-29.0.1.1-pipeline-cache
 
 if [[ -z "${LIBCLANG_PATH:-}" ]]; then
   clang="$(command -v "${BLOOD_CC:-clang}" 2>/dev/null)" || die "no clang found; set LIBCLANG_PATH to the folder that holds libclang"

@@ -34,6 +34,7 @@
 #include <webgpu/webgpu.h>
 #include <webgpu/wgpu.h>
 #include "../linux/compute.h"
+#include "../linux/shader_cache.h"
 #include "../mac/err_shared.h"
 #include "png_write.h"
 
@@ -356,11 +357,11 @@ static WGPUDevice win_request_device(const WinCandidate *c, bool rays, bool rais
     return NULL;
   }
   WGPUDeviceDescriptor descriptor = WGPU_DEVICE_DESCRIPTOR_INIT;
-  const WGPUFeatureName feature = (WGPUFeatureName)WGPUNativeFeature_RayQuery;
-  if (rays) {
-    descriptor.requiredFeatures = &feature;
-    descriptor.requiredFeatureCount = 1;
-  }
+  WGPUFeatureName features[2];
+  descriptor.requiredFeatures = features;
+  if (rays) features[descriptor.requiredFeatureCount++] = (WGPUFeatureName)WGPUNativeFeature_RayQuery;
+  if (raise && bs_shader_cache_wanted(c->adapter))
+    features[descriptor.requiredFeatureCount++] = (WGPUFeatureName)WGPUNativeFeature_PipelineCache;
   WGPULimits limits = WGPU_LIMITS_INIT;
   if (raise) bs_raise(c->adapter, &limits);
   descriptor.requiredLimits = &limits;

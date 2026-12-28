@@ -3,6 +3,7 @@
 // requesting author. Do not continue with an invalid wgpu object.
 #include "compute.h"
 #include "rows.h"
+#include "shader_cache.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -162,7 +163,7 @@ static bool refused(Compute *g,WGPUDeviceDescriptor *dd) {
   fprintf(stderr,"compute: no device with ray queries (%s)\n",g->error);
   g->queries=false;
   g->error[0]=0;
-  dd->requiredFeatureCount=0;
+  dd->requiredFeatureCount--;
   return true;
 }
 Compute *bs_compute(void) {
@@ -221,6 +222,9 @@ Compute *bs_compute(void) {
   WGPURequestDeviceCallbackInfo dcb=WGPU_REQUEST_DEVICE_CALLBACK_INFO_INIT;
   dcb.mode=WGPUCallbackMode_AllowSpontaneous;
   dcb.callback=device; dcb.userdata1=&w;
+  WGPUFeatureName features[2];
+  dd.requiredFeatures=features;
+  if (bs_shader_cache_wanted(w.adapter)) features[dd.requiredFeatureCount++]=(WGPUFeatureName)WGPUNativeFeature_PipelineCache;
 #ifdef WGPU_NATIVE_ACCELERATION_STRUCTURES
   // BLOODSHOT_RAY_QUERY=0 keeps the compute shader's own traversal.
   const char *want=getenv("BLOODSHOT_RAY_QUERY");
@@ -228,7 +232,7 @@ Compute *bs_compute(void) {
   if (!g->software && wgpuAdapterHasFeature(w.adapter,rays)) {
     if (getenv("BLOODSHOT_GPU_INFO")) fprintf(stderr,"compute: ray queries available\n");
     g->queries=!(want && !strcmp(want,"0"));
-    dd.requiredFeatures=&rays; dd.requiredFeatureCount=g->queries;
+    if (g->queries) features[dd.requiredFeatureCount++]=rays; // Last, so refused() can drop it.
   }
 #endif
   bool ok;
@@ -300,13 +304,14 @@ typedef struct {
   WGPUShaderModule module;
   const char *const *entries;
   WGPUComputePipeline *pipes;
+  ShaderCache cache;
 } Kernels;
 static void kernel(void *ptr,unsigned j) {
   Kernels *k=ptr;
   WGPUComputePipelineDescriptor pd=WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
   pd.compute.module=k->module;
   pd.compute.entryPoint=(WGPUStringView){k->entries[j],strlen(k->entries[j])};
-  k->pipes[j]=wgpuDeviceCreateComputePipeline(k->gpu->device,&pd);
+  k->pipes[j]=bs_shader_cache_pipeline(k->gpu,&k->cache,&pd);
 }
 // Compiles several entry points of one source, each on its own thread: a driver
 // can take many seconds for one. All of them succeed, or none is returned.
@@ -327,10 +332,12 @@ bool bs_kernels(Compute *gpu,const char *source,bool queries,const char *const *
   for (unsigned j=0;j<count;j++) pipes[j]=NULL;
   // Error scopes belong to the device, so one pair covers all the threads.
   bs_push(gpu);
-  bs_rows(count,kernel,&(Kernels){gpu,module,entries,pipes});
+  Kernels k={gpu,module,entries,pipes,bs_shader_cache_open(gpu,source,entries,count)};
+  bs_rows(count,kernel,&k);
   bool ok=bs_pop(gpu);
   wgpuShaderModuleRelease(module);
   for (unsigned j=0;j<count;j++) ok=ok && pipes[j];
+  bs_shader_cache_close(&k.cache,ok);
   if (!ok) for (unsigned j=0;j<count;j++) if (pipes[j]) { wgpuComputePipelineRelease(pipes[j]); pipes[j]=NULL; }
   return ok;
 }
