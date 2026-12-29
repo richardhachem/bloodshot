@@ -391,7 +391,7 @@ test "probe.cli: --json decodes cleanly for all sections and matches live engine
         assert text.contains("[limits]")
         assert text.contains("wgpu_shutter<=4096/axis")
         assert text.contains("BLOODSHOT_WGPU_BACKEND")
-        assert text.contains("all 40 variables")
+        assert text.contains("all 42 variables")
         assert run_probe_args(["--section", "bogus"]) == 2u8
     }
 }
