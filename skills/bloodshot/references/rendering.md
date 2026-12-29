@@ -93,6 +93,21 @@ Install it with `./scripts/bloodshot setup --oidn`. `BLOODSHOT_DENOISE`, `BLOODS
 
 It runs on the NVIDIA card that traces (matched by UUID, then PCI address), or on the CPU with a message when that card can't; `BLOODSHOT_OIDN_DEVICE=cuda` or `cpu` allows only one. `film_transparent` keeps its alpha exactly as traced, and with it the traced light of every pixel that lets light through (clear glass, soft edges), so give glass cutouts the samples they needed before. The shadow on a `shadow_catcher` still goes through its own filter, with at least three passes. `Temporal3D` exposures are refused. At 1080p on an RTX A4000 it takes about 0.1 s a frame. Start at `BLOODSHOT_SPP=16`: on glass, wax and soft shadows that came at least as close to a 1,024-sample plate as 64 samples with the built-in filter, with about the same flicker. At 8, small mirrored details smear and wires behind glass bend.
 
+### Calm slow movement in glass and reflections
+
+Grain changes with every frame. A denoiser turns what is left of it into soft patches that drift, most visibly in glass, frosted glass and mirrors. To tell this from a real error, hold the scene still: whatever moves then is grain, and it halves with every four times the samples.
+
+- `Trace3D { min_inner_reflection: 0.25, .. }` (Linux and Windows) is for a lamp mirrored inside clear glass, where more samples alone hardly help. It costs about 3% more tracing time and adds about a tenth to the grain of the view through the glass.
+- Spend samples where the grain is: `spp: 64` with `min_spp: 16` and `adaptive_error: 0.2` stops calm pixels early and always gives clear glass the full count. With Open Image Denoise this took half the tracing time of 64 samples everywhere, with nearly the same calm. `BLOODSHOT_SPP=64 BLOODSHOT_ADAPTIVE_ERROR=0.2` tries it without a build, with the minimum of the film.
+
+For a moving scene with glass, frosted glass or mirrors on Linux and Windows, start from all of these together with `BLOODSHOT_DENOISE=oidn`:
+
+```blood
+Trace3D { spp: 64u32, min_spp: 16u32, adaptive_error: 0.2, min_inner_reflection: 0.25, .. }
+```
+
+At 1080p on an RTX A4000 a test scene with a glass ball took 1.1 s a picture this way, against 0.8 s at 16 samples, and the slow patches in the ball were about half as strong. A curved mirror keeps a little movement.
+
 ### Keep subpixel strands, twigs and wires
 
 For offline MetalRT, try `--trace-detail 2` on a small crop first. The flag overrides `BLOODSHOT_TRACE_DETAIL`, which overrides `CanvasSpec.trace_detail` (`u32`, default `1`). Only `1` and `2` are valid. Linear probes also read the environment variable. The interactive viewer, Linux and Windows keep the native trace grid.

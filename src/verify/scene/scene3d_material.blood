@@ -310,6 +310,8 @@ priv fn check_scene3d_fog_ranges(p: [f32], base: u64, frame: u64, k: u64) fails 
     if !air_ok { fail scene3d_mat_err(frame, k, "invalid Scene3D air settings") }
     let film = p[base + FOG_FILM_TRANSPARENT]
     if film != 0.0 && film != 1.0 { fail scene3d_mat_err(frame, k, "film_transparent=$film must be 0 or 1") }
+    let inner = p[base + FOG_INNER_REFLECTION]
+    if !scene3d_in_range(inner, 0.0, 0.9) { fail scene3d_mat_err(frame, k, "min_inner_reflection=$inner out of [0, 0.9]") }
 }
 
 /// Mirrors `bs_material_validate` (`src/mac/pathtrace_material_mac.m`) for non-cryo draw records.
