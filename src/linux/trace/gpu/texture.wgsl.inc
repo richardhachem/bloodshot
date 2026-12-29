@@ -61,10 +61,8 @@ fn textureMap(index:f32,color:bool,uv:UV)->vec3f {
     }
     if(!ok || (!near && all(size==vec2u(1)))) {return texelRgb(base);}
     let dir=select(vec2f(xy,mean+halfD-diag.x),vec2f(mean+halfD-diag.y,xy),diag.x>diag.y);
-    // The axis is in texels of level 0, so the CPU divides by that size. `size` smears a minified
-    // map along it. Kept for the scenes that this shader drew before, whose pictures it would change.
-    let full=select(size,info.xy,hasCloth || hasAlpha);
-    let axis=select(dir*(major/(max(1.e-15,length(dir))*vec2f(full))),vec2f(0),near);
+    // The axis is in texels of level 0, so divide by that size, as the CPU does.
+    let axis=select(dir*(major/(max(1.e-15,length(dir))*vec2f(info.xy))),vec2f(0),near);
     let steps=select(u32(clamp(ceil(major/minor-.05),1.,16.)),1u,near);
     var sum=vec3f(0);
     for(var j=0u;j<steps;j++) {
