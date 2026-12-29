@@ -10,6 +10,9 @@
 >
 > The name Bloodshot is used here only to say what this is a fork of.
 
+**Why this fork?** I think Bloodshot is an awesome project. I want to see how far it can go on Windows, and give back to
+the people who make it: test results, clear bug reports, and code under the same MIT licence that they are free to use.
+
 [What this fork adds](#what-this-fork-adds) · [Install this fork](#install-this-fork) · [About Bloodshot](#about-bloodshot) · [Example films](docs/films.md) · [Docs](docs/)
 
 ## What this fork adds
