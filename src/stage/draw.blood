@@ -98,6 +98,13 @@ priv struct AutoTextFit {
     /// False for `FaceTable.draw_text`, which already carries the exact registered-face advance and
     /// only needs vertical expansion when the host face is taller than `line_height(size_pt)`.
     fit_w: bool = true
+    /// For a run without `fit_w`: widens its box to the right when the measured line is longer, so the
+    /// host does not end it with an ellipsis. A line that fits keeps its box.
+    grow_w: bool = false
+    /// Widens `mask` with it: true for a mask around the whole line, false for a moving column.
+    grow_mask: bool = false
+    /// What a fitted `mask` is wider than its line, in points.
+    mask_pad: f32 = TEXT_BOX_PAD_PT
 }
 
 @budget(max_heap_allocs: 0)
@@ -206,12 +213,13 @@ priv fn native_text_face(face: u8) -> u8 {
     if face == ui.FACE_TABULAR_MONO && std.os.target_os() == 2u8 { ui.FACE_REGULAR } else { face }
 }
 
-/// Queues the text node just declared (nothing if the declaration count is still `before`) for a
-/// height fit after layout, together with the mask box at `mask` it is clipped to. Its width stays.
-priv fn fit_last_text_height(mut stage: Stage, v: ui.View<PreviewMsg>, before: u64, mask: u32) {
+/// Queues the text node just declared (nothing if the declaration count is still `before`) for a fit
+/// after layout: it grows to the measured height and, if the line is longer than its box, to the
+/// measured width, together with the box at `mask` that clips the whole line.
+priv fn grow_last_text(mut stage: Stage, v: ui.View<PreviewMsg>, before: u64, mask: u32) {
     let after = v.decl.len()
     if after > before {
-        stage.auto_text.push(AutoTextFit { node: (after - 1).to_u32(), mask, fit_w: false })
+        stage.auto_text.push(AutoTextFit { node: (after - 1).to_u32(), mask, fit_w: false, grow_w: true, grow_mask: true })
     }
 }
 
@@ -231,25 +239,34 @@ priv fn fit_auto_text_targets(
     let n = std.num.min<u64>(n_decl, std.num.min<u64>(n_tgt, lines.len))
     for k in 0..fits.len {
         let fit = fits[k]
-        if !fit.fit_w { continue }
+        if !fit.fit_w && !fit.grow_w { continue }
         let ni = fit.node.to_u64()
         if ni >= n || !(kinds[ni] is ui.engine.Kind.Text) { continue }
         let adv = lines[ni]
         if !std.f32.is_finite(adv) || !(adv > 0.0) { continue }
         let want_w = adv + TEXT_BOX_PAD_PT
         let cur = targets[ni]
+        if !fit.fit_w && adv + 1.0 <= cur.w { continue }
         if want_w != cur.w {
             let next = ui.Rect { w: want_w, ..cur }
             targets[ni] = next
             resize_place_wrapper(parents, ni, next, mut targets)
         }
+        if !fit.fit_w {
+            let mi = fit.mask.to_u64()
+            if fit.grow_mask && fit.mask != ui.NO_NODE && mi < n_decl && mi < n_tgt {
+                let mr = targets[mi]
+                let next_m = ui.Rect { w: mr.w + want_w - cur.w, ..mr }
+                targets[mi] = next_m
+                resize_place_wrapper(parents, mi, next_m, mut targets)
+            }
+            continue
+        }
         if fit.mask != ui.NO_NODE {
             let mi = fit.mask.to_u64()
             if mi < n_decl && mi < n_tgt {
                 let mr = targets[mi]
-                // The mask keeps on the right the margin it was placed with on the left.
-                let side = cur.x - mr.x
-                let want_mw = want_w + (if side > 2.5 { 2.0 * side } else { TEXT_BOX_PAD_PT })
+                let want_mw = want_w + fit.mask_pad
                 // First valid run targeting this auto-mask sets its exact measured width (tightening
                 // narrow registered faces as well as widening); later runs sharing it (slot roll)
                 // expand to the wider of the two.
@@ -313,7 +330,7 @@ priv fn draw_text_fitted(
     if edge_pt > 0.0 { let _ = v.slide_text(0.0, 0.0, edge_pt) }
     let after = v.decl.len()
     if after > before {
-        stage.auto_text.push(AutoTextFit { node: (after - 1).to_u32(), mask: auto_mask })
+        stage.auto_text.push(AutoTextFit { node: (after - 1).to_u32(), mask: auto_mask, mask_pad: 2.0 * text_side_pad(spec.size_pt) })
     }
     if spec.loose > 0.0 { stage.glide_last_at(v, spec.loose) }
     if spec.mask_bits != 0 { stage.mask_last(v, spec.mask_bits) }
@@ -489,18 +506,19 @@ test "bloodshot.draw: draw_masked_rise and draw_slot_roll keep signed coordinate
     assert h.stage.dropped == 0 && h.fb.runs.len() == 6
     let lh = line_height(MB_PT)
     let edge = SLOT_EDGE_EM * MB_PT
+    let side = text_side_pad(MB_PT)
     let w = text_w("Rise", MB_PT, ui.FACE_REGULAR) + 4.0
-    let roll_w = std.num.max<f32>(text_w("OLD", MB_PT, ui.FACE_REGULAR), text_w("NEW", MB_PT, ui.FACE_REGULAR)) + 8.0
+    let roll_w = std.num.max<f32>(text_w("OLD", MB_PT, ui.FACE_REGULAR), text_w("NEW", MB_PT, ui.FACE_REGULAR)) + 4.0 + 2.0 * side
 
     // In the scope: the line is half-way up a 12 pt rise from (-20, -10), inside a mask that
-    // reaches 4 pt above the line and 2 pt beside it plus its soft edge, all of it past the frame's
+    // reaches 4 pt above the line plus its soft edge and `side` beside it, all of it past the frame's
     // top-left corner.
     let (rise, rise_mask) = mb_run(h.fb, 0)
     assert rise.x == -20.0 && rise.y == -4.0 && rise.w == w
-    assert rise_mask.x == -22.0 && (rise_mask.y - (-14.0 - edge)).abs() < 0.001
-    assert rise_mask.w == w + 4.0 && (rise_mask.h - (lh + 6.0 + 2.0 * edge)).abs() < 0.001
+    assert rise_mask.x == -20.0 - side && (rise_mask.y - (-14.0 - edge)).abs() < 0.001
+    assert rise_mask.w == w + 2.0 * side && (rise_mask.h - (lh + 6.0 + 2.0 * edge)).abs() < 0.001
     assert (h.fb.runs[0].fade_y - edge).abs() < 0.001
-    // The roll: both words travel through one mask at (-18, -32); the old one is on its way up
+    // The roll: both words travel through one mask at (-16 - side, -32); the old one is on its way up
     // and out, the new one on its way up and in, neither clamped at y = 0.
     let turn = reel_ease(0.5)
     assert turn > 0.6
@@ -508,7 +526,7 @@ test "bloodshot.draw: draw_masked_rise and draw_slot_roll keep signed coordinate
     let (new, new_mask) = mb_run(h.fb, 2)
     assert old.x == -16.0 && (old.y - (-30.0 - 20.0 * turn)).abs() < 0.001 && old.y < -30.0
     assert new.x == -16.0 && (new.y - old.y - 20.0).abs() < 0.001 && new.y > -30.0 && new.y < 0.0
-    assert old_mask == new_mask && old_mask.x == -18.0 && (old_mask.y - (-32.0 - edge)).abs() < 0.001
+    assert old_mask == new_mask && old_mask.x == -16.0 - side && (old_mask.y - (-32.0 - edge)).abs() < 0.001
     assert old_mask.w == roll_w && (old_mask.h - (lh + 4.0 + 2.0 * edge)).abs() < 0.001
     // Every node of the three is declared bleed, so the verifier lets them cross the edge.
     let d = h.slab.v.decl

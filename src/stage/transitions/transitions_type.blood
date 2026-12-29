@@ -175,7 +175,7 @@ priv fn fx_fr_run_w(mut v: ui.View<PreviewMsg>, mut stage: Stage, key: str, s: s
     let txt_st = v.style(ui.Style { font: ui.Font.sized(r.size_pt, native_text_face(r.face)), color: .Some(r.ink) })
     let before = v.decl.len()
     v.text_box("t", s, ui.Sizing.Fixed { pt: r.w }, ui.Sizing.Fixed { pt: r.lh }, txt_st)
-    fit_last_text_height(mut stage, v, before, r.mask_node)
+    grow_last_text(mut stage, v, before, r.mask_node)
     stage.glide_last(v)
     if r.mask != 0 { stage.mask_last(v, r.mask) }
     v.end(move g)
