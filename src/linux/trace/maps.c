@@ -129,7 +129,9 @@ static uint32_t *decode_view(const uint8_t *data,int len,unsigned *w,unsigned *h
   bool is_png=len>=8 && !memcmp(data,png_sig,8);
   bool is_jpeg=!is_png && len>=3 && data[0]==255 && data[1]==216 && data[2]==255;
   if (!is_png && !is_jpeg) return NULL;
-  if (is_png && !png_complete(data,(size_t)len)) return NULL;
+  if (is_png && (!png_complete(data,(size_t)len) ||
+                 !bs_png_valid(data,(size_t)len,BS_MAP_MAX_DIM,BS_MAP_MAX_TEXELS)))
+    return NULL;
   HRESULT co=CoInitializeEx(NULL,COINIT_MULTITHREADED);
   bool uninit=SUCCEEDED(co);
   if (FAILED(co) && co!=RPC_E_CHANGED_MODE) return NULL;
@@ -161,9 +163,6 @@ static uint32_t *decode_view(const uint8_t *data,int len,unsigned *w,unsigned *h
   pixels=malloc(4ull*iw*ih);
   if (!pixels) goto done;
   if (FAILED(conv->lpVtbl->CopyPixels(conv,NULL,4u*iw,4u*iw*ih,(BYTE *)pixels))) {
-    free(pixels); pixels=NULL; goto done;
-  }
-  if (is_png && !bs_png_decoded_whole(data,(size_t)len,(const uint8_t *)pixels,iw,ih)) {
     free(pixels); pixels=NULL; goto done;
   }
   *w=iw; *h=ih;
