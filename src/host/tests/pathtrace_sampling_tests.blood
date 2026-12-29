@@ -159,6 +159,9 @@ test "bloodshot.gpu: Wave 3B combs converge to dense extinction and cubic reproj
         }
         let error = 0.0f32
         let mse = 0.0f32
+        // One step per ray, for rays that do not come from the eye.
+        let single = 0.0f32
+        let single_mse = 0.0f32
         let random = 0.0f32
         let midpoint = 0.0f32
         let linear = 0.0f32
@@ -170,8 +173,11 @@ test "bloodshot.gpu: Wave 3B combs converge to dense extinction and cubic reproj
             let z = a[k+3]-a[k]
             let b = a[k+5]-a[k+4]
             let c = a[k+6]-a[k+4]
+            let w = a[k+7]-a[k]
             error += x
             mse += x*x
+            single += w
+            single_mse += w*w
             random += y*y
             midpoint += z*z
             linear += b*b
@@ -187,6 +193,13 @@ test "bloodshot.gpu: Wave 3B combs converge to dense extinction and cubic reproj
         std.sys.Stdio.eprintln("Wave 3B moving bars: bilinear RMSE $rms_b, Catmull-Rom $rms_c")
         assert random > 0.0 && mse < random*0.6 && mse < midpoint*0.1
         assert std.f32.abs(bias) < 4.5*std.f32.sqrt(mse)/count
+        // The Metal chart leaves this column at zero.
+        if std.os.target_os() != 1u8 {
+            std.sys.Stdio.eprintln("single step: bias ${single/count}, MSE ${single_mse/count}")
+            assert std.f32.abs(single/count) < 4.5*std.f32.sqrt(single_mse)/count
+            // One random step has 13 times the variance of 13; the rest is for the rare remainder.
+            assert single_mse < 1.5*13.0*random
+        }
         assert rms_b > 0.01 && rms_c < rms_b*0.25
     }
 }

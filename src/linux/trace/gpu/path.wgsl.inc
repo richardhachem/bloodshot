@@ -98,7 +98,7 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
             weight*=v.w;
         }
         if(hasAir && inside==none) {
-            weight*=attenuation(r.o,r.d,hit.t,hash32(n.seed+n.sample*53u+key));
+            weight*=dimming(r.o,r.d,hit.t,hash32(n.seed+n.sample*53u+key),first);
         }
         if((hasLocal && cam.mists!=0u) ||
            (hasPane && cam.panes!=0u && hit.id!=none && objects[hit.id].finish.w==-4.)) {
