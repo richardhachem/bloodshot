@@ -114,6 +114,7 @@ typedef struct {
   V4 *output;
   V4 *glossy;
   bool has_glossy,on_gpu; // on_gpu: this plate was traced there
+  bool mean_guides; // guides keep the mean of every sample, also where surfaces meet
   Guide *guide;
   PtMedia *media;
   V *matte;

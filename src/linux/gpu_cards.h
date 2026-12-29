@@ -32,6 +32,8 @@ typedef struct {
 bool bs_gpu_asked(void);
 // The asked card's adapter in this instance, or NULL with the reason in err.
 WGPUAdapter bs_gpu_adapter(WGPUInstance instance,WGPUBackendType backend,char *err,size_t cap);
+// The card that traces: the asked one, or the one wgpu takes on its own.
+bool bs_gpu_current(GpuCard *out,char *err,size_t cap);
 // Checks BLOODSHOT_GPU, and points NVENC in child processes at the same card.
 bool bs_gpu_ready(char *err,size_t cap);
 #ifdef _WIN32

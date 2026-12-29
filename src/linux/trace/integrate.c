@@ -1,6 +1,7 @@
 // Deterministic reference path. One worker owns a pixel through all of its
 // samples, including the adaptive decision and the variance reduction.
 #include "history.h"
+#include "oidn.h"
 #include "aov.h"
 #include "print.h"
 #include "air.h"
@@ -577,7 +578,7 @@ static inline __attribute__((always_inline)) void pixels(void *ptr,unsigned y,bo
         mixed|=e->guide[pixel].id!=guide.id; guide=e->guide[pixel];
         if (!mixed && !(guide.second>0) && sec>0) guide.second=sec;
       }
-      if (mixed) { guide.id=Mixed; guide.tint=rgb(1); }
+      if (mixed) { guide.id=Mixed; if (!e->mean_guides) guide.tint=rgb(1); }
       e->guide[pixel]=guide;
     }
   }
@@ -623,10 +624,18 @@ const char *pt_render(Scene *s,unsigned w,unsigned h,const float *backdrop,float
   if (c[BS_CAM_HISTORY_COUNT] && backdrop) return "temporal exposures need the environment for background";
   if (s->transparent && backdrop) return "Scene3D film_transparent leaves the background empty; remove the backdrop plate";
   if (s->transparent && s->reveal.mode) return "Scene3D film_transparent cannot combine with pass_reveal";
+  OidnMode oidn;
+  const char *error=pt_oidn_begin(&oidn);
+  if (error) return error;
+  if (oidn && c[BS_CAM_HISTORY_COUNT]) {
+    if (oidn==OidnAsked) return "BLOODSHOT_DENOISE=oidn cannot clean Temporal3D exposures here yet; use auto or unset it";
+    oidn=OidnOff;
+  }
   World world;
-  const char *error=pt_world(&world,s,c);
+  error=pt_world(&world,s,c);
   size_t n=(size_t)w*h;
-  Exposure e={.world=&world,.width=w,.height=h,.roi_w=w,.roi_h=h,.control=s->control,.backdrop=backdrop};
+  Exposure e={.world=&world,.width=w,.height=h,.roi_w=w,.roi_h=h,.control=s->control,.backdrop=backdrop,
+    .mean_guides=oidn!=OidnOff};
   V4 *tmp=NULL;
   PlateScratch *ps=NULL;
   bool owned=true;
@@ -634,7 +643,7 @@ const char *pt_render(Scene *s,unsigned w,unsigned h,const float *backdrop,float
   if (!error) error=pt_aov_begin(&aov,(unsigned)c[BS_CAM_DENOISE_PASSES],w,h);
   if (error) goto done;
   bool need_denoise=c[BS_CAM_DENOISE_PASSES]!=0;
-  bool filter_here=need_denoise && !c[BS_CAM_HISTORY_COUNT];
+  bool filter_here=(need_denoise || oidn) && !c[BS_CAM_HISTORY_COUNT];
   bool need_guide=filter_here || s->reveal.mode!=0u || (aov.mask&PtAovGuides)!=0;
   bool need_media=(aov.mask&PtAovMedia)!=0;
   bool need_matte=(aov.mask&PtAovMatte)!=0;
@@ -679,12 +688,18 @@ const char *pt_render(Scene *s,unsigned w,unsigned h,const float *backdrop,float
   s->stellar=world.stellar && !c[BS_CAM_DENOISE_PASSES];
   e.lens=pt_lens(c,0);
   plate_resolve_roi(&e,&world,c);
+  double t0=pt_ms();
   error=c[BS_CAM_HISTORY_COUNT] ? pt_temporal(s,&e,tmp) : pt_raw(s,&e);
   if (error) goto done;
+  double t1=pt_ms();
   uint32_t tick=(uint32_t)c[BS_CAM_SAMPLE_TICK];
   if ((aov.mask&PtAovDefault) && (error=pt_aov_write(&aov,PtAovDefault,&e,tick))) goto done;
-  if (filter_here) pt_filter(&e,tmp);
-  if ((error=pt_photons(&e))) goto done;
+  // Open Image Denoise also cleans the caustics, as on macOS.
+  bool early=oidn!=OidnOff;
+  if (early && ((error=pt_photons(&e)) || (error=pt_oidn(&e,&oidn)))) goto done;
+  if (filter_here && need_denoise && !oidn) pt_filter(&e,tmp);
+  if (filter_here) pt_say_time(t1-t0,pt_ms()-t1);
+  if (!early && (error=pt_photons(&e))) goto done;
   if ((error=pt_shafts(&e))) goto done;
   if ((aov.mask&(PtAovMedia|PtAovMatte|PtAovLightGroups)) && (error=pt_aov_write(&aov,PtAovMedia|PtAovMatte|PtAovLightGroups,&e,tick))) goto done;
   if (s->reveal.mode) pt_reveal_apply(&e,&s->reveal);

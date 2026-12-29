@@ -606,6 +606,11 @@ fn trace(@builtin(workgroup_id) block:vec3u,@builtin(local_invocation_index) lan
             pixel.tintRough=s.tintRough;
             pixel.id=s.id;
             pixel.second=s.second;
+        } else if(meanGuides && s.id!=paneImage) {
+            let inv=1./f32(j+1u);
+            pixel.normalZ=vec4f(mix(pixel.normalZ.xyz,s.normalZ.xyz,inv),pixel.normalZ.w);
+            pixel.tintRough=vec4f(mix(pixel.tintRough.xyz,s.tintRough.xyz,inv),pixel.tintRough.w);
+            if(s.id!=pixel.id) {pixel.id=none-1u;}
         } else if(s.id!=paneImage && s.id!=pixel.id) {
             pixel.id=none-1u;
             pixel.tintRough=vec4f(1,1,1,pixel.tintRough.w);

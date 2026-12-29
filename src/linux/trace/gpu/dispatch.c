@@ -75,7 +75,7 @@ static const char kernels[]={
 
 enum { MapsOn=1, GlossOn=2, GlassOn=4, DetailOn=8, CoatOn=16, AirOn=32, DiOn=64, GridOn=128,
        PaneOn=256, StarOn=512, PaintOn=1024, LocalOn=2048, SkinOn=4096, FiberOn=8192, FuzzOn=16384, PomOn=32768, Paged=65536,
-           FireOn=131072, MediaOn=262144, QueryOn=524288, FilmOn=1048576, Cache=12 };
+           FireOn=131072, MediaOn=262144, QueryOn=524288, FilmOn=1048576, MeanOn=2097152, Cache=12 };
 typedef struct {
   uint64_t used;
   unsigned key;
@@ -162,6 +162,7 @@ static unsigned capability(const Exposure *e) {
   if (e->control&Generic) key|=Paged-1;
   if (e->media) key|=MediaOn;
   if (e->film) key|=FilmOn;
+  if (e->mean_guides) key|=MeanOn;
   return key;
 }
 // A bounded LRU of entry points. A generic spatial PSO may include grid
@@ -193,8 +194,9 @@ static Kernels *compile(Compute *g,SharedCache *sc,unsigned key,bool seed,bool b
     size_t tlen=strlen(thermal),mlen=strlen(media_hdr),hlen=strlen(header),wlen=strlen(walk);
     char *source=malloc(640+tlen+mlen+hlen+wlen+sizeof kernels);
     if (!source) return NULL;
-    int n=snprintf(source,640,"%s%sconst hasQuery=%s;\n",
-                   key&QueryOn ? "enable wgpu_ray_query;\n" : "",film_hdr,key&QueryOn ? "true" : "false");
+    int n=snprintf(source,640,"%s%sconst hasQuery=%s;\nconst meanGuides=%s;\n",
+                   key&QueryOn ? "enable wgpu_ray_query;\n" : "",film_hdr,key&QueryOn ? "true" : "false",
+                   key&MeanOn ? "true" : "false");
     for (unsigned i=0;i<sizeof flags/sizeof flags[0];i++) {
       int written=snprintf(source+n,640-n,"const has%s=%s;\n",flags[i],key&(1u<<i) ? "true" : "false");
       if (written<0 || n+written>=640) { free(source); return NULL; }
