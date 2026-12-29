@@ -10,6 +10,71 @@
 
 </div>
 
+> [!NOTE]
+> **This is an unofficial fork of [Bloodshot](https://github.com/anomalyco/bloodshot), made by Richard Hachem.
+> It is not affiliated with Anomaly.** All the credit for Bloodshot goes to its authors. This fork makes 3D rendering
+> faster and more complete on Windows PCs with an NVIDIA RTX card. Please report problems with it here, and not to the
+> official project.
+
+## What this fork adds
+
+| | Official version on Windows | This fork |
+|---|---|---|
+| **RTX ray tracing cores** | Not used | Used through Vulkan, chosen at run time |
+| **Volumes, smoke in a box, fog banks** (`Medium3D`) | Processor | Graphics card |
+| **Woven cloth, cut-out leaves, worn surfaces** | Processor | Graphics card |
+| **Light beams** | Processor | Graphics card |
+| **AI cleanup** (Open Image Denoise) | macOS only | Windows and Linux |
+| **Transparent 3D pictures with a real shadow** | No | `film_transparent`, `shadow_catcher` |
+| **Several graphics cards** | No choice | `BLOODSHOT_GPU`, `bloodshot gpus` |
+| **What does this effect cost?** | | `bloodshot cost my_film` |
+| **Run a film on another PC** | | `bloodshot package my_film` |
+| **Shader preparation** | Left to the driver | Kept on disk, or done ahead of time with `--warm` |
+
+**How much faster?** One full HD picture of the example film [Celadon](src/examples/flagship/celadon.blood) takes
+**0.9 s instead of 3.6 s** on an RTX A4000: four times faster, with the same picture (80 dB). Measured on December 29, 2026,
+against the official version of that day (`4e07319`), as the time of 11 pictures minus the time of one, divided by ten.
+Scenes that the official version draws on the processor gain more.
+
+A card without ray tracing cores still works: Bloodshot then traces with ordinary shaders, and falls back to the
+processor for what a card cannot do.
+
+### Known problems
+
+- Tested on Windows 11 with an RTX A4000 and a T1000. **We have not tested Linux, Macs, or AMD and Intel cards.**
+- The first picture of a new kind of scene can take up to 40 seconds, while the driver prepares its shaders.
+- Fur is slow: about 50 times the cost of plain paint. Snow is still drawn by the processor.
+- Lamps mirrored in moving glass can wobble slightly after AI cleanup.
+- 8 of the project's tests fail on Windows with this fork. None of them is new since the last official version was merged.
+
+### Install this fork
+
+There are no ready-made downloads yet, and the installers below give you the official version. Follow
+[Windows setup](docs/setup.md#windows-x64-headless), and add the ray tracing cores and AI cleanup:
+
+```powershell
+.\scripts\windows-setup.ps1 -RayQuery -Oidn
+.\scripts\bloodshot.cmd build celadon
+.\target\celadon.exe --still target\cup.png --at f57
+```
+
+### Thanks
+
+- The [Bloodshot](https://github.com/anomalyco/bloodshot) authors at Anomaly, for the whole studio.
+- [SmartSpatial](https://github.com/SmartSpatial/bloodshot), bitfrost and dekmaster, for the first version of the ray tracing
+  core support, the graphics card grading and denoising, and more.
+- [tiwaritarush](https://github.com/tiwaritarush), for the large text fixes on Windows.
+
+Their commits keep their names here. Much of this fork's own code was written with AI (Claude) and checked by automated
+tests and by comparing pictures. The licence is the same as the original: [MIT](LICENSE).
+
+---
+
+
+# About Bloodshot
+
+The rest of this page is the official introduction.
+
 > [!WARNING]
 > **Bloodshot is early (`0.1.0`) and will change a lot, with no backward compatibility before `1.0`.**
 > It targets Blood `0.0.23`.
@@ -44,6 +109,9 @@ any frame across machines in any order and get the same pixels and audio.
   with `--set` without recompiling.
 
 ## Install
+
+> [!IMPORTANT]
+> These installers give you the official Bloodshot. For this fork, see [Install this fork](#install-this-fork).
 
 Bloodshot ships standalone CLI builds for **macOS arm64** and **Linux x86_64** from
 [Anomaly Releases](https://anoma.ly/release/bloodshot/cli/stable.json). Pick whichever
