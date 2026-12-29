@@ -489,7 +489,7 @@ priv fn RigidWorld.substep(mut w: RigidWorld, dt: f32) {
         let gyro = wl.cross(ang_mom).mul(-1.0f32)
         let wl_next = wl.add(matrix_mul_vec(iil, gyro).mul(dt))
         let ke_after = wl_next.dot(matrix_mul_vec(il, wl_next))
-        if ke_after > ke_before && ke_after > 1.0e-12f32 && ke_before >= 0.0f32 {
+        if ke_after > ke_before && ke_after > 1.0e-30f32 && ke_before >= 0.0f32 {
             wl_next = wl_next.mul(std.f32.sqrt(ke_before / ke_after))
         }
         let om = matrix_mul_vec(r, wl_next).add(matrix_mul_vec(w.bodies[i].inv_inertia_world, w.bodies[i].torque).mul(dt))
@@ -511,14 +511,46 @@ priv fn RigidWorld.substep(mut w: RigidWorld, dt: f32) {
     prepare_glue_bonds(mut w.glue_bonds, w.bodies)
     warm_start_contacts(sc.constraints, mut w.bodies)
 
-    // 4. Sequential-impulse velocity iterations.
-    let v_iters = std.num.max<u32>(cfg.velocity_iters, 1u32).to_u64()
+    // 4. Sequential-impulse velocity iterations (adaptive stack budget + convergence early-out).
+    let has_constraints = !sc.constraints.is_empty() || !w.joints.is_empty() || !w.glue_bonds.is_empty()
+    let v_budget = if has_constraints {
+        velocity_iter_budget(w.bodies, w.hulls, sc.constraints, cfg, dt, mut sc.stack_depth, mut sc.support_edges)
+    } else {
+        0u32
+    }
+    if cfg.squeeze_relief {
+        v_budget = apply_world_squeeze(w.bodies, w.joints, cfg, dt, v_budget, mut sc)
+    } else {
+        sc.last_squeezed = 0u32
+    }
+    let v_iters = v_budget.to_u64()
+    let tol_sq_opt: Option<f32> = if v_iters > 2u64 { convergence_tol_sq(cfg.gravity, dt) } else { .None }
+    let tol_sq = tol_sq_opt ?? 0.0f32
+    let can_early_out = tol_sq_opt.is_some()
+    if can_early_out {
+        prepare_convergence_buffers(w.bodies, mut sc.body_radius_sq, mut sc.prev_vel, mut sc.prev_omega)
+    }
+    let used_iters: u32 = 0u32
     for vi in 0..v_iters {
+        // Always complete at least one symmetric forward+backward pair before checking.
+        let check_conv = can_early_out && vi >= 1u64 && vi + 1u64 < v_iters && (!cfg.tgs_enabled || (vi & 1u64) == 1u64)
+        if check_conv {
+            capture_body_velocities(w.bodies, mut sc.prev_vel, mut sc.prev_omega)
+        }
         let rev = cfg.tgs_enabled && (vi & 1u64) == 1u64
         solve_joints_velocity(mut w.joints, mut w.bodies, dt)
         solve_glue_velocity(mut w.glue_bonds, mut w.bodies)
         solve_contacts_velocity(mut sc.constraints, mut w.bodies, rev)
+        if sc.last_squeezed > 0u32 {
+            transmit_squeeze_pairs(mut sc.constraints, sc.squeeze.pairs, mut w.bodies)
+        }
+        used_iters += 1u32
+        if check_conv && velocities_converged(w.bodies, sc.body_radius_sq, sc.prev_vel, sc.prev_omega, tol_sq) {
+            break
+        }
     }
+    sc.last_vel_budget = v_budget
+    sc.last_vel_iters = used_iters
 
     // 5. Positional stabilization (TGS incremental-pose or split-impulse; zero fake bounce energy).
     let p_iters = cfg.position_iters.to_u64()
@@ -536,7 +568,7 @@ priv fn RigidWorld.substep(mut w: RigidWorld, dt: f32) {
     let next_t = w.time + dt
     finalize_contacts(sc.constraints, mut w.bodies, mut w.warm_cache, mut w.contacts, cfg, next_t, dt)
     finalize_joints(mut w.joints, w.bodies, mut w.joint_pair_counts, next_t, mut w.breaks)
-    finalize_glue_bonds(mut w.glue_bonds, w.bodies, mut w.joint_pair_counts, next_t, mut w.glue_breaks)
+    finalize_glue_bonds(mut w.glue_bonds, w.bodies, mut w.joint_pair_counts, cfg.gravity, dt, next_t, mut sc, mut w.glue_breaks)
 
     // 7. Integrate poses (with swept TOI CCD for fast bodies) and update sleeping + AABBs.
     for i in 0..nb {

@@ -37,7 +37,7 @@ fn visibilityFrom(r:Ray,dist:f32,time:f32,first:f32,skip:u32)->vec3f {
 fn visibilitySkipped(r:Ray,dist:f32,time:f32,first:f32,skip:u32,murk:Murk)->vec4f {
     let end=dist*(1.-1./262144.);
     var start=first;var trans=vec3f(1);var skipped=0.;
-    var solidInst=none;var solidEntry=first;var transHits=0u;
+    var solidEntry=first;var transHits=0u;
     var media=MediumStack();var over=false;
     if(hasVolume && murk.owner!=none && objects[murk.owner].medium.w!=1.) {mediumPush(&media,murk.owner);}
     // A casing or transparent pane may hide a nearer opaque caster.
@@ -53,7 +53,7 @@ fn visibilitySkipped(r:Ray,dist:f32,time:f32,first:f32,skip:u32,murk:Murk)->vec4
         let pane=hasPane && (m.finish.w==-6. || m.finish.w==-4.);
         let thin=m.finish.w==0. && m.media.w>0.;
         let sheds=hasGlass && m.finish.w==0. && (u32(m.offset.w)&512u)!=0u && m.lamp.w>0.;
-        let stacked=(hasPrio || hasVolume) && sheds && !thin && solidBody(m);
+        let stacked=sheds && !thin && solidBody(m);
         let tagged=sheds && m.medium.w>1.;
         let glass=hasGlass && m.medium.w>1. && (tagged || (clearShadow && m.optic.z==0.));
         // The one call: each inlines the three vertices of a moving mesh.
@@ -136,21 +136,10 @@ fn visibilitySkipped(r:Ray,dist:f32,time:f32,first:f32,skip:u32,murk:Murk)->vec4
                 let omR=vec3f(1.)-R;
                 trans*=((omR*omR)*T/max(vec3f(1.)-(R*R)*(T*T),vec3f(1.e-6)))*m.lamp.w;
             } else {
-                var path=max(0.,h.t-start);
-                if(tagged) {
-                    let omc=1.-saturate(abs(facing));
-                    trans*=1.-min(f0+(1.-f0)*sq(sq(omc))*omc,.92);
-                    if(!leaves) {
-                        solidInst=h.id;
-                        solidEntry=h.t;
-                    } else {
-                        if(solidInst==h.id) {path=max(0.,h.t-solidEntry);solidInst=none;}
-                        trans*=m.lamp.w;
-                    }
-                } else {
-                    trans*=1.-f0;
-                    if(hasVolume && leaves && mediumTop(&media)==h.id) {mediumRemove(&media,h.id);solidEntry=h.t;}
-                }
+                // Clear glass that lets light through is stacked above.
+                let path=max(0.,h.t-start);
+                trans*=1.-f0;
+                if(hasVolume && leaves && mediumTop(&media)==h.id) {mediumRemove(&media,h.id);solidEntry=h.t;}
                 if(leaves && !(hasVolume && mediumId(h.id)!=0u)) {
                     if(peak(m.medium.xyz)>0.) {trans*=exp(-m.medium.xyz*path);}
                     else {trans*=m.base.xyz;}

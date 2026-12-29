@@ -144,11 +144,12 @@ fn trace(@builtin(workgroup_id) block:vec3u,@builtin(local_invocation_index) lan
         }
         let count=f32(pixel.samples);
         let denom=max(1.,count-1.);
-        let v=pixel.total/count;
+        // Vulkan OpFDiv allows 2.5 ULP (e.g. x * rcp(count) -> 0.99999994 for 24/24).
+        let v=select(pixel.total/count,vec4f(1.),pixel.total==vec4f(count));
         let variance=max(0.,v.w-dot(v.xyz,v.xyz)/3.)/denom;
         pixel.total=cam.quality.w*vec4f(v.xyz,select(cam.quality.w*variance,v.w,meter));
         if(split) {
-            let gv=gpix.total/count;
+            let gv=select(gpix.total/count,vec4f(1.),gpix.total==vec4f(count));
             let gvar=max(0.,gv.w-dot(gv.xyz,gv.xyz)/3.)/denom;
             gpix.total=cam.quality.w*vec4f(gv.xyz,cam.quality.w*gvar);
         }

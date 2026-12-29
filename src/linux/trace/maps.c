@@ -13,6 +13,7 @@
 #endif
 #include <windows.h>
 #include <wincodec.h>
+#include "../../win/png_check.h"
 #else
 #include <libavcodec/avcodec.h>
 #include <libswscale/swscale.h>
@@ -159,6 +160,9 @@ static uint32_t *decode_view(const uint8_t *data,int len,unsigned *w,unsigned *h
   pixels=malloc(4ull*iw*ih);
   if (!pixels) goto done;
   if (FAILED(conv->lpVtbl->CopyPixels(conv,NULL,4u*iw,4u*iw*ih,(BYTE *)pixels))) {
+    free(pixels); pixels=NULL; goto done;
+  }
+  if (is_png && !bs_png_decoded_whole(data,(size_t)len,(const uint8_t *)pixels,iw,ih)) {
     free(pixels); pixels=NULL; goto done;
   }
   *w=iw; *h=ih;

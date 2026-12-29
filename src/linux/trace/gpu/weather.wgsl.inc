@@ -73,7 +73,7 @@ fn corners(s:ptr<function,Surface>,id:u32,time:f32,seed:u32,depth:u32) {
         let rk=hash32(seed^(0x3c6ef372u+k*0x9e3779b9u));
         let u=random01(rk);
         let d=disk(random01(rk+0x85ebca6bu),u);
-        let v=visibility(Ray(offset((*s).point,(*s).geometric),b*vec3f(d,sqrt(max(0.,1.-u)))),clothRow(id,10u).x,time);
+        let v=visibility(Ray(offsetErr((*s).point,(*s).geometric,(*s).err),b*vec3f(d,sqrt(max(0.,1.-u)))),clothRow(id,10u).x,time);
         if(any(v<vec3f(1))) {hits+=1.-saturate(luma(v));}
     }
     let occ=hits/f32(rays)*ao.w;

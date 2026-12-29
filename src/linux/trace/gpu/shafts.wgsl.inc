@@ -30,9 +30,10 @@ fn coneSpan(m:Object,r:Ray,span:vec2f)->vec2f {
     if(edge>.99999) {return span;}
     let miss=vec2f(0);
     let aperture=select(0.,.5*(length(m.x.xyz)+length(m.y.xyz))*1.001,spot);
+    let ball=select(m.lamp.z*1.001,0.,spot || m.lamp.z<=0.);
     let c=max(0.,edge-1.e-4);
     let axis=unit(m.z.xyz);
-    let h0=dot(r.o-m.offset.xyz,axis);let hd=dot(r.d,axis);
+    let h0=dot(r.o-m.offset.xyz,axis)+ball;let hd=dot(r.d,axis);
     var t0=span.x;var t1=span.y;
     if(abs(hd)<1.e-9) {
         if(h0<0.) {return miss;}
@@ -41,7 +42,7 @@ fn coneSpan(m:Object,r:Ray,span:vec2f)->vec2f {
     if(t1<=t0) {return miss;}
     if(c<=0.) {return vec2f(t0,t1);}
     let s=sqrt(max(1.e-8,1.-c*c));
-    let co=(r.o+t0*r.d)-(m.offset.xyz-axis*(aperture*c/s));
+    let co=(r.o+t0*r.d)-(m.offset.xyz-axis*(select(ball,aperture*c,spot)/s));
     let cv=dot(co,axis);
     let qa=hd*hd-c*c;let qb=cv*hd-c*c*dot(co,r.d);let qc=cv*cv-c*c*dot(co,co);
     var low=0.;var high=t1-t0;
@@ -83,7 +84,7 @@ fn beams(r:Ray,reach:f32,seed:u32)->vec3f {
         }
         let to=m.offset.xyz-r.o;
         let mid=dot(r.d,to);
-        let radius=select(.35*sqrt(m.nx.w),sqrt(max(0.,m.cone.z)),point);
+        let radius=select(.35*sqrt(m.nx.w),max(sqrt(max(0.,m.cone.z)),m.lamp.z),point);
         let d=max(length(to-r.d*mid),max(.001,radius));
         let start=atan((span.x-mid)/d);
         let arc=atan((span.y-mid)/d)-start;
@@ -105,6 +106,13 @@ fn beams(r:Ray,reach:f32,seed:u32)->vec3f {
                 let z=1.-x*(1.-m.cone.x);
                 dir=basis(-m.z.xyz)*vec3f(disk(y,1.-z*z),z);
                 flux=m.emit.xyz*(2./(1.+m.cone.x));
+            } else if(point && m.lamp.z>0.) {
+                let to=m.offset.xyz-p;
+                let ball=towardBall(to,m.lamp.z,x,y);
+                if(ball.gain==0.) {continue;}
+                dir=ball.d;dist=ball.dist;
+                flux=pointFlux(m,-dir,dot(to,to))*ball.gain;
+                if(peak(flux)<=0.) {continue;}
             } else {
                 var at=m.offset.xyz;
                 if(!point) {at+=(x-.5)*m.x.xyz+(y-.5)*m.y.xyz;}

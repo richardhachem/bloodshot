@@ -384,3 +384,86 @@ test "bloodshot.verify.rules: LintRule and PadRule tables are exact bijections w
     }
     assert pad_rule_name(99) == "cut"
 }
+
+@derive(Copy)
+priv enum DeepLensMode {
+    Default
+    FlatShot
+    ActiveShot
+    DelayedShot
+    ActivePose
+}
+
+@derive(Copy)
+priv struct DeepLensRig {
+    priv deep: bool
+    priv mode: DeepLensMode
+    priv graded: bool = false
+}
+
+impl Painter for DeepLensRig {
+    fn draw(rig: DeepLensRig, sample: Sample, mut stage: Stage, mut v: ui.View<PreviewMsg>) {
+        if rig.graded {
+            stage.set_cinema_grade(bloodshot.gpu.CinemaGrade.apple_dark())
+        }
+        let macro_shot = bloodshot.lens.Shot.macro(bloodshot.lens.MacroShotSpec {
+            yaw_deg: 6.0, zoom: 1.05, bokeh_px: 2.0,
+        })
+        // `Stage.set_shot(s)` assigns `st.lens = s.raw()`; route through `set_lens` here so this
+        // test does not flip the unused `Stage.set_shot` export into the `unwired_export` cap.
+        match rig.mode {
+            .Default => ()
+            .FlatShot => stage.set_lens(bloodshot.lens.Shot.flat().raw())
+            .ActiveShot => stage.set_lens(macro_shot.raw())
+            .DelayedShot => {
+                if sample.frame >= 1 { stage.set_lens(macro_shot.raw()) } else { stage.set_lens(bloodshot.lens.Shot.flat().raw()) }
+            }
+            .ActivePose => stage.set_lens(LensPose { zoom: 1.1, ..LensPose.identity() })
+        }
+        let bg = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(ui.tokens.Theme.Dark.tone(ui.tokens.Tone.Base).rgb, 1.0)) })
+        let root = v.open_stack("root", ui.Box { style: bg, w: ui.Sizing.Fill, h: ui.Sizing.Fill })
+        v.end(move root)
+    }
+}
+
+priv fn deep_lens_scene(rig: DeepLensRig) -> Scene<DeepLensRig> {
+    Scene<DeepLensRig> {
+        title: "DeepLens"
+        spec: CanvasSpec { deep: rig.deep, ..CanvasSpec.hd1080p60() }
+        duration_ns: ms(100)
+        rig
+        tl: CompiledTimeline { tracks: [], segs: [], beats: [], duration_ns: ms(100) }
+        audio: []
+    }
+}
+
+test "bloodshot.verify: allows active MacroLens on deep float canvas" {
+    provide { TextHost } {
+        let text = ui.OutlineText {}
+        let cfg = VerifyConfig.default()
+
+        let active_shot = verify_picture(deep_lens_scene(DeepLensRig { deep: true, mode: .ActiveShot }), text, cfg)?
+        assert active_shot.clean()
+
+        let delayed = verify_picture(deep_lens_scene(DeepLensRig { deep: true, mode: .DelayedShot }), text, cfg)?
+        assert delayed.clean()
+
+        let active_pose = verify_picture(deep_lens_scene(DeepLensRig { deep: true, mode: .ActivePose }), text, cfg)?
+        assert active_pose.clean()
+
+        let graded_active = verify_picture(deep_lens_scene(DeepLensRig { deep: true, mode: .ActiveShot, graded: true }), text, cfg)?
+        assert graded_active.clean()
+
+        let no_lens = verify_picture(deep_lens_scene(DeepLensRig { deep: true, mode: .Default }), text, cfg)?
+        assert no_lens.clean()
+
+        let flat_shot = verify_picture(deep_lens_scene(DeepLensRig { deep: true, mode: .FlatShot }), text, cfg)?
+        assert flat_shot.clean()
+
+        let graded_only = verify_picture(deep_lens_scene(DeepLensRig { deep: true, mode: .Default, graded: true }), text, cfg)?
+        assert graded_only.clean()
+
+        let shallow_active = verify_picture(deep_lens_scene(DeepLensRig { deep: false, mode: .ActiveShot }), text, cfg)?
+        assert shallow_active.clean()
+    }
+}

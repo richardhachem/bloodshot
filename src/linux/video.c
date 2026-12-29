@@ -143,6 +143,94 @@ static bool open_take(Movie *m, const char *path, uint64_t *meta) {
   return true;
 }
 
+// Exact floor(a * b / c) checked against INT64_MAX using only 64-bit arithmetic
+// and libavutil so Windows lld-link never references __divti3 or compiler-rt.
+static bool rescale_floor_i64(int64_t a, int64_t b, int64_t c, int64_t *out) {
+  if (a < 0 || b <= 0 || c <= 0)
+    return false;
+  // floor(a * b / c) <= INT64_MAX iff a * b < 2^63 * c.
+  uint64_t ua = (uint64_t)a, ub = (uint64_t)b, uc = (uint64_t)c;
+  uint64_t a0 = ua & 0xffffffffu, a1 = ua >> 32;
+  uint64_t b0 = ub & 0xffffffffu, b1 = ub >> 32;
+  uint64_t p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;
+  uint64_t mid = (p00 >> 32) + (p01 & 0xffffffffu) + (p10 & 0xffffffffu);
+  uint64_t hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+  uint64_t lo = (p00 & 0xffffffffu) | (mid << 32);
+  uint64_t lim_hi = uc >> 1, lim_lo = uc << 63;
+  if (hi > lim_hi || (hi == lim_hi && lo >= lim_lo))
+    return false;
+  int64_t v = av_rescale_rnd(a, b, c, AV_ROUND_DOWN);
+  if (v < 0)
+    return false;
+  *out = v;
+  return true;
+}
+
+static bool ticks_to_ns(int64_t ticks, AVRational tb, uint64_t *out) {
+  if (ticks < 0 || tb.num <= 0 || tb.den <= 0)
+    return false;
+  int64_t v = 0;
+  if (!rescale_floor_i64(ticks, (int64_t)tb.num * 1000000000, tb.den, &v))
+    return false;
+  *out = (uint64_t)v;
+  return true;
+}
+
+static int64_t rate_step_ticks(AVRational rate, AVRational tb) {
+  if (rate.num <= 0 || rate.den <= 0 || tb.num <= 0 || tb.den <= 0)
+    return 0;
+  int64_t num = (int64_t)rate.den * tb.den;
+  int64_t den = (int64_t)rate.num * tb.num;
+  return num / den;
+}
+
+// FFmpeg's MOV demuxer derives s->duration from DTS (stts), which can lag the
+// final PTS when a VFR stream with B-frames ends on a wide step. Keep
+// s->duration verbatim whenever it already clears the last visible frame;
+// otherwise derive the presentation end from the last frame's packet duration
+// (falling back to single-stream container duration, previous step, or stream
+// frame rate only when the packet duration is unknown).
+static bool resolve_duration(const Movie *m, const AVStream *s,
+                             int64_t last_pkt_dur, int64_t *dur_ticks,
+                             uint64_t *dur_ns) {
+  uint64_t last_ns = m->index[m->count - 1].ns;
+  if (s->duration > 0) {
+    uint64_t ns = 0;
+    if (!ticks_to_ns(s->duration, s->time_base, &ns))
+      return false;
+    if (ns > last_ns) {
+      *dur_ticks = s->duration;
+      *dur_ns = ns;
+      return true;
+    }
+  }
+  int64_t last_span = m->index[m->count - 1].pts - m->index[0].pts;
+  int64_t tail = last_pkt_dur > 0 ? last_pkt_dur : 0;
+  if (tail <= 0 && m->input->nb_streams == 1 && m->input->duration > 0) {
+    int64_t fmt_ticks = 0;
+    if (rescale_floor_i64(m->input->duration, s->time_base.den,
+                          (int64_t)AV_TIME_BASE * s->time_base.num,
+                          &fmt_ticks) &&
+        fmt_ticks > last_span)
+      tail = fmt_ticks - last_span;
+  }
+  if (tail <= 0 && m->count > 1)
+    tail = m->index[m->count - 1].pts - m->index[m->count - 2].pts;
+  if (tail <= 0)
+    tail = rate_step_ticks(s->avg_frame_rate, s->time_base);
+  if (tail <= 0)
+    tail = rate_step_ticks(s->r_frame_rate, s->time_base);
+  if (tail <= 0 || tail > INT64_MAX - last_span)
+    return false;
+  int64_t total = last_span + tail;
+  uint64_t ns = 0;
+  if (!ticks_to_ns(total, s->time_base, &ns) || ns <= last_ns)
+    return false;
+  *dur_ticks = total;
+  *dur_ns = ns;
+  return true;
+}
+
 static bool open_movie(Movie *m, const char *path, uint64_t *meta) {
   if (!strncmp(path, BS_TAKE_PREFIX, sizeof(BS_TAKE_PREFIX)-1))
     return open_take(m, path, meta);
@@ -186,8 +274,10 @@ static bool open_movie(Movie *m, const char *path, uint64_t *meta) {
   m->h = p->height;
   m->orientation = orientation(p);
   if (!m->w || !m->h || m->w > 8192 || m->h > 8192 ||
-      m->w * m->h > 8192 * 4320 || s->duration <= 0 || s->nb_frames <= 0 ||
-      s->nb_frames > MAX_PICTURES)
+      m->w * m->h > 8192 * 4320 || s->time_base.num <= 0 ||
+      s->time_base.den <= 0 ||
+      (s->duration < 0 && s->duration != AV_NOPTS_VALUE) ||
+      s->nb_frames <= 0 || s->nb_frames > MAX_PICTURES)
     return false;
   // After mov_fix_index applies an edit list (elst), the stream index holds the
   // exact packets av_read_frame emits (including AV_PKT_FLAG_DISCARD pre-roll
@@ -212,6 +302,7 @@ static bool open_movie(Movie *m, const char *path, uint64_t *meta) {
       m->input->streams[i]->discard = AVDISCARD_ALL;
   uint64_t read = 0;
   bool has_key = false;
+  int64_t max_pts = 0, max_pts_dur = 0;
   while ((result = av_read_frame(m->input, m->packet)) >= 0) {
     AVPacket *pkt = m->packet;
     if (pkt->stream_index == m->stream) {
@@ -228,6 +319,10 @@ static bool open_movie(Movie *m, const char *path, uint64_t *meta) {
       // and feeds any preceding sync sample.
       if (!(pkt->flags & AV_PKT_FLAG_DISCARD)) {
         if (!has_key) return false;
+        if (!m->count || pkt->pts > max_pts) {
+          max_pts = pkt->pts;
+          max_pts_dur = pkt->duration;
+        }
         m->index[m->count++].pts = pkt->pts;
       }
     }
@@ -236,22 +331,22 @@ static bool open_movie(Movie *m, const char *path, uint64_t *meta) {
   if (result != AVERROR_EOF || read != expected || !m->count)
     return false;
   qsort(m->index, m->count, sizeof(Stamp), order);
-  AVRational ns = {1, 1000000000};
   bool variable = false;
   for (unsigned i = 1; i < m->count; i++) {
     int64_t ts = m->index[i].pts;
     if (ts <= m->index[i - 1].pts || ts > (__int128)m->index[0].pts + INT64_MAX)
       return false;
-    m->index[i].ns =
-        av_rescale_q_rnd(ts - m->index[0].pts, s->time_base, ns, AV_ROUND_DOWN);
-    if (m->index[i].ns <= m->index[i - 1].ns)
+    if (!ticks_to_ns(ts - m->index[0].pts, s->time_base, &m->index[i].ns) ||
+        m->index[i].ns <= m->index[i - 1].ns)
       return false;
     if (i > 1 && ts - m->index[i - 1].pts != m->index[1].pts - m->index[0].pts)
       variable = true;
   }
-  m->duration = av_rescale_q_rnd(s->duration, s->time_base, ns, AV_ROUND_DOWN);
+  int64_t dur_ticks = 0;
+  if (!resolve_duration(m, s, max_pts_dur, &dur_ticks, &m->duration))
+    return false;
   int num, den;
-  int64_t ticks = variable || m->count == 1 ? s->duration
+  int64_t ticks = variable || m->count == 1 ? dur_ticks
                                             : m->index[1].pts - m->index[0].pts;
   if (ticks > INT64_MAX / s->time_base.num)
     return false;

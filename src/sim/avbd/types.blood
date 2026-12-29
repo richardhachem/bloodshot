@@ -17,8 +17,7 @@ priv const AVBD_SELF_VV: u32 = 0u32
 priv const AVBD_SELF_VT: u32 = 1u32
 priv const AVBD_SELF_EE: u32 = 2u32
 
-/// Long-lived configuration for `AvbdWorld` (64 bytes, `Copy`).
-@derive(Copy)
+/// Long-lived configuration for `AvbdWorld` (68 bytes).
 pub struct AvbdConfig {
     /// Body acceleration (m/s^2).
     pub gravity: V3 = V3 { x: 0.0, y: -9.81, z: 0.0 }
@@ -48,8 +47,19 @@ pub struct AvbdConfig {
     pub self_friction: f32 = 0.25
     /// Per-vertex speed clamp for numerical safety (m/s).
     pub max_speed: f32 = 60.0
+    /// Optional residual stopping tolerance on max per-iteration vertex correction
+    /// speed `|dx| / h` (m/s; e.g. `1.0e-3`). Values `<= 0` or non-finite disable
+    /// early stopping and run the full `iterations` count (bit-identical default).
+    pub speed_tol: f32 = 0.0
     /// Enable deterministic OGC-style offset cloth-cloth self-contact (VV/VT/EE).
     pub self_collision: bool = false
+    /// Enable opt-in acceleration-limited variable-step BDF2 integration for
+    /// lower numerical damping on swinging cloth. Automatically falls back to
+    /// BDF1 on the first two substeps, pinned/released/quieted vertices, and
+    /// any vertex touched by a solid or self-contact (`false` = bit-identical BDF1).
+    /// Pair with enough `iterations` (or `speed_tol`) to converge each substep,
+    /// since BDF2 scales the inertial weight by `1 / span^2` (~2.25x at fixed `h`).
+    pub bdf2: bool = false
 }
 
 /// Geometry source for `AvbdClothSpec`.
@@ -78,6 +88,18 @@ pub struct AvbdClothSpec {
     pub shear_lock_stiffness: f32 = 2000.0
     /// In-plane compression stiffness factor in `[0.01, 1.0]` for yarn buckling.
     pub compression_ratio: f32 = 0.25
+    /// Kawabata KES-FB1 tensile linearity `LT` in `(0, 1]` (`1.0` = exact linear,
+    /// bit-identical to uncrimped CST; e.g. `0.632` jersey, `0.749` denim).
+    pub tensile_linearity: f32 = 1.0
+    /// Reference tensile load per unit width for `tensile_linearity` (N/m;
+    /// KES-FB1 standard `500 gf/cm` ≈ `490 N/m`). Ignored when `tensile_linearity >= 1.0`.
+    pub tensile_load: f32 = 490.0
+    /// Enable the Peirce/Euler compression buckling cap `f_b * expm1(k * e / f_b)`
+    /// derived from bending rigidity `B`, triangle rest area (`L^2 = 2 * area`),
+    /// and areal weight. Replaces scalar `compression_ratio` and decouples
+    /// in-plane Poisson coupling (`k12 = 0`) while active so the axial potential
+    /// stays `C^2`, convex, and bounded by `f_b` in compression.
+    pub euler_buckling: bool = false
     /// Optional weighted and stiffened border-band hem applied on insertion.
     pub hem: Option<ClothHemSpec> = .None
 }
@@ -246,6 +268,23 @@ priv struct AvbdMembrane {
     priv shear_lock_k: f64
     priv comp_ratio: f64
     priv stretch_damp: f64
+}
+
+/// Optional Kawabata KES-FB1 tensile crimp and Peirce/Euler compression
+/// buckling parameters for one cloth body (40 bytes, `Copy`).
+@derive(Copy)
+priv struct AvbdCrimp {
+    /// Crimp ratio `r = end / l` in `[0, 0.999]` (`0` = linear, uncrimped).
+    priv bow: f64 = 0.0
+    /// Reference warp Green strain `load / c11` at the KES-FB1 test load.
+    priv end_u: f64 = 0.0
+    /// Reference weft Green strain `load / c22` at the KES-FB1 test load.
+    priv end_v: f64 = 0.0
+    /// `pi^2 * B` (N*m) for Euler buckling `f_b = max(buckle_b / (2 * area), buckle_floor)`;
+    /// `0` disables the buckling cap and keeps `comp_ratio`.
+    priv buckle_b: f64 = 0.0
+    /// Peirce (1930) bending-length floor `pi^2 * cbrt(B * (rho * g)^2)` (N/m).
+    priv buckle_floor: f64 = 0.0
 }
 
 /// Body-level metadata and aerodynamic/shear-damping constants (32 bytes, `Copy`).
@@ -433,6 +472,7 @@ priv struct AvbdScratch {
     priv tri_contact_keys: Vec<u64> = []
     priv tri_contact_duals: Vec<AvbdSolidDual> = []
     priv step_start: Vec<space3d.Vec3> = []
+    priv pin_start: Vec<space3d.Vec3> = []
     priv body_touched: Vec<bool> = []
     priv body_quiet: Vec<bool> = []
     priv body_snap: Vec<bool> = []
@@ -453,6 +493,19 @@ priv struct AvbdScratch {
     priv self_grid: AvbdSelfGrid = AvbdSelfGrid {}
     priv edge_grid: AvbdSelfGrid = AvbdSelfGrid {}
     priv cand_buf: Vec<u32> = []
+    priv bdf2_base: Vec<space3d.Vec3> = []
+    priv bdf2_y1: Vec<space3d.Vec3> = []
+    priv bdf2_v0: Vec<space3d.Vec3> = []
+    priv bdf2_span: Vec<f64> = []
+    priv bdf2_inert: Vec<f64> = []
+    priv body_chamber: Vec<Option<u32>> = []
+    priv chamber_work: Vec<AvbdChamberWork> = []
+    priv chamber_anchor: Vec<space3d.Vec3> = []
+    priv chamber_seen: Vec<bool> = []
+    priv mesh: AvbdMeshScratch = AvbdMeshScratch {}
+    priv sweep_max_dx2: f64 = 0.0
+    priv sweep_clamped: bool = false
+    priv step_broken_stitches: u32 = 0u32
 }
 
 /// Deterministic CPU AVBD cloth simulation world (pure, zero I/O).
@@ -463,6 +516,7 @@ pub struct AvbdWorld {
     priv substep_count: u64
     priv bodies: Vec<AvbdBodyMeta>
     priv membranes: Vec<AvbdMembrane>
+    priv crimps: Vec<AvbdCrimp> = []
     priv pos: Vec<space3d.Vec3>
     priv vel: Vec<space3d.Vec3>
     priv prev_vel: Vec<space3d.Vec3>
@@ -490,6 +544,14 @@ pub struct AvbdWorld {
     priv vbend_items: Vec<AvbdInc>
     priv adj_offsets: Vec<u32>
     priv adj_items: Vec<u32>
+    priv chambers: Vec<AvbdChamber> = []
+    priv mesh_colliders: Vec<AvbdMeshCollider> = []
+    priv mesh_duals: Vec<AvbdSolidDual> = []
+    priv mesh_feat_duals: Vec<AvbdTriSolidEntry> = []
+    priv stitches: Vec<AvbdStitch> = []
+    priv stitch_head: Vec<Option<u32>> = []
+    priv bdf2: AvbdBdf2History = AvbdBdf2History {}
+    priv last_report: AvbdStepReport = AvbdStepReport {}
     priv scratch: AvbdScratch = AvbdScratch {}
 }
 
@@ -506,6 +568,7 @@ priv fn wrap_angle_f64(a: f64) -> f64 {
 @inline
 priv fn neighbors_within_two_rings(w: AvbdWorld, i: u64, j: u64) -> bool {
     if i == j { return true }
+    if !w.stitches.is_empty() && avbdseam_pair_sewn(w, i, j) { return true }
     if w.vert_body[i] != w.vert_body[j] { return false }
     if i + 1 >= w.adj_offsets.len() { return false }
     let lo = w.adj_offsets[i].to_u64()
@@ -515,4 +578,85 @@ priv fn neighbors_within_two_rings(w: AvbdWorld, i: u64, j: u64) -> bool {
         if w.adj_items[k] == jt { return true }
     }
     false
+}
+
+/// Compute the constant kinematic velocity `(target - start) / dt` of an AVBD
+/// pin, returning exact zero for stationary pins or non-finite overflow.
+@inline
+priv fn kinematic_pin_vel_f64(p0: space3d.Vec3, p1: space3d.Vec3, inv_dt: f64) -> space3d.Vec3 {
+    if p0.x == p1.x && p0.y == p1.y && p0.z == p1.z { return f64vec_zero() }
+    let v = p1.sub(p0).scaled(inv_dt)
+    if v.finite() { v } else { f64vec_zero() }
+}
+
+/// Snapshot start-of-step positions for all pinned vertices (reusing scratch
+/// capacity so warm steps allocate nothing) and seed their kinematic velocity
+/// before start-of-substep aerodynamics.
+priv fn snapshot_avbd_pin_starts(mut w: AvbdWorld, mut sc: AvbdScratch, dt: f64) {
+    let npin = w.pins.len()
+    let np = w.pos.len()
+    fill_scratch_vec(mut sc.pin_start, npin, f64vec_zero())
+    let inv_dt = 1.0 / dt
+    for pi in 0..npin {
+        let pin = w.pins[pi]
+        let vi = pin.vertex.to_u64()
+        if vi >= np { continue }
+        let p0 = w.pos[vi]
+        let p1 = pin.target
+        if p0.x == p1.x && p0.y == p1.y && p0.z == p1.z {
+            w.pos[vi] = p1
+            sc.pin_start[pi] = p1
+            w.vel[vi] = f64vec_zero()
+        } else {
+            sc.pin_start[pi] = p0
+            w.vel[vi] = kinematic_pin_vel_f64(p0, p1, inv_dt)
+        }
+    }
+}
+
+/// Advance pinned vertices to `lerp(p0, p1, (sub + 1) / substeps)` after
+/// start-of-substep `tri_prev`, `bend_prev`, and `sc.prev` are recorded,
+/// snapping exactly to `p1` on the final substep or when stationary.
+priv fn advance_avbd_pins(
+    mut w: AvbdWorld, mut sc: AvbdScratch, sub: u32, substeps: u32, max_disp: f64,
+) -> f64 {
+    let npin = w.pins.len()
+    if npin == 0 { return max_disp }
+    let np = w.pos.len()
+    let is_last = sub + 1u32 >= substeps
+    let alpha = if is_last { 1.0 } else { (sub + 1u32).to_f64() / substeps.to_f64() }
+    let best = max_disp
+    for pi in 0..npin {
+        let pin = w.pins[pi]
+        let vi = pin.vertex.to_u64()
+        if vi >= np { continue }
+        let p0 = sc.pin_start[pi]
+        let p1 = pin.target
+        let next = if is_last || (p0.x == p1.x && p0.y == p1.y && p0.z == p1.z) {
+            p1
+        } else {
+            let q = f64vec_add_scaled(p0, p1.sub(p0), alpha)
+            if q.finite() { q } else { p1 }
+        }
+        w.pos[vi] = next
+        sc.inertia[vi] = next
+        let disp = f64vec_len(next.sub(sc.prev[vi]))
+        if disp > best { best = disp }
+    }
+    best
+}
+
+/// Commit exact `(target - start) / dt` kinematic velocity on pinned vertices
+/// at the end of a substep (exact zero when stationary).
+priv fn restore_avbd_pin_vels(mut w: AvbdWorld, sc: AvbdScratch, dt: f64) {
+    let np = w.pos.len()
+    let inv_dt = 1.0 / dt
+    for pi in 0..w.pins.len() {
+        let pin = w.pins[pi]
+        let vi = pin.vertex.to_u64()
+        if vi >= np { continue }
+        let v = kinematic_pin_vel_f64(sc.pin_start[pi], pin.target, inv_dt)
+        w.prev_vel[vi] = v
+        w.vel[vi] = v
+    }
 }

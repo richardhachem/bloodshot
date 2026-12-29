@@ -40,15 +40,71 @@ priv fn wrap_angle_pi(a: f32) -> f32 {
     }
 }
 
-priv fn apply_xpbd_pins(mut w: XpbdWorld) {
+/// Compute the constant kinematic velocity `(target - start) / dt` of a pin,
+/// returning exact zero for stationary pins or non-finite overflow.
+@inline
+priv fn kinematic_pin_vel_f32(p0: V3, p1: V3, inv_dt: f32) -> V3 {
+    if p0.x == p1.x && p0.y == p1.y && p0.z == p1.z { return v3(0.0, 0.0, 0.0) }
+    let v = p1.sub(p0).mul(inv_dt)
+    if vector_finite(v) { v } else { v3(0.0, 0.0, 0.0) }
+}
+
+/// Snapshot start-of-step positions for all pinned vertices (reusing scratch
+/// capacity so warm steps allocate nothing) and seed their kinematic velocity
+/// before start-of-substep aerodynamics.
+priv fn snapshot_xpbd_pin_starts(mut w: XpbdWorld, mut pin_start: Vec<V3>, dt: f32) {
+    let npin = w.pins.len()
     let n = w.particles.len()
+    fill_scratch_vec(mut pin_start, npin, v3(0.0, 0.0, 0.0))
+    let inv_dt = 1.0 / dt
+    for i in 0..npin {
+        let pin = w.pins[i]
+        let idx = pin.vertex.to_u64()
+        if idx >= n { continue }
+        let p0 = w.particles[idx].pos
+        pin_start[i] = p0
+        w.particles[idx].vel = kinematic_pin_vel_f32(p0, pin.target, inv_dt)
+    }
+}
+
+/// Restore exact `(target - start) / dt` kinematic velocity on pinned vertices
+/// without amplifying per-substep `f32` interpolation rounding by `substeps`.
+priv fn restore_xpbd_pin_vels(mut w: XpbdWorld, pin_start: [V3], dt: f32) {
+    let n = w.particles.len()
+    let inv_dt = 1.0 / dt
     for i in 0..w.pins.len() {
         let pin = w.pins[i]
         let idx = pin.vertex.to_u64()
         if idx < n {
-            w.particles[idx].pos = pin.target
-            w.particles[idx].inv_mass = 0.0
+            w.particles[idx].vel = kinematic_pin_vel_f32(pin_start[i], pin.target, inv_dt)
         }
+    }
+}
+
+/// Place pinned vertices at `lerp(p0, p1, (sub + 1) / substeps)`, snapping
+/// exactly to `p1` on the final substep or when stationary (`p0 == p1`).
+priv fn apply_xpbd_pins(mut w: XpbdWorld, pin_start: [V3], sub: u32, substeps: u32) {
+    let n = w.particles.len()
+    let is_last = sub + 1 >= substeps
+    let alpha = if is_last { 1.0f64 } else { (sub + 1).to_f64() / substeps.to_f64() }
+    for i in 0..w.pins.len() {
+        let pin = w.pins[i]
+        let idx = pin.vertex.to_u64()
+        if idx >= n { continue }
+        let p0 = pin_start[i]
+        let p1 = pin.target
+        let pos = if is_last || (p0.x == p1.x && p0.y == p1.y && p0.z == p1.z) {
+            p1
+        } else {
+            let q = v3(
+                (p0.x.to_f64() + (p1.x.to_f64() - p0.x.to_f64()) * alpha).to_f32(),
+                (p0.y.to_f64() + (p1.y.to_f64() - p0.y.to_f64()) * alpha).to_f32(),
+                (p0.z.to_f64() + (p1.z.to_f64() - p0.z.to_f64()) * alpha).to_f32(),
+            )
+            if vector_finite(q) { q } else { p1 }
+        }
+        w.particles[idx].pos = pos
+        w.particles[idx].inv_mass = 0.0
     }
 }
 
@@ -102,7 +158,7 @@ priv fn project_xpbd_distance(mut w: XpbdWorld, i: u64, inv_h: f32, inv_h2: f32,
         -(err_c + alpha_t * lam + gamma * d_rel) / denom
     } else {
         let denom = w_sum + alpha_t
-        if !(denom > 1.0e-20) { return }
+        if !(denom > 1.0e-20) || !std.f32.is_finite(denom) { return }
         -(err_c + alpha_t * lam) / denom
     }
     if !std.f32.is_finite(dlam) { return }
@@ -389,24 +445,33 @@ priv fn solve_xpbd_rods(mut w: XpbdWorld, h2: f32) {
         if pc.inv_mass > 0.0 { w.particles[ic].pos = pc.pos.add(gc.mul(pc.inv_mass * dlam)) }
     }
 
+    // Evaluate twist projection in f64 so fibre-scale inv_inertia (up to 1e30)
+    // and compliance / h^2 stay free of intermediate f32 overflow or underflow.
+    let inv_h2_64 = 1.0 / h2.to_f64()
     for i in 0..w.rod_twists.len() {
         let rt = w.rod_twists[i]
         let k0 = rt.s0.to_u64()
         let k1 = rt.s1.to_u64()
         let s0 = w.rod_segs[k0]
         let s1 = w.rod_segs[k1]
-        let w_sum = s0.inv_inertia + s1.inv_inertia
+        let w0 = s0.inv_inertia.to_f64()
+        let w1 = s1.inv_inertia.to_f64()
+        let w_sum = w0 + w1
         if !(w_sum > 0.0) { continue }
-        let alpha_t = rt.compliance * inv_h2
+        let alpha_t = rt.compliance.to_f64() * inv_h2_64
         let denom = w_sum + alpha_t
-        if !(denom > 1.0e-20) { continue }
-        let diff = (s1.twist - s0.twist) - rt.rest_delta
-        let lam = w.lambda_rod_twist[i]
+        if !(denom > 1.0e-20) || !std.f64.is_finite(denom) { continue }
+        let diff = (s1.twist.to_f64() - s0.twist.to_f64()) - rt.rest_delta.to_f64()
+        let lam = w.lambda_rod_twist[i].to_f64()
         let dlam = -(diff + alpha_t * lam) / denom
-        if !std.f32.is_finite(dlam) { continue }
-        w.lambda_rod_twist[i] = lam + dlam
-        w.rod_segs[k0].twist = s0.twist - s0.inv_inertia * dlam
-        w.rod_segs[k1].twist = s1.twist + s1.inv_inertia * dlam
+        if !std.f64.is_finite(dlam) { continue }
+        let next_lam = (lam + dlam).to_f32()
+        let t0 = (s0.twist.to_f64() - w0 * dlam).to_f32()
+        let t1 = (s1.twist.to_f64() + w1 * dlam).to_f32()
+        if !std.f32.is_finite(next_lam) || !std.f32.is_finite(t0) || !std.f32.is_finite(t1) { continue }
+        w.lambda_rod_twist[i] = next_lam
+        w.rod_segs[k0].twist = t0
+        w.rod_segs[k1].twist = t1
     }
 }
 

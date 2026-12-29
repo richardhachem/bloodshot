@@ -30,6 +30,7 @@
 #include <wchar.h>
 
 #include "media_shared.h"
+#include "png_check.h"
 #include "../linux/linear_seq.h"
 
 _Thread_local BsMediaErrorSlot bs_media_error_slot;
@@ -278,6 +279,14 @@ static uint8_t *bs_wic_pixels(IWICImagingFactory *f, uint8_t *data, size_t size,
   pixels = malloc(4ull * w * h);
   if (!pixels) goto done;
   if (FAILED(src->lpVtbl->CopyPixels(src, NULL, 4u * w, 4u * w * h, pixels))) {
+    free(pixels);
+    pixels = NULL;
+    goto done;
+  }
+  // A turned picture has its last decoded row elsewhere: check the data itself.
+  if (bs_is_png(data, size) &&
+      !(turn == 1u ? bs_png_decoded_whole(data, size, pixels, w, h)
+                   : bs_png_data_whole(data, size))) {
     free(pixels);
     pixels = NULL;
     goto done;

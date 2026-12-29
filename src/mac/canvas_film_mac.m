@@ -4,7 +4,7 @@
 // layer, which erases fine grain and leaves steps in dark ramps.
 //
 // `BsCanvas.deep` turns it on, per frame. It carries layers, groups, mattes, effects, adjustments,
-// scene-linear plates (Scene3D/EXR), the shutter and CinemaGrade. MacroLens keeps the 8-bit canvas.
+// scene-linear plates (Scene3D/EXR), MacroLens, the shutter and CinemaGrade.
 //
 // Compiled with: -std=c23 -fobjc-arc -Wall -Wextra -Werror
 
@@ -35,6 +35,8 @@ static bool film_pass(id<MTLCommandBuffer> cb, unsigned kernel, id<MTLTexture> s
     id<MTLComputePipelineState> pipe = film_pipeline(kernel, err, cap);
     id<MTLComputeCommandEncoder> ce = pipe ? bs_metal_compute(cb, "float canvas", err, cap) : nil;
     if (!ce) return false;
+    if (kernel == FILM_LOAD && src.buffer)
+        [ce memoryBarrierWithScope:MTLBarrierScopeBuffers | MTLBarrierScopeTextures];
     [ce setComputePipelineState:pipe];
     [ce setTexture:src atIndex:0];
     [ce setTexture:dst atIndex:1];
@@ -44,8 +46,8 @@ static bool film_pass(id<MTLCommandBuffer> cb, unsigned kernel, id<MTLTexture> s
 }
 
 bool bs_film_prepare(BsCanvas *cv, char *err, size_t cap) {
-    if (cv->tails & ~BS_TAIL_CINEMA) {
-        bs_err_set(err, cap, "the float canvas does not carry a lens");
+    if (cv->tails & ~(BS_TAIL_LENS | BS_TAIL_CINEMA)) {
+        bs_err_set(err, cap, "unsupported tail pass on the float canvas");
         return false;
     }
     cv->film_graded = false;
@@ -72,7 +74,9 @@ static bool film_decode(id<MTLCommandBuffer> cb, id<MTLTexture> src, id<MTLTextu
     }
     u.origin[0] = (uint32_t)region.origin.x;
     u.origin[1] = (uint32_t)region.origin.y;
-    id<MTLTexture> codes = [src newTextureViewWithPixelFormat:MTLPixelFormatBGRA8Unorm];
+    id<MTLTexture> codes = src.pixelFormat == MTLPixelFormatBGRA8Unorm
+        ? src
+        : [src newTextureViewWithPixelFormat:MTLPixelFormatBGRA8Unorm];
     if (!codes) {
         bs_err_set(err, cap, "failed viewing an 8-bit raster's codes");
         return false;
@@ -81,6 +85,7 @@ static bool film_decode(id<MTLCommandBuffer> cb, id<MTLTexture> src, id<MTLTextu
 }
 
 bool bs_film_load(BsCanvas *cv, id<MTLCommandBuffer> cb, id<MTLTexture> src, char *err, size_t cap) {
+    if (src == cv->frame.srgb) src = cv->frame.unorm;
     return film_decode(cb, src, cv->film, MTLRegionMake2D(0, 0, cv->width, cv->height), err, cap);
 }
 
@@ -115,7 +120,18 @@ static bool film_output(BsCanvas *cv, id<MTLCommandBuffer> cb, id<MTLTexture> sr
     return film_pass(cb, FILM_BGRA, src, av->dst ?: cv->frame.unorm, nil, &premultiplied, sizeof(premultiplied), w, h, err, cap);
 }
 
-bool bs_film_tails(BsCanvas *cv, id<MTLCommandBuffer> cb, char *err, size_t cap) {
+bool bs_film_tails(BsCanvas *cv, id<MTLCommandBuffer> cb, id<MTLTexture> hud, char *err, size_t cap) {
+    if ((cv->tails & BS_TAIL_LENS) != 0u) {
+        // All layers are done, so film_layer is free; swap so cv->film holds the linear lensed
+        // picture and film_layer stays free for CinemaGrade without aliasing or extra allocation.
+        if (!bs_lens_encode_tex(cb, cv->film, hud, cv->film_layer, cv->width, cv->height,
+                                cv->lens_params, false, NULL, cv->blur_flags, err, cap)) {
+            return false;
+        }
+        id<MTLTexture> tmp = cv->film;
+        cv->film = cv->film_layer;
+        cv->film_layer = tmp;
+    }
     if (cv->linear) {
         id<MTLTexture> plate = cv->exposure.plate.tex;
         id<MTLTexture> ink = cv->film;

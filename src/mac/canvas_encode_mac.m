@@ -11,6 +11,7 @@
 #include <math.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #pragma GCC visibility push(hidden)
@@ -24,6 +25,20 @@ static bool cv_blit(id<MTLCommandBuffer> cb, id<MTLTexture> from, id<MTLTexture>
     }
     [blit copyFromTexture:from sourceSlice:0 sourceLevel:0 sourceOrigin:reg.origin sourceSize:reg.size
                 toTexture:to destinationSlice:0 destinationLevel:0 destinationOrigin:reg.origin];
+    [blit endEncoding];
+    return true;
+}
+
+// Zeroes the shared BGRA8 backing buffer with a blit so an empty base overlay never starts a
+// raster render pass (and never retains ink from an earlier frame).
+static bool cv_clear_frame(id<MTLCommandBuffer> cb, const BsDualTex *t, uint32_t h) {
+    char err[BS_ERR_CAP];
+    id<MTLBlitCommandEncoder> blit = bs_metal_blit(cb, "GPU canvas clear", err, sizeof(err));
+    if (!blit) {
+        bs_cv_fail(err);
+        return false;
+    }
+    [blit fillBuffer:t->buf range:NSMakeRange(0, t->bpr * (NSUInteger)h) value:0];
     [blit endEncoding];
     return true;
 }
@@ -104,7 +119,7 @@ static bool cv_select_isolation(id<MTLCommandBuffer> cb, uint32_t group) {
 bool bs_cv_encode_tails(id<MTLCommandBuffer> cb, id<MTLTexture> base, id<MTLTexture> hud) {
     if (g_cv.isolation.active && !cv_select_isolation(cb, 0)) return false;
     if (g_cv.deep) {
-        g_cv.tails_done = bs_film_tails(&g_cv, cb, bs_cv_err, sizeof(bs_cv_err));
+        g_cv.tails_done = bs_film_tails(&g_cv, cb, hud, bs_cv_err, sizeof(bs_cv_err));
         return g_cv.tails_done;
     }
     const uint32_t w = g_cv.width, h = g_cv.height;
@@ -208,7 +223,7 @@ static bool cv_denoise_plate(id<MTLCommandBuffer> cb, id<MTLTexture> tex, uint32
 }
 
 bool bs_cv_encode_flush(id<MTLCommandBuffer> cb, uint32_t mode, id<MTLTexture> src) {
-    if (g_cv.particles.count && !bs_particles_encode(&g_cv.particles, cb, src, g_cv.scale, bs_cv_err, sizeof(bs_cv_err))) return false;
+    if (g_cv.particles.count && (!src || !bs_particles_encode(&g_cv.particles, cb, src, g_cv.scale, bs_cv_err, sizeof(bs_cv_err)))) return false;
     switch (mode) {
     case BS_CV_BASE: {
         BsLinearStamps plate, post;
@@ -243,10 +258,24 @@ bool bs_cv_encode_flush(id<MTLCommandBuffer> cb, uint32_t mode, id<MTLTexture> s
         }
         g_cv.linear = linear;
         BsExposure *base = traced ? &g_cv.backdrop : &g_cv.exposure;
+        const bool has_backdrop = plate.count > 0 || exr || plate.denoise;
+        const bool mutates_plate = post.count > 0 || cards;
+        if (!traced && (linear || plate.denoise)) bs_cv_scene3d_cache_invalidate(&g_cv);
+        uint8_t trace_key[32] = {0};
+        bool trace_cacheable = false, trace_hit = false;
+        if (traced) {
+            g_cv.trace.postHalo = bs_cv_trace_post_halo(&g_cv);
+            trace_cacheable = bs_cv_scene3d_cache_key(&g_cv, has_backdrop, mutates_plate,
+                                                      g_cv.width, g_cv.height, trace_key);
+            trace_hit = trace_cacheable && bs_cv_scene3d_cache_hit(&g_cv, trace_key, g_cv.width, g_cv.height);
+            if (trace_hit && getenv("BLOODSHOT_GPU_INFO") != NULL)
+                fprintf(stderr, "scene3d: cache hit %ux%u\n", g_cv.width, g_cv.height);
+        }
         // A long path trace (or OIDN, which consumes its input command buffer) can outlive
         // pkg/ui's two-second offscreen wait. Finish the independent linear plate before
         // handing the flush back to UI. The overlay and grade stay on the original command buffer.
-        id<MTLCommandBuffer> scene = (traced || plate.denoise) ? [bs_metal_queue() commandBuffer] : cb;
+        const bool need_scene_cb = (traced && !trace_hit) || plate.denoise;
+        id<MTLCommandBuffer> scene = need_scene_cb ? [bs_metal_queue() commandBuffer] : cb;
         if (!scene) { bs_cv_fail("Scene3D plate command buffer unavailable"); return false; }
         if (exr && !bs_exr_plate_expose(scene, base, g_cv.exr_handle, g_cv.exr_picture, g_cv.exr_gain,
                                         g_cv.width, g_cv.height, bs_cv_err, sizeof(bs_cv_err))) return false;
@@ -269,9 +298,12 @@ bool bs_cv_encode_flush(id<MTLCommandBuffer> cb, uint32_t mode, id<MTLTexture> s
             }
         }
         BsSharedTex *hdr = &g_cv.exposure.plate;
-        if (traced) g_cv.trace.postHalo = bs_cv_trace_post_halo(&g_cv);
-        if (traced && !bs_trace_render(scene, &g_cv.trace, hdr, (plate.count || exr) ? base->plate.tex : nil,
-                                       g_cv.width, g_cv.height, bs_cv_err, sizeof(bs_cv_err))) return false;
+        if (traced && !trace_hit) {
+            bs_cv_scene3d_cache_invalidate(&g_cv);
+            if (!bs_trace_render(scene, &g_cv.trace, hdr, (plate.count || exr) ? base->plate.tex : nil,
+                                 g_cv.width, g_cv.height, bs_cv_err, sizeof(bs_cv_err))) return false;
+            if (trace_cacheable) bs_cv_scene3d_cache_store(&g_cv, trace_key, g_cv.width, g_cv.height);
+        }
         if (post.count) {
             id<MTLCommandBuffer> post_cb = post.denoise ? [bs_metal_queue() commandBuffer] : cb;
             if (!post_cb) { bs_cv_fail("custom shader post command buffer unavailable"); return false; }
@@ -284,14 +316,15 @@ bool bs_cv_encode_flush(id<MTLCommandBuffer> cb, uint32_t mode, id<MTLTexture> s
         if (cards && !bs_cards_encode(cb, &g_cv.cards, g_cv.exposure.plate.tex,
                                       bs_cv_err, sizeof(bs_cv_err))) return false;
         const MTLRegion all = MTLRegionMake2D(0, 0, g_cv.width, g_cv.height);
+        if (!src && !cv_clear_frame(cb, &g_cv.frame, g_cv.height)) return false;
         if (g_cv.sh_count == 0u) {
             if (g_cv.is_final && !g_cv.deep) return bs_cv_encode_tails(cb, src, nil);
-            if (!g_cv.deep && !cv_blit(cb, src, g_cv.frame.srgb, all)) return false;
+            if (!g_cv.deep && src && !cv_blit(cb, src, g_cv.frame.srgb, all)) return false;
         } else {
-            if (!cv_blit(cb, src, g_cv.frame.srgb, all) || !cv_encode_shader(cb, &g_cv.frame)) return false;
+            if ((src && !cv_blit(cb, src, g_cv.frame.srgb, all)) || !cv_encode_shader(cb, &g_cv.frame)) return false;
             src = g_cv.frame.srgb;
         }
-        if (g_cv.deep && !bs_film_load(&g_cv, cb, src, bs_cv_err, sizeof(bs_cv_err))) return false;
+        if (g_cv.deep && !bs_film_load(&g_cv, cb, src ?: g_cv.frame.unorm, bs_cv_err, sizeof(bs_cv_err))) return false;
         break;
     }
     case BS_CV_LAYER: {

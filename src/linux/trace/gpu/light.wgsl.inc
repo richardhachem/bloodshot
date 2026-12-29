@@ -115,6 +115,27 @@ fn emitted(id:u32,p:vec3f,dir:vec3f)->vec3f {
     }
     return m.emit.xyz;
 }
+// A direction to a point light with a radius: uniform over the cap it shows from outside,
+// uniform over its surface from inside. Mirrors pt_sample_point_sphere. No gain: no light.
+struct Ball { d:vec3f, dist:f32, gain:f32, }
+fn towardBall(to:vec3f,r:f32,a:f32,b:f32)->Ball {
+    let d2=dot(to,to);
+    let r2=r*r;
+    if(d2>r2) {
+        let s2=saturate(r2/d2);
+        let h=s2/(1.+sqrt(max(0.,1.-s2)));
+        let k=a*h;
+        let d=basis(to*inverseSqrt(d2))*vec3f(disk(b,max(0.,k*(2.-k))),1.-k);
+        let along=dot(to,d);let lateral=to-along*d;
+        return Ball(d,max(0.,along-sqrt(max(0.,r2-dot(lateral,lateral)))),2./(2.-h));
+    }
+    let z=1.-2.*a;
+    let delta=to+r*vec3f(disk(b,max(0.,1.-z*z)),z);
+    let sd2=dot(delta,delta);
+    if(sd2<=1.e-12) {return Ball(vec3f(0),0.,0.);}
+    let dist=sqrt(sd2);
+    return Ball(delta/dist,dist,1.);
+}
 fn propose(p:vec3f,a:f32,b:f32,u:f32,last:bool,pilot:bool)->Light {
     var low=0u;
     if(u<cam.envP || cam.envP==1.) {
@@ -156,23 +177,9 @@ fn propose(p:vec3f,a:f32,b:f32,u:f32,last:bool,pilot:bool)->Light {
         let r=m.lamp.z;
         var d=vec3f(0);var dist=0.;var gain=1.;
         if(r>0.) {
-            let r2=r*r;
-            if(d2>r2) {
-                let s2=saturate(r2/d2);
-                let h=s2/(1.+sqrt(max(0.,1.-s2)));
-                let k=a*h;
-                d=basis(to*inverseSqrt(d2))*vec3f(disk(b,max(0.,k*(2.-k))),1.-k);
-                let along=dot(to,d);let lateral=to-along*d;
-                dist=max(0.,along-sqrt(max(0.,r2-dot(lateral,lateral))));
-                gain=2./(2.-h);
-            } else {
-                let z=1.-2.*a;
-                let delta=to+r*vec3f(disk(b,max(0.,1.-z*z)),z);
-                let sd2=dot(delta,delta);
-                if(sd2<=1.e-12) {return Light();}
-                dist=sqrt(sd2);
-                d=delta/dist;
-            }
+            let ball=towardBall(to,r,a,b);
+            if(ball.gain==0.) {return Light();}
+            d=ball.d;dist=ball.dist;gain=ball.gain;
         } else {
             if(d2<=0.) {return Light();}
             dist=sqrt(d2);
@@ -203,13 +210,13 @@ struct Split { total:vec3f, diff:vec3f, }
 struct Candidate { p:vec3f, d:vec3f, flux:vec3f, diff:vec3f, distance:f32, star:u32, skip:u32, misW:f32, diffW:f32, }
 fn importance(flux:vec3f)->f32 {return (flux.x+flux.y+flux.z)*(1./3.);}
 fn evaluateCandidate(s:Surface,l:Closure,u:vec3f,last:bool,pilot:bool)->Candidate {
-    var p=offset(s.point,s.geometric);
+    var p=surfOffset(s,s.geometric);
     if(hasFiber && l.fiber) {p=s.point;}
     var light:Light;
     for(var side=0u;side<2u;side++) {
         light=propose(p,u.x,u.y,u.z,last,pilot);
         if(side==1u || !(l.through>0. && dot(light.d,s.axes[2])<0.)) {break;}
-        p=offset(s.point,-s.geometric);
+        p=surfOffset(s,-s.geometric);
     }
     if(light.pdf<=0. || peak(light.power)<=0.) {return Candidate();}
     if(hasFiber && l.fiber) {p=fiberOrigin(s,light.d);}

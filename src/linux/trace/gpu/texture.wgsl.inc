@@ -148,11 +148,12 @@ fn pomUv(index:f32,heightScale:f32,uvIn:UV,ab:vec3f,ac:vec3f,du:vec2f,dv:vec2f,
 }
 struct Surface {
     point:vec3f, axes:mat3x3f, coatAxes:mat3x3f, geometric:vec3f, base:vec3f, emission:vec3f,
-    rough:f32, coatRough:f32, metal:f32, front:bool, water:f32, ao:f32, footprint:f32, level:vec3f, tissue:vec2f, strand:vec2f,
+    rough:f32, coatRough:f32, metal:f32, front:bool, water:f32, ao:f32, footprint:f32, level:vec3f, tissue:vec2f, strand:vec2f, err:f32,
     yarn:vec3f, // cloth: weft anisotropy (0 = warp only), weft share, weft roughness
     nap:vec4f, napRough:f32, // fuzz color, weight and roughness after their masks
     coatWiden:f32, // what specular_aa added to coatRough^4
 }
+fn surfOffset(s:Surface,n:vec3f)->vec3f {return offsetErr(s.point,n,s.err);}
 // What specular_aa adds to alpha^2: GGX slopes have variance alpha^2/2 per axis, so averaging
 // away a slope variance s2 leaves alpha^2 + 2*s2. The last term is 16-bit rounding of a unit normal.
 fn normalWiden(len:f32,strength:f32,aa:f32)->f32 {
@@ -221,8 +222,14 @@ fn surface(h:Hit,r:Ray,time:f32,width:f32,frame:mat3x3f,raster:bool,allowPom:boo
     let n=select(-surf.normal,surf.normal,front);
     let g=select(surf.g,-surf.g,dot(surf.g,r.d)>0.);
     let f=faceAxes(surf,n);
-    let lp=(1.-q.x-q.y)*p+q.x*position(b,delta,time)+q.y*position(c,delta,time);
-    var s=Surface(pose0.origin+pose0.axis*lp,f,f,g,m.base.xyz,m.emit.xyz,m.base.w,m.optic.y,m.emit.w,front,0.,1.,width,n,vec2f(1,0),vec2f(0),vec3f(0),vec4f(saturate(m.fuzz.xyz),m.fuzz.w),m.surface.x,0.);
+    let pb=position(b,delta,time);let pc=position(c,delta,time);
+    let lp=(1.-q.x-q.y)*p+q.x*pb+q.y*pc;
+    let span=max(abs(p),max(abs(pb),abs(pc)));
+    let werr=abs(pose0.axis[0])*span.x+abs(pose0.axis[1])*span.y+abs(pose0.axis[2])*span.z;
+    // Ray tracing hardware finds its own distance, whose rounding grows with the longest
+    // side of the triangle and not only with the part along the normal.
+    let err=select(dot(abs(g),werr),peak(werr),hasQuery)/524288.;
+    var s=Surface(pose0.origin+pose0.axis*lp,f,f,g,m.base.xyz,m.emit.xyz,m.base.w,m.optic.y,m.emit.w,front,0.,1.,width,n,vec2f(1,0),vec2f(0),err,vec3f(0),vec4f(saturate(m.fuzz.xyz),m.fuzz.w),m.surface.x,0.);
     let painted=hasPaint && (m.span&BS_SPAN_PAINT)!=0u;
     var domain:Domain;
     var source:vec3f;
@@ -440,13 +447,17 @@ fn surface(h:Hit,r:Ray,time:f32,width:f32,frame:mat3x3f,raster:bool,allowPom:boo
             } else {bump+=grain(m,source,pitch,&s,domain);}
         }
         if(m.z.w>0. || m.x.w>0.) {
-            let t=relief(s.point*2.6)+.31*relief(s.point*11.7);
-            let stain=saturate(.45+t.w)*m.z.w;
-            s.base*=mix(vec3f(1),vec3f(.79,.66,.41),stain);
-            s.rough=mix(s.rough,.87,stain);
-            bump+=stain*(t.x*f[0]+t.y*f[1])*.24;
-            if(hasWeather && !aged) {weather(&s,&bump,h.id,s.point,n,width);aged=true;}
-            if(m.y.w==0.) {s.water=m.x.w*(1.-smoothstep(-.15,.28,t.w));}
+            if(m.z.w>0. || m.y.w==0.) {
+                let t=relief(s.point*2.6)+.31*relief(s.point*11.7);
+                if(m.z.w>0.) {
+                    let stain=saturate(.45+t.w)*m.z.w;
+                    s.base*=mix(vec3f(1),vec3f(.79,.66,.41),stain);
+                    s.rough=mix(s.rough,.87,stain);
+                    bump+=stain*(t.x*f[0]+t.y*f[1])*.24;
+                }
+                if(hasWeather && !aged) {weather(&s,&bump,h.id,s.point,n,width);aged=true;}
+                if(m.y.w==0.) {s.water=m.x.w*(1.-smoothstep(-.15,.28,t.w));}
+            }
             let film=saturate(s.water);
             if(film>0.) {
                 s.base*=1.-.60*film;
@@ -516,12 +527,118 @@ fn skinHit(id:u32,start:vec3f,axis:vec3f,reach:f32,time:f32,width:f32,side:f32)-
     return SkinPoint(start-axis*h.t,n,g,true);
 }
 struct Diffusion { at:SkinPoint, gain:vec3f, }
+fn rwFinite1(x:f32)->bool {return (bitcast<u32>(x)&0x7fffffffu)<0x7f800000u;}
+fn rwFinite3(v:vec3f)->bool {return all((bitcast<vec3u>(v)&vec3u(0x7fffffffu))<vec3u(0x7f800000u));}
+fn rwRand(state:ptr<function,u32>)->f32 {*state+=0x9e3779b9u;return random01(*state);}
+fn rwExpNeg(t:vec3f)->vec3f {return select(exp(-min(t,vec3f(80.))),vec3f(0),t>vec3f(80.));}
+fn rwHgDir(d:vec3f,g:f32,u0:f32,u1:f32)->vec3f {
+    var mu=2.*u0-1.;
+    if(abs(g)>=1.e-4) {mu=(1.+g*g-sq((1.-g*g)/(1.-g+2.*g*u0)))/(2.*g);}
+    mu=clamp(mu,-1.,1.);
+    let xy=disk(u1,max(0.,1.-mu*mu));
+    let b=basis(d);
+    return unit(b[0]*xy.x+b[1]*xy.y+d*mu);
+}
+fn rwSameInstanceHit(id:u32,origin:vec3f,dir:vec3f,tMax:f32,time:f32)->Hit {
+    let r=Ray(origin,dir);
+    var tMin=0.;
+    for(var skip=0u;skip<16u;skip++) {
+        let h=traverse(r,time,nearestShadow,tMin,tMax);
+        if(h.id==none) {break;}
+        if(h.id==id && h.t>1.e-7) {return h;}
+        let adv=select(1.e-6,bitcast<f32>(bitcast<u32>(h.t)+1u),h.t>0.);
+        tMin=max(tMin,adv);
+        if(tMin>tMax) {break;}
+    }
+    return Hit(tMax,vec2f(0),none,none);
+}
+// Volumetric 3D Random-Walk SSS (mirrors src/linux/trace/subsurface_walk.h).
+// Returns perceived throughput including mapped albedo in gain.
+fn tissueRandomWalk(id:u32,s:Surface,d:vec3f,g:f32,time:f32,width:f32,u:vec3f)->Diffusion {
+    let m=objects[id];
+    let axis=s.geometric;
+    let at=SkinPoint(s.point,select(s.level,s.axes[2],m.maps.y>0.),axis,true);
+    let A=saturate(s.base);
+    if(peak(A)<=0. || !rwFinite3(A)) {return Diffusion(at,vec3f(0));}
+    let sv=vec3f(4.09712)+4.20863*A-sqrt(max(vec3f(0),vec3f(9.59217)+41.6808*A+17.7126*A*A));
+    let s2=saturate(sv*sv);
+    let alpha=min(vec3f(.999999),max(vec3f(0),(vec3f(1)-s2)/max(vec3f(1.e-6),vec3f(1)-g*s2)));
+    let sigmaT=max(vec3f(1)/max(d,vec3f(1.e-5)),vec3f(1.e-6));
+    let sigmaS=alpha*sigmaT;
+    if(!rwFinite3(sigmaT) || !rwFinite3(sigmaS)) {return Diffusion(at,vec3f(0));}
+    var rng=hash32(bitcast<u32>(u.x)^0xc2b2ae35u)
+          ^ hash32(bitcast<u32>(u.y)^0x9e3779b9u)
+          ^ hash32(bitcast<u32>(u.z)^0x85ebca6bu);
+    let inN=-axis;
+    var pos=surfOffset(s,inN);
+    let eb=basis(inN);
+    let ur=rwRand(&rng)*.9999;
+    let uphi=rwRand(&rng);
+    let dxy=disk(uphi,ur);
+    var dir=unit(eb[0]*dxy.x+eb[1]*dxy.y+inN*sqrt(max(1.e-6,1.-ur)));
+    var throughput=vec3f(1);
+    for(var step=0u;step<32u;step++) {
+        let wsum=throughput.x+throughput.y+throughput.z;
+        if(!(wsum>1.e-20) || !rwFinite3(throughput)) {break;}
+        let pmf=throughput/wsum;
+        let uc=rwRand(&rng);
+        var ch=select(select(2u,1u,uc<pmf.x+pmf.y),0u,uc<pmf.x);
+        if(pmf[ch]<=0.) {
+            ch=select(select(2u,1u,pmf.y>=pmf.z),select(2u,0u,pmf.x>=pmf.z),pmf.x>=pmf.y);
+        }
+        let t=-log(max(1.e-7,1.-rwRand(&rng)))/sigmaT[ch];
+        if(!rwFinite1(t) || !(t>0.)) {break;}
+        let h=rwSameInstanceHit(id,pos,dir,t,time);
+        if(h.id!=none) {
+            let tr=rwExpNeg(sigmaT*h.t);
+            let pdf=dot(pmf,tr);
+            if(!(pdf>1.e-30)) {break;}
+            throughput*=tr/pdf;
+            if(!rwFinite3(throughput)) {break;}
+            let gain=clamp(throughput,vec3f(0),vec3f(64.));
+            let pExit=pos+dir*h.t;
+            let f=face(h,time);
+            let facet=select(-f.g,f.g,dot(f.g,dir)>=0.);
+            var n=select(-f.normal,f.normal,dot(f.normal,facet)>=0.);
+            if(hasMaps && m.maps.y>0.) {
+                let st=f.st+h.uv.x*f.u+h.uv.y*f.v;
+                let uv=footprint(st,f.u,f.v,f.edge,f.other,dir,m.maps.w,width,basis(dir));
+                let tb=faceAxes(f,n);
+                let q=2.*textureMap(m.maps.y,false,uv)-1.;
+                var slope=(tb[0]*q.x+tb[1]*(q.y*select(-1.,1.,m.pbr.w>=0.)))*(m.detail.y/max(.1,q.z));
+                let z=dot(slope,facet);
+                if(z<0.) {slope*=min(1.,-.8*dot(n,facet)/z);}
+                n=unit(n+slope);
+            }
+            return Diffusion(SkinPoint(pExit,n,facet,true),gain);
+        }
+        pos+=dir*t;
+        let tr=rwExpNeg(sigmaT*t);
+        let pdf=dot(pmf,sigmaT*tr);
+        if(!(pdf>1.e-30)) {break;}
+        throughput*=(sigmaS*tr)/pdf;
+        if(!rwFinite3(throughput)) {break;}
+        if(step>=4u) {
+            let q=clamp(peak(throughput),.05,.95);
+            if(rwRand(&rng)>=q) {break;}
+            throughput/=q;
+        }
+        let u0=rwRand(&rng);
+        let u1=rwRand(&rng);
+        dir=rwHgDir(dir,g,u0,u1);
+    }
+    return Diffusion(at,vec3f(0));
+}
 fn diffusePatch(id:u32,s:Surface,time:f32,width:f32,u:f32,salt:u32)->Diffusion {
-    // Random-Walk SSS tags (lamp.z < 0) fall back to Christensen-Burley on WGSL.
     let m=objects[id];let mm=m.closeZ.w;
-    let d=select(mm*vec3f(2.353,.879,.666)/(3.5+100.*pow(abs(s.base-.33),vec3f(4))),
+    let d=select(max(mm*vec3f(2.353,.879,.666)/(3.5+100.*pow(abs(s.base-.33),vec3f(4))),vec3f(1.e-20)),
                  max(select(1.,mm,mm>0.)*m.media.xyz,vec3f(1.e-5)),
                  any(m.media.xyz>vec3f(0)));
+    if(m.lamp.z<=-1.) {
+        let g=clamp(-m.lamp.z-2.,-.9,.9);
+        let u3=vec3f(u,random01(salt^0xa14159e3u),random01(salt^0x4da7bdbbu));
+        return tissueRandomWalk(id,s,d,g,time,width,u3);
+    }
     let k=.82;let a=3.*peak(d);
     let tail=(1.-u)*(1.+k*u);let r=-a*log(tail);
     let dr=a*(1.-k+2.*k*u)/tail;
