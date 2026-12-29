@@ -1,20 +1,16 @@
-> [!NOTE]
-> **This is an unofficial fork of [Bloodshot](https://github.com/anomalyco/bloodshot), made by Richard Hachem.
-> It is not affiliated with Anomaly.** All the credit for Bloodshot goes to its authors. This fork makes 3D rendering
-> faster and more complete on Windows PCs with an NVIDIA RTX card. Please report problems with it here, and not to the
-> official project.
+# Bloodshot: unofficial Windows RTX fork
 
-<div align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/bloodshot-dark.svg">
-    <img alt="Bloodshot" src="docs/brand/bloodshot-light.svg" width="400">
-  </picture>
+> [!IMPORTANT]
+> **This is not the official Bloodshot.** It is a personal fork by Richard Hachem. It is not made, supported or
+> endorsed by Anomaly, who make Bloodshot and deserve the credit for it.
+>
+> - **Looking for the official version?** Go to [anomalyco/bloodshot](https://github.com/anomalyco/bloodshot).
+> - **What is different here?** 3D rendering is faster and more complete on Windows PCs with an NVIDIA RTX card.
+> - **Found a problem in this fork?** Report it here, not to the official project.
+>
+> The name Bloodshot is used here only to say what this is a fork of.
 
-**A code-first film studio written in [Blood](https://github.com/anomalyco/blood).**
-
-[Install](#install) · [Example films](docs/films.md) · [Make a film](skills/bloodshot/references/first-film.md) · [Docs](docs/)
-
-</div>
+[What this fork adds](#what-this-fork-adds) · [Install this fork](#install-this-fork) · [About Bloodshot](#about-bloodshot) · [Example films](docs/films.md) · [Docs](docs/)
 
 ## What this fork adds
 
