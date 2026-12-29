@@ -82,6 +82,8 @@ priv struct FxRun {
     face: u8
     ink: ui.Color
     mask: u64
+    /// Mask box to grow with a face taller than its line box, or `ui.NO_NODE`.
+    mask_node: u32 = ui.NO_NODE
 }
 
 @budget(max_heap_allocs: 0)
@@ -106,7 +108,7 @@ priv fn fx_run(mut v: ui.View<PreviewMsg>, mut stage: Stage, key: str, s: str, r
     if s.len == 0 || r.ink.a <= 0.002 || r.size_pt <= 0.0 { return }
     let w = text_w(s, r.size_pt, r.face) + 2.0
     let lh = line_height(r.size_pt)
-    fx_fr_run_w(mut v, mut stage, key, s, FxFrRun { x: r.x, y: r.y, w, lh, size_pt: r.size_pt, face: r.face, ink: r.ink, mask: r.mask })
+    fx_fr_run_w(mut v, mut stage, key, s, FxFrRun { x: r.x, y: r.y, w, lh, size_pt: r.size_pt, face: r.face, ink: r.ink, mask: r.mask, mask_node: r.mask_node })
 }
 
 /// Text parts for `draw_case_roll`: leading glyph `from_ch` rolls into `to_ch` before `suffix`.
@@ -161,7 +163,8 @@ pub fn draw_case_roll(
     if text.suffix.len > 0 {
         let suf_w = w_full + 0.22 * size_pt - (suf_l - x)
         let suf_mask = fx_mask_box(mut v, "${key}_suf", ui.Rect.new(suf_l, y - 4.0, suf_w, lh + 8.0))
-        fx_run(mut v, mut stage, key, to_word, FxRun { x: x - dx, mask: suf_mask, ..base })
+        let mask_node = (v.decl.len() - 1).to_u32()
+        fx_run(mut v, mut stage, key, to_word, FxRun { x: x - dx, mask: suf_mask, mask_node, ..base })
     }
     let cy = y + lh * 0.5
     let slot_top = cy - 0.38 * size_pt

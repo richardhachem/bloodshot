@@ -34,6 +34,8 @@ priv struct RevealRun {
     ink: ui.Color
     mask: u64
     mask_node: u32 = ui.NO_NODE
+    /// True when `mask` surrounds the whole line and widens with it, false for a moving column.
+    mask_line: bool = false
     /// Fade in pt inside the top and bottom of `mask` (`0.0` = hard clip).
     edge: f32 = 0.0
 }
@@ -64,16 +66,18 @@ priv struct RvOdometer { ctx: RevealCtx, at_ns: u64, dur_ns: u64, stagger_ms: u6
 priv fn rv_run_w(mut v: ui.View<PreviewMsg>, mut stage: Stage, key: str, s: str, run: RevealRun) {
     if s.len == 0 || run.ink.a <= 0.002 { return }
     let g = stage.place_at(mut v, key, ui.Rect.new(run.x, run.y, run.w, run.tb.lh))
-    let font = ui.Font.sized(run.tb.pt, run.tb.face)
+    let font = ui.Font.sized(run.tb.pt, native_text_face(run.tb.face))
     let txt_st = v.style(ui.Style { font: font, color: .Some(run.ink) })
     let before = v.decl.len()
     v.text_box("t", s, ui.Sizing.Fixed { pt: run.w }, ui.Sizing.Fixed { pt: run.tb.lh }, txt_st)
     if run.edge > 0.0 && run.mask != 0 { let _ = v.slide_text(0.0, 0.0, run.edge) }
     let after = v.decl.len()
     if after > before {
-        // Height-only fit: preserve `TextReveal` run widths and animated wipe/column mask widths
-        // while expanding taller measured faces (and paired masks) symmetrically around the baseline.
-        stage.auto_text.push(AutoTextFit { node: (after - 1).to_u32(), mask: run.mask_node, fit_w: false })
+        // Animated wipe and column masks keep their widths. A run grows to the right when the measured
+        // line is longer than its box, and taller faces expand it (and its mask) around the baseline.
+        stage.auto_text.push(AutoTextFit {
+            node: (after - 1).to_u32(), mask: run.mask_node, fit_w: false, grow_w: true, grow_mask: run.mask_line
+        })
     }
     stage.glide_last(v)
     if run.mask != 0 { stage.mask_last(v, run.mask) }
@@ -180,7 +184,7 @@ priv fn rv_roll_up(mut v: ui.View<PreviewMsg>, mut stage: Stage, key: str, s: st
     }
     let dy = (1.0 - u) * p.lift_em * ctx.tb.lh
     let ink = with_alpha(ctx.ink, ctx.ink.a * a * slot_presence(dy, ctx.tb.lh))
-    rv_run_w(mut v, mut stage, key, s, RevealRun { edge, ..rv_full_run(ctx, ctx.y + dy, ink, slot.bits, slot.node) })
+    rv_run_w(mut v, mut stage, key, s, RevealRun { edge, mask_line: true, ..rv_full_run(ctx, ctx.y + dy, ink, slot.bits, slot.node) })
 }
 
 // ── InkSweep ───────────────────────────────────────────────────────────────────────────────────

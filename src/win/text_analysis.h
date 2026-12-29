@@ -86,17 +86,9 @@ void bs_win_shape_free(BsShape *sh) {
 
 // Shape one script run with one face. GetGlyphs applies the font's kerning and ligatures, and
 // its cluster map is the UTF-16 source position of every glyph.
-typedef struct BsFontFeature {
-  uint32_t tag, parameter;
-} BsFontFeature;
-typedef struct BsTypoFeatures {
-  BsFontFeature *features;
-  uint32_t count;
-} BsTypoFeatures;
-
+// Never pass a feature list: it replaces the default features, and kerning with them.
 static bool bs_shape_span(BsBuild *b, IDWriteFontFace *face, const WCHAR *w,
-                          uint32_t start, uint32_t len, float em, bool tnum,
-                          bool rtl) {
+                          uint32_t start, uint32_t len, float em, bool rtl) {
   BsSource src;
   memset(&src, 0, sizeof(src));
   src.iface.lpVtbl = &bs_src_vtbl;
@@ -151,11 +143,6 @@ static bool bs_shape_span(BsBuild *b, IDWriteFontFace *face, const WCHAR *w,
     DWRITE_GLYPH_OFFSET *offs = NULL;
     UINT32 actual = 0;
     bool ok = cmap && tprops;
-    // Face 6 is the tabular-figure face, as on Linux: 'tnum' on the primary face.
-    BsFontFeature feat = {0x6D756E74u /* 'tnum' */, 1u};
-    BsTypoFeatures tf = {&feat, 1u};
-    const void *features[1] = {&tf};
-    UINT32 ranges[1] = {rl};
     while (ok) {
       gids = maxg <= 144u ? gids_s : malloc((size_t)maxg * sizeof(UINT16));
       gprops = maxg <= 144u ? gprops_s : malloc((size_t)maxg * sizeof(*gprops));
@@ -164,8 +151,7 @@ static bool bs_shape_span(BsBuild *b, IDWriteFontFace *face, const WCHAR *w,
       if (!gids || !gprops || !advs || !offs) { ok = false; break; }
       hr = bs_analyzer->lpVtbl->GetGlyphs(
           bs_analyzer, w + rs, rl, face, FALSE, rtl, &sink.run[si].sa,
-          L"en-us", NULL, tnum ? features : NULL, tnum ? ranges : NULL,
-          tnum ? 1u : 0u, maxg, cmap, tprops, gids, gprops, &actual);
+          L"en-us", NULL, NULL, NULL, 0u, maxg, cmap, tprops, gids, gprops, &actual);
       if (hr == HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER) && maxg < 65535u) {
         if (gids != gids_s) free(gids);
         if (gprops != gprops_s) free(gprops);
@@ -184,8 +170,8 @@ static bool bs_shape_span(BsBuild *b, IDWriteFontFace *face, const WCHAR *w,
     if (ok) {
       hr = bs_analyzer->lpVtbl->GetGlyphPlacements(
           bs_analyzer, w + rs, cmap, tprops, rl, gids, gprops, actual, face,
-          em, FALSE, rtl, &sink.run[si].sa, L"en-us", tnum ? features : NULL,
-          tnum ? ranges : NULL, tnum ? 1u : 0u, advs, offs);
+          em, FALSE, rtl, &sink.run[si].sa, L"en-us", NULL, NULL, 0u,
+          advs, offs);
       ok = SUCCEEDED(hr);
     }
     if (ok) {
@@ -339,7 +325,6 @@ typedef struct BsSpanPlan {
   uint32_t start, len;
   IDWriteFontFace *face;
   float em;
-  bool primary;
 } BsSpanPlan;
 
 static bool bs_plan_spans(const BsFace *f, IDWriteTextAnalysisSource *src,
@@ -353,7 +338,7 @@ static bool bs_plan_spans(const BsFace *f, IDWriteTextAnalysisSource *src,
   while (pos < end) {
     uint32_t cp = bs_u16_cp(w, pos, wlen);
     IDWriteFontFace *face = f->face;
-    bool owned = false, primary = false;
+    bool owned = false;
     float span_em = em;
     uint32_t span = 0;
     if (bs_has_glyph(f->face, cp)) {
@@ -365,7 +350,6 @@ static bool bs_plan_spans(const BsFace *f, IDWriteTextAnalysisSource *src,
       }
       span = pos - s;
       pos = s;
-      primary = true;
     } else {
       uint32_t step = bs_u16_step(w, pos, wlen);
       UINT32 mapped = 0;
@@ -410,7 +394,6 @@ static bool bs_plan_spans(const BsFace *f, IDWriteTextAnalysisSource *src,
     v[n].len = span;
     v[n].face = face;
     v[n].em = span_em;
-    v[n].primary = primary;
     n++;
     pos += span;
   }
@@ -421,8 +404,7 @@ static bool bs_plan_spans(const BsFace *f, IDWriteTextAnalysisSource *src,
 
 static bool bs_shape_level_run(BsBuild *b, const BsFace *f,
                                IDWriteTextAnalysisSource *src, const WCHAR *w,
-                               uint32_t wlen, const BsLevelRun *r, float em,
-                               bool tnum) {
+                               uint32_t wlen, const BsLevelRun *r, float em) {
   BsSpanPlan *spans = NULL;
   uint32_t n = 0;
   if (!bs_plan_spans(f, src, w, wlen, r->start, r->len, em, &spans, &n))
@@ -433,7 +415,7 @@ static bool bs_shape_level_run(BsBuild *b, const BsFace *f,
     uint32_t i = rtl ? n - 1u - k : k;
     uint32_t before = b->sh.run_count;
     ok = bs_shape_span(b, spans[i].face, w, spans[i].start, spans[i].len,
-                       spans[i].em, tnum && spans[i].primary, rtl);
+                       spans[i].em, rtl);
     for (uint32_t ri = before; ok && ri < b->sh.run_count; ri++)
       b->sh.runs[ri].color = bs_face_color(spans[i].face);
   }
@@ -486,7 +468,7 @@ static bool bs_shape_u16(const WCHAR *w, uint32_t wlen, float pt, uint32_t slot,
       }
   }
   if (!fallback) {
-    ok = bs_shape_span(&b, f->face, w, 0, wlen, em, slot == 6u, false);
+    ok = bs_shape_span(&b, f->face, w, 0, wlen, em, false);
   } else if (bidi) {
     BsLevelRun *runs = malloc((size_t)wlen * sizeof(BsLevelRun));
     uint32_t nruns = 0;
@@ -504,15 +486,14 @@ static bool bs_shape_u16(const WCHAR *w, uint32_t wlen, float pt, uint32_t slot,
       }
       bs_bidi_visual(runs, nruns, max_level);
       for (uint32_t i = 0; ok && i < nruns; i++)
-        ok = bs_shape_level_run(&b, f, &src.iface, w, wlen, &runs[i], em,
-                                slot == 6u);
+        ok = bs_shape_level_run(&b, f, &src.iface, w, wlen, &runs[i], em);
     } else {
       ok = false;
     }
     free(runs);
   } else {
     BsLevelRun run = {0, wlen, 0};
-    ok = bs_shape_level_run(&b, f, &src.iface, w, wlen, &run, em, slot == 6u);
+    ok = bs_shape_level_run(&b, f, &src.iface, w, wlen, &run, em);
   }
   free(levels);
   if (ok) {

@@ -151,7 +151,7 @@ static void bs_init_defaults(void) {
   bs_default_face(5, DWRITE_FONT_WEIGHT_LIGHT, DWRITE_FONT_STYLE_NORMAL,
                   L"Segoe UI", L"Arial");
   bs_default_face(6, DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_STYLE_NORMAL,
-                  L"Segoe UI", L"Arial"); // tabular figures via the tnum feature
+                  L"Segoe UI", L"Arial"); // tabular as it is: its digits share one advance
   bs_default_face(7, DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_STYLE_ITALIC,
                   L"Segoe UI", L"Arial");
   bs_default_face(8, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_ITALIC,
