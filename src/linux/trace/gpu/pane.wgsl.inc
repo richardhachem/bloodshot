@@ -42,7 +42,7 @@ fn visibilitySkipped(r:Ray,dist:f32,time:f32,first:f32,skip:u32,murk:Murk)->vec4
     if(hasVolume && murk.owner!=none && objects[murk.owner].medium.w!=1.) {mediumPush(&media,murk.owner);}
     // A casing or transparent pane may hide a nearer opaque caster.
     let clearShadow=hasGlass && cam.quality.z>0. && cam.history.y==0. && cam.limits.x>0. && cam.reuse.z==0. && cam.quality.y>=4.;
-    let mask=select(2u,nearestShadow,skip!=0u || clearShadow || (hasPane && cam.panes!=0u));
+    let mask=select(2u,nearestShadow,skip!=0u || clearShadow || ((hasPane || hasSheer) && cam.panes!=0u));
     for(var k=0u;k<32u;k++) {
         var h=Hit(end,vec2f(0),none,none);
         if(!(hasVolume && over)) {h=traverse(r,time,mask,start,end);}
@@ -156,6 +156,9 @@ fn visibilitySkipped(r:Ray,dist:f32,time:f32,first:f32,skip:u32,murk:Murk)->vec4
                     else {trans*=m.base.xyz;}
                 }
             }
+        } else if(hasSheer && m.finish.w==0. && m.medium.w<=1.) {
+            trans*=sheerGap(h,r.d,time);
+            if(peak(trans)<1.e-6) {return vec4f(0);}
         } else {break;}
         start=h.t+max(1./524288.,h.t/262144.);
         if(start>=end) {

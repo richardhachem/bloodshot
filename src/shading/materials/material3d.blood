@@ -139,7 +139,7 @@ pub struct Material3D {
     /// Reflect tangent-space normal Y (DirectX +Y down; glTF/OpenGL uses +Y up, false).
     pub flip_normal_y: bool = false
     pub uv_scale: f32 = 1.0
-    /// World-space triplanar tiling frequency in tiles per scene unit (MetalRT and Linux/Windows CPU).
+    /// World-space triplanar tiling frequency in tiles per scene unit.
     /// When positive, samples PBR maps (albedo, roughness, metallic, normal, AO,
     /// emissive, coat, and wetness unless `wetness_mesh_uv` is true) without mesh UVs
     /// using blended normal reorientation.
@@ -147,13 +147,13 @@ pub struct Material3D {
     pub triplanar_scale: f32 = 0.0
     pub normal_strength: f32 = 1.0
     /// Share in `[0, 1]` of the slope variance lost by filtering `normal_map` and
-    /// `coat_normal_map` that widens the GGX lobe, `alpha^2 += 2 * variance` (MetalRT and Linux/Windows CPU). `1.0` is
+    /// `coat_normal_map` that widens the GGX lobe, `alpha^2 += 2 * variance`. `1.0` is
     /// correct: ripples, yarns and grit too fine for a pixel turn into the right amount of gloss
     /// instead of a plastic mirror. Upload the map with `upload_normal16`; slope maps carry no
     /// variance and 8-bit normals add a false floor to polished surfaces. `0.0` keeps the older,
     /// much weaker roughness-space term.
     pub specular_aa: f32 = 0.0
-    /// Two-yarn woven cloth (`MatExt` side-table, MetalRT and Linux/Windows CPU; inactive while `weave.warp` is unbound).
+    /// Two-yarn woven cloth (`MatExt` side-table; inactive while `weave.warp` is unbound).
     pub weave: Weave = Weave {}
     /// Surface radiance on opaque emitters; radiance per unit length inside a dielectric.
     pub emission: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }

@@ -136,7 +136,7 @@ blood run tools/linux_proof.blood
 * For `Scene3D`, `BLOODSHOT_TRACE=auto` (default, or unset) automatically falls
   back from `wgpu` to the CPU path tracer (all `60/60` `BsMatExt` words,
   `Medium3D`/`Vol3D` and analytic `SphereCloud3D`) whenever a scene uses
-  `SphereCloud3D`, a `MatExt` feature other than `dielectric_priority`, or
+  `SphereCloud3D`, `matte_group`, `Material3D.masks` other than fuzz, or
   `Medium3D` beside a plume. The same goes for `Medium3D` in open air
   (`ior: 1.0`) unless it is in one of up to 8 plain boxes, in a scene without
   panes, mist or `Air3D`. Explicit
