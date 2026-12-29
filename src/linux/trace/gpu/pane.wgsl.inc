@@ -25,6 +25,22 @@ fn plate(id:u32,ci:f32)->vec3f {
     let beer=exp(-m.medium.xyz*(m.cone.x/max(1.e-6,ct)));
     return beer*(1.-rho)*(1.-rho)/max(vec3f(1.e-8),1.-rho*rho*beer*beer);
 }
+// The glass bodies a shadow ray is inside, the last one entered first. Four are enough: a ray
+// is stopped at its ninth surface, so it never comes back out of a fifth. This is MediumStack
+// without priorities, and without its loops: visibility is compiled into many places.
+fn nestLeave(st:vec4u,id:u32)->vec4u {
+    let y=st.x==id;let z=y||st.y==id;let w=z||st.z==id;let v=w||st.w==id;
+    return vec4u(select(st.x,st.y,y),select(st.y,st.z,z),select(st.z,st.w,w),select(st.w,none,v));
+}
+// The ratio of refraction indices, 1 where the ray only leaves a body around the current one.
+fn nestEta(st:vec4u,id:u32,ior:f32,leaves:bool)->f32 {
+    let left=nestLeave(st,id).x;
+    if(leaves && st.x!=none && st.x!=id) {return 1.;}
+    let other=select(st.x,left,leaves);
+    var n=1.;
+    if(other!=none) {n=objects[other].medium.w;}
+    return select(select(n/ior,ior/n,leaves),1.,n==ior);
+}
 // The medium a shadow ray starts in, how to track that one, and the key.
 struct Murk { owner:u32, scale:f32, rate:f32, seed:u32, }
 fn visibility(r:Ray,dist:f32,time:f32)->vec3f {
@@ -38,7 +54,8 @@ fn visibilitySkipped(r:Ray,dist:f32,time:f32,first:f32,skip:u32,murk:Murk)->vec4
     let end=dist*(1.-1./262144.);
     var start=first;var trans=vec3f(1);var skipped=0.;
     var solidEntry=first;var transHits=0u;
-    var media=MediumStack();var over=false;
+    var media=MediumStack();var over=false;var nest=vec4u(none);
+    let ranked=hasPrio || hasVolume;
     if(hasVolume && murk.owner!=none && objects[murk.owner].medium.w!=1.) {mediumPush(&media,murk.owner);}
     // A casing or transparent pane may hide a nearer opaque caster.
     let clearShadow=hasGlass && cam.quality.z>0. && cam.history.y==0. && cam.limits.x>0. && cam.reuse.z==0. && cam.quality.y>=4.;
@@ -101,9 +118,12 @@ fn visibilitySkipped(r:Ray,dist:f32,time:f32,first:f32,skip:u32,murk:Murk)->vec4
             }
         } else if(stacked) {
             // Follow the same stack as the path, in light.c's order.
-            let hidden=falseBoundary(&media,h.id,!leaves);
+            var hidden=leaves && nest.x!=none && nest.x!=h.id;
             var eta=1.;
-            if(!hidden) {eta=mediumEta(&media,h.id,m.medium.w,!leaves,0.);}
+            if(ranked) {
+                hidden=falseBoundary(&media,h.id,!leaves);
+                if(!hidden) {eta=mediumEta(&media,h.id,m.medium.w,!leaves,0.);}
+            } else {eta=nestEta(nest,h.id,m.medium.w,leaves);}
             if(abs(eta-1.)>=1.e-4) {
                 transHits+=1u;
                 if(transHits>8u) {return vec4f(0);}
@@ -111,10 +131,13 @@ fn visibilitySkipped(r:Ray,dist:f32,time:f32,first:f32,skip:u32,murk:Murk)->vec4
                 let omc=1.-saturate(abs(dot(f.g,r.d)));
                 trans*=1.-min(f0+(1.-f0)*sq(sq(omc))*omc,.92);
             }
-            var owner=mediumTop(&media);
+            var owner=nest.x;
+            if(ranked) {owner=mediumTop(&media);}
             if(owner==none && leaves) {owner=h.id;}
             if(!hasVolume && owner!=none) {trans*=exp(-objects[owner].medium.xyz*max(0.,h.t-solidEntry));}
-            mediumStep(&media,h.id,!leaves);
+            if(ranked) {mediumStep(&media,h.id,!leaves);}
+            else if(leaves) {nest=nestLeave(nest,h.id);}
+            else if(all(nest!=vec4u(h.id))) {nest=vec4u(h.id,nest.xyz);}
             if(leaves && !hidden) {
                 trans*=m.lamp.w;
                 if(peak(m.medium.xyz)<=0. && !(hasVolume && mediumId(h.id)!=0u)) {trans*=m.base.xyz;}
