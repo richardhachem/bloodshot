@@ -82,6 +82,9 @@ static const char kernels[]={
 ,
 #embed "path.wgsl.inc"
 ,0};
+static const char rays[]={
+#embed "shafts.wgsl.inc"
+,0};
 
 enum { MapsOn=1, GlossOn=2, GlassOn=4, DetailOn=8, CoatOn=16, AirOn=32, DiOn=64, GridOn=128,
        PaneOn=256, StarOn=512, PaintOn=1024, LocalOn=2048, SkinOn=4096, FiberOn=8192, FuzzOn=16384, PomOn=32768, Paged=65536,
@@ -90,7 +93,7 @@ enum { MapsOn=1, GlossOn=2, GlassOn=4, DetailOn=8, CoatOn=16, AirOn=32, DiOn=64,
 typedef struct {
   uint64_t used;
   unsigned key;
-  WGPUComputePipeline path,seed,bake;
+  WGPUComputePipeline path,seed,bake,shafts;
 } Kernels;
 typedef struct {
   WGPUDevice device;
@@ -106,6 +109,7 @@ static void cache_clear(SharedCache *sc) {
     if (sc->cache[i].path) wgpuComputePipelineRelease(sc->cache[i].path);
     if (sc->cache[i].seed) wgpuComputePipelineRelease(sc->cache[i].seed);
     if (sc->cache[i].bake) wgpuComputePipelineRelease(sc->cache[i].bake);
+    if (sc->cache[i].shafts) wgpuComputePipelineRelease(sc->cache[i].shafts);
     sc->cache[i]=(Kernels){0};
   }
   bs_release(&sc->tables);
@@ -204,7 +208,7 @@ static double now_ms(void) {
 }
 // A bounded LRU of entry points. A generic spatial PSO may include grid
 // and DI code but must never issue or compile these passes on an empty grid.
-static Kernels *compile(Compute *g,SharedCache *sc,unsigned key,bool seed,bool bake) {
+static Kernels *compile(Compute *g,SharedCache *sc,unsigned key,bool seed,bool bake,bool shafts) {
   Kernels *p=sc->cache;
   for (unsigned i=0;i<Cache;i++) {
     Kernels *k=sc->cache+i;
@@ -215,10 +219,11 @@ static Kernels *compile(Compute *g,SharedCache *sc,unsigned key,bool seed,bool b
     if (p->path) wgpuComputePipelineRelease(p->path);
     if (p->seed) wgpuComputePipelineRelease(p->seed);
     if (p->bake) wgpuComputePipelineRelease(p->bake);
+    if (p->shafts) wgpuComputePipelineRelease(p->shafts);
     *p=(Kernels){.key=key};
   }
   p->used=++sc->stamp;
-  if (!p->path || (seed && !p->seed) || (bake && !p->bake)) {
+  if (!p->path || (seed && !p->seed) || (bake && !p->bake) || (shafts && !p->shafts)) {
     static const char *const flags[]={"Maps","Gloss","Glass","Detail","Coat","Air","DI","Grid","Pane","Star","Paint","Local",
         "Skin","Fiber","Fuzz","Pom"};
     const char *thermal=key&FireOn ? hearth : "const hasFire=false;fn sampleVolume(p:vec3f)->vec4f {return vec4f(0); }\n";
@@ -230,7 +235,7 @@ static Kernels *compile(Compute *g,SharedCache *sc,unsigned key,bool seed,bool b
     const char *walk=key&QueryOn ? query :
       "fn hardware(r:Ray,mask:u32,start:f32,end:f32)->Hit {return Hit(end,vec2f(0),none,none);}\n";
     size_t tlen=strlen(thermal),vlen=strlen(murk),mlen=strlen(media_hdr),hlen=strlen(header),wlen=strlen(walk);
-    char *source=malloc(HeadBytes+tlen+vlen+mlen+hlen+wlen+sizeof kernels);
+    char *source=malloc(HeadBytes+tlen+vlen+mlen+hlen+wlen+sizeof kernels+sizeof rays);
     if (!source) return NULL;
     int n=snprintf(source,HeadBytes,"%s%sconst hasQuery=%s;\nconst hasMotion=%s;\nconst hasPrio=%s;\n",
                    key&QueryOn ? "enable wgpu_ray_query;\n" : "",film_hdr,key&QueryOn ? "true" : "false",
@@ -252,13 +257,15 @@ static Kernels *compile(Compute *g,SharedCache *sc,unsigned key,bool seed,bool b
     memcpy(source+pos,walk,wlen);
     pos+=wlen;
     memcpy(source+pos,kernels,sizeof kernels);
+    if (shafts) memcpy(source+pos+sizeof kernels-1,rays,sizeof rays);
     // The driver takes seconds for each, so compile only what this frame dispatches.
-    const char *entries[3];
-    WGPUComputePipeline *slots[3],made[3];
+    const char *entries[4];
+    WGPUComputePipeline *slots[4],made[4];
     unsigned count=0;
     if (!p->path) { entries[count]="trace"; slots[count++]=&p->path; }
     if (seed && !p->seed) { entries[count]="seed"; slots[count++]=&p->seed; }
     if (bake && !p->bake) { entries[count]="bake"; slots[count++]=&p->bake; }
+    if (shafts && !p->shafts) { entries[count]="shafts"; slots[count++]=&p->shafts; }
     double start=now_ms();
     bool ok=bs_kernels(g,source,key&QueryOn,entries,made,count);
     free(source);
@@ -318,11 +325,23 @@ static void unpack(void *ptr,unsigned y) {
                  .local=rgb(0),.z=p->normal_z.w,.rough=p->tint_rough.w,.id=p->id,.second=p->second};
   }
 }
+// Adds the paged tables, and returns the bindings that they take.
+static unsigned bind_pages(const TraceBuffers *b,Extras *extra) {
+  WGPUTextureView views[]={b->nodes.view,b->indices.view,b->vertices.view,b->atlas.view};
+  for (unsigned j=0;j<4;j++) {
+    WGPUBindGroupEntry entry=WGPU_BIND_GROUP_ENTRY_INIT;
+    entry.binding=2+j;
+    entry.textureView=views[j];
+    extra->entries[extra->count++]=entry;
+  }
+  return 0x3c;
+}
 static const char *trace(Compute *g,TraceBuffers *b,unsigned key,Exposure *e,const Layout *layout) {
   const float *c=e->world->c;
   unsigned passes=(unsigned)c[BS_CAM_PROBE_ITERS];
   SharedCache *sc=cache_get(g->device);
-  Kernels *psos=sc ? compile(g,sc,key,c[BS_CAM_DI_CANDIDATES] && (e->world->light_count || e->world->dome),passes>0) : NULL;
+  Kernels *psos=sc ? compile(g,sc,key,c[BS_CAM_DI_CANDIDATES] && (e->world->light_count || e->world->dome),passes>0,
+                             pt_has_shafts(e->world)) : NULL;
   if (!psos) return "cannot initialize wgpu tracer";
   Batch packet={.width=e->width,.height=e->height,.mode=e->control,.panes=e->world->panes};
   bs_push(g);
@@ -388,16 +407,7 @@ static const char *trace(Compute *g,TraceBuffers *b,unsigned key,Exposure *e,con
     return "cannot allocate wgpu readback";
   }
   unsigned mask=0x1ff;
-  if (layout->paged) {
-    WGPUTextureView views[]={b->nodes.view,b->indices.view,b->vertices.view,b->atlas.view};
-    for (unsigned j=0;j<4;j++) {
-      WGPUBindGroupEntry entry=WGPU_BIND_GROUP_ENTRY_INIT;
-      entry.binding=2+j;
-      entry.textureView=views[j];
-      mask&=~(1u<<entry.binding);
-      extra.entries[extra.count++]=entry;
-    }
-  }
+  if (layout->paged) mask&=~bind_pages(b,&extra);
   // The seed pass casts no shadows, so its layout has no Medium3D volume.
   Extras seeds={0};
   for (unsigned j=0;j<extra.count;j++)
@@ -607,4 +617,45 @@ const char *pt_gpu(Scene *s,Exposure *e,bool *active) {
     return g->error;
   }
   return err;
+}
+// The scene is packed again because the last trace may have been for another
+// frame of a temporal merge. What the device already holds is not sent twice.
+const char *pt_bind_shafts(Compute *g,Scene *s,const Exposure *e,Bound *out) {
+  const World *w=e->world;
+  TraceBuffers *b=s->device;
+  Layout layout;
+  bool wide=g->queries && !pt_layout(e,g->storage,true,&layout);
+  const char *err=wide ? NULL : pt_layout(e,g->storage,false,&layout);
+  if (err) return err;
+  unsigned key=capability(e)|(layout.paged ? Paged : 0)|(wide && pt_split(e->world) ? QueryOn : 0);
+  if (moves(w,key&QueryOn)) key|=MotionOn;
+  SharedCache *sc=cache_get(g->device);
+  Kernels *k=sc ? compile(g,sc,key,false,false,true) : NULL;
+  if (!k) return "cannot compile them";
+  *out=(Bound){.pipe=k->shafts};
+  Batch *p=&out->packet;
+  *p=(Batch){.width=e->width,.height=e->height,.mode=e->control,.panes=w->panes,.rows=1};
+  bs_push(g);
+  err=pt_pack(g,b,w,&layout,p);
+  if (!bs_pop(g)) {
+    b->bank_version=b->maps_version=0;
+    return "cannot upload the scene";
+  }
+  if (err) return err;
+  p->draws=w->count;
+  if (!bs_reserve(g,&b->aux,pt_tile(e,p),WGPUBufferUsage_Storage|WGPUBufferUsage_CopyDst) ||
+      !bs_reserve(g,&b->batch,sizeof(Batch),WGPUBufferUsage_Uniform|WGPUBufferUsage_CopyDst)) return "no memory for the scene";
+  // Smoke from a plume does not shade the shafts, on the CPU either.
+  if (w->mediums) err=pt_media(g,b,w,p,&out->extra);
+  if (!err && key&QueryOn) err=pt_query(g,b,w,&out->extra);
+  if (err) return err;
+  const Binding args[]={{b->batch,0},{b->objects,0},{b->nodes.buffer,0},{b->indices.buffer,0},{b->vertices.buffer,0},
+                        {b->atlas.buffer,0},{0}};
+  memcpy(out->args,args,sizeof args);
+  out->args[8]=(Binding){b->aux,0};
+  // An automatic layout has only what the shader reads: no sampling tables
+  // here, and nothing in aux but the media.
+  out->mask=0x1ff&~(1u<<6)&~(key&VolumeOn ? 0 : 1u<<8);
+  if (layout.paged) out->mask&=~bind_pages(b,&out->extra);
+  return NULL;
 }

@@ -72,7 +72,17 @@ typedef struct {
 } Pixel;
 static_assert(sizeof(Batch)==512 && offsetof(Batch,sw)==360 && offsetof(Batch,backdrop)==376 && offsetof(Batch,domain)==432 && offsetof(Batch,fog0)==480);
 static_assert(sizeof(DrawPacket)==4*DrawWords+64 && sizeof(DrawPacket)==480 && sizeof(Pixel)==96);
+// A scene as its shader binds it, for a pass that follows the tracer.
+typedef struct {
+  Batch packet;
+  Binding args[9];
+  Extras extra;
+  unsigned mask;
+  WGPUComputePipeline pipe;
+} Bound;
 #pragma GCC visibility push(hidden)
+// Leaves args[7], the output, to the caller.
+const char *pt_bind_shafts(Compute *g,Scene *s,const Exposure *e,Bound *out);
 bool pt_reserve(Compute *g,Table *table,bool paged,size_t bytes);
 void pt_write(Compute *g,Table *table,size_t offset,const void *data,size_t bytes);
 size_t pt_clusters(const World *w,Batch *batch);

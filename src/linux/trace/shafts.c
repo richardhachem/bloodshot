@@ -187,13 +187,16 @@ static void composite(void *ptr,unsigned row_idx) {
     if (e->media) e->media[y*e->width+x].volume+=add;
   }
 }
-const char *pt_shafts(Exposure *e) {
-  const World *w=e->world;
-  if (!w->c[BS_CAM_AIR_SIGMA_S]) return NULL;
+bool pt_has_shafts(const World *w) {
   bool active=false;
-  for (unsigned j=0;j<w->light_count;j++)
-    active|=w->objects[w->lights[j]].m.lamp.x>0;
-  if (!active) return NULL;
+  if (w->c[BS_CAM_AIR_SIGMA_S])
+    for (unsigned j=0;j<w->light_count;j++)
+      active|=w->objects[w->lights[j]].m.lamp.x>0;
+  return active;
+}
+const char *pt_shafts(Scene *s,Exposure *e) {
+  const World *w=e->world;
+  if (!pt_has_shafts(w) || pt_shafts_gpu(s,e)) return NULL;
   Fog fog={.e=e,.lens=pt_lens(w->c,.5f),.w=(e->width+1)/2,.h=(e->height+1)/2};
   fog.vx0=e->roi_x/2; fog.vy0=e->roi_y/2;
   fog.vx1=(e->roi_x+e->roi_w+1)/2; if (fog.vx1>fog.w) fog.vx1=fog.w;

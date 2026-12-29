@@ -1,0 +1,157 @@
+/// Light shafts on the wgpu path tracer, against the CPU pass they replace and
+/// against themselves without hardware ray queries. All follow the same random
+/// keys, so the pictures must agree pixel by pixel. Without a GPU every child
+/// takes the same path.
+namespace bloodshot
+
+priv const LINUX_SHAFTS_W: u32 = 97u32
+priv const LINUX_SHAFTS_H: u32 = 65u32
+priv const LINUX_SHAFTS_SHOTS: u32 = 6u32
+
+@derive(Copy)
+priv struct LinuxShaftsKit {
+    priv panel: MeshId, priv ball: MeshId, priv cube: MeshId, priv slide: Map3D, priv puff: VolId
+}
+
+/// 0: a spot that projects a picture into uneven air in a soft box, past a
+/// moving ball. 1: a sun through a fence, plain steps and no upsample, next to
+/// the lit air of a strip light. 2: a coned point light behind glass, with mist
+/// and a second lamp that leaves the air alone. 3: only the beam of
+/// the first, under smoke in glass above the frame. 4: many lamps and steps, so
+/// that one pixel's march takes several submissions. 5: the first merged with an earlier frame, so the
+/// device last traced another scene than the one with the shafts.
+priv fn linux_shafts_scene(kit: LinuxShaftsKit, shot: u32, frame: u64) -> Scene3D {
+    let panel = kit.panel
+    let ball = kit.ball
+    let cube = kit.cube
+    let turn = 0.2 * frame.to_f32()
+    let s = Scene3D {}
+    let around = AirBox3D { center: v3(0.0, 1.0, 0.0), half_size: v3(2.4, 1.4, 2.0), feather: 0.3 }
+    let air = if shot == 1u32 {
+        Air3D { sigma_s: 0.12, sigma_a: 0.05, g: 0.4, distance: 12.0, steps: 20u32, equiangular: false, bilateral: false }
+    } else if shot == 2u32 {
+        Air3D { sigma_s: 0.15, g: -0.2, distance: 12.0, steps: 24u32, bounds: .Some(around) }
+    } else {
+        Air3D {
+            sigma_s: 0.2, sigma_a: 0.03, g: 0.5, distance: 12.0, steps: if shot == 3u32 { 256u32 } else if shot == 4u32 { 96u32 } else { 24u32 }
+            variation: 0.5, frequency: 1.3, time_s: 0.7 + 0.1 * frame.to_f32(), bounds: .Some(around)
+        }
+    }
+    let cam = Camera3D { eye: v3(0.0, 1.2, 5.0), target: v3(0.0, 0.9, 0.0), focus_distance: 5.1, fov_y_deg: 34.0 }
+    s.begin_shutter(cam, Camera3D { eye: v3(0.1, 1.2, 5.0), ..cam }, Trace3D {
+        sample_key: .Some(61u64), spp: 4u32, bounces: 2u32, denoise_passes: 0u32, firefly_limit: 0.0, exposure: 1.3, air
+        temporal: if shot == 5u32 { .Some(Temporal3D { frame }) } else { .None }
+    })
+    if shot != 3u32 {
+        s.instance(panel, Transform3D {}.pitch(-std.f32.PI * 0.5).scaled(12.0, 12.0, 1.0),
+            Material3D { albedo: v3(0.05, 0.05, 0.05), roughness: 0.9 })
+        s.moving_instance(ball, Transform3D.at(v3(turn - 0.2, 1.0, 0.0)), Transform3D.at(v3(turn + 0.2, 1.1, 0.0)),
+            Material3D { albedo: v3(0.1, 0.04, 0.03), roughness: 0.8 })
+    }
+    let spot = Spot3D {
+        center: v3(-1.5, 3.4, 0.4), aim: v3(0.1, 0.4, 0.0), width: 0.12, height: 0.12
+        radiance: v3(18000.0, 16000.0, 12000.0), inner_deg: 9.0, outer_deg: 15.0
+    }
+    if shot == 0u32 || shot == 3u32 || shot == 5u32 {
+        s.spot(panel, Spot3D { gobo: kit.slide, door_x: 0.2, ..spot })
+    }
+    if shot == 1u32 {
+        for i in 0u32..5u32 {
+            s.instance(cube, Transform3D.at(v3(-1.6 + 0.8 * i.to_f32(), 2.6, 0.0)).scaled(0.4, 0.05, 2.0),
+                Material3D { albedo: v3(0.1, 0.1, 0.1), roughness: 0.9 })
+        }
+        s.directional(panel, v3(0.3, -1.0, -0.1), 0.6, v3(4.0, 3.6, 3.0))
+        s.haze_light(panel, v3(1.8, 1.5, -1.0), v3(0.0, 1.2, 0.0), v3(0.0, 0.0, 0.3), v3(3.0, 5.0, 8.0))
+    } else if shot == 2u32 {
+        s.instance(cube, Transform3D.at(v3(-0.7, 1.9, 0.2)).yaw(0.4).scaled(0.6, 0.2, 0.6),
+            Material3D { ior: 1.5, transmission: 1.0, sigma_a: v3(0.4, 1.6, 3.0), transparent_shadows: true })
+        s.point_light(panel, PointLight3D {
+            position: v3(-1.1, 2.9, 0.4), intensity: v3(60.0, 60.0, 60.0), softening2: 0.01
+            direction: v3(0.4, -1.0, -0.1), inner_cos: 0.95, outer_cos: 0.86
+        })
+        s.studio_light(panel, v3(1.0, 3.5, 1.5), v3(0.6, 0.0, 0.0), v3(0.0, 0.4, 0.6), v3(1.0, 1.0, 1.0))
+        s.mist(panel, Transform3D.at(v3(0.2, 0.7, 1.2)).scaled(1.0, 0.4, 0.5),
+            Mist3D { extinction: v3(0.9, 1.0, 1.2), folds: 0.6, seed: 3u64 })
+    } else if shot == 3u32 {
+        let puff = Medium3D { volume: kit.puff, majorant: 8.0, sigma_s_scale: 6.0 }
+        s.instance(cube, Transform3D.at(v3(-1.23, 2.9, 0.33)).scaled(0.4, 0.4, 0.4),
+            Material3D { ior: 1.2, transmission: 1.0, transparent_shadows: true, medium: puff })
+    } else if shot == 4u32 {
+        for i in 0u32..6u32 {
+            let x = -1.5 + 0.6 * i.to_f32()
+            s.spot(panel, Spot3D { center: v3(x, 3.4, 0.4), aim: v3(-0.5 * x, 0.2, -0.3), inner_deg: 4.0, outer_deg: 7.0, ..spot })
+        }
+    }
+    move s
+}
+
+priv fn linux_shafts_render(path: str) needs { Host, std.sys.Fs } fails { Error, std.sys.IoError } {
+    let out: Vec<u8> = []
+    let g = Geometry3D {}
+    let kit = LinuxShaftsKit {
+        panel: g.add(Mesh3D.panel()), ball: g.add(Mesh3D.sphere(0.5, 3)), cube: g.add(v3d_cube())
+        slide: g.softbox_map(32u32, 0.4)?, puff: g.volume(linux_volume_puff(20u32)?, .Rgba8Unorm)?
+    }
+    for shot in 0u32..LINUX_SHAFTS_SHOTS {
+        let s = linux_shafts_scene(kit, shot, 1)
+        if shot == 5u32 && !append_previous(mut s, linux_shafts_scene(kit, shot, 0)) {
+            fail err(ErrorKind.Host, "unexpected cut")
+        }
+        linux_gpu_push(mut out, trace_size(g, s, LINUX_SHAFTS_W, LINUX_SHAFTS_H)?, LINUX_SHAFTS_W, 0u32, LINUX_SHAFTS_H)
+    }
+    std.sys.Fs.write(path, out)?
+}
+
+/// Every shot of `path` against the CPU's. A grazing ray may pick another side
+/// of an edge, so a few pixels may differ. Light takes random steps through the
+/// smoke of shot 3, from keys that change with the last bit of a position.
+priv fn linux_shafts_match(name: str, path: str) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let a = linux_gpu_read(path)?
+    let b = linux_gpu_read("target/linux_shafts_cpu.bin")?
+    let count = LINUX_SHAFTS_W.to_u64() * LINUX_SHAFTS_H.to_u64()
+    if a.len() != 4 * count * LINUX_SHAFTS_SHOTS.to_u64() || b.len() != a.len() { return false }
+    let good = true
+    for shot in 0..LINUX_SHAFTS_SHOTS.to_u64() {
+        let sum = 0.0f64
+        let gap = 0.0f64
+        let apart = 0u64
+        for i in shot * count..(shot + 1) * count {
+            let far = false
+            for k in 0..3 {
+                let x = a[4 * i + k].to_f64()
+                let y = b[4 * i + k].to_f64()
+                sum += y
+                gap += (x - y).abs()
+                if (x - y).abs() > 0.02 * (y + 0.01) { far = true }
+            }
+            if far { apart += 1 }
+        }
+        std.sys.Stdio.eprintln("shafts $name $shot: mean ${sum / (3 * count).to_f64()}, gap ${gap / sum}, $apart of $count pixels apart")
+        let murky = shot == 3
+        if !(sum / count.to_f64() > 0.01) || !(gap / sum < if murky { 0.05f64 } else { 0.002f64 }) { good = false }
+        if !murky && apart > count / 100 { good = false }
+    }
+    good
+}
+
+test "bloodshot.gpu: Linux light shafts match between the wgpu and CPU tracers" {
+    if std.os.target_os() == 1u8 { return }
+    provide { Host, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio } {
+        let role = std.sys.Env.var("BLOODSHOT_LINUX_GPU_OUT") ?? ""
+        if role.len() > 0 {
+            linux_shafts_render(role)?
+            return
+        }
+        std.sys.Fs.make_dir_all("target") ?? ()
+        let _ = linux_gpu_spawn("BLOODSHOT_TRACE", "cpu", "target/linux_shafts_cpu.bin")?
+        let log = linux_gpu_spawn("", "", "target/linux_shafts_gpu.bin")?
+        let soft = linux_gpu_spawn("BLOODSHOT_RAY_QUERY", "0", "target/linux_shafts_soft.bin")?
+        for seen in [log, soft] {
+            assert !seen.contains("unsupported on wgpu") && !seen.contains("light shafts on the CPU")
+            assert !seen.contains("trace: wgpu") || seen.contains("light shafts on the GPU")
+        }
+        let hard = linux_shafts_match("wgpu", "target/linux_shafts_gpu.bin")?
+        let plain = linux_shafts_match("shader rays", "target/linux_shafts_soft.bin")?
+        assert hard && plain
+    }
+}
