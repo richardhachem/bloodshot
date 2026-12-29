@@ -24,6 +24,7 @@ enum {
     BS_DRAW_SPEC_TINT_OFFSET = 100,
     BS_DRAW_HOLDOUT_BIT = 1 << 16, // abs(pbr.w) - 1 = alpha map binding + optional holdout bit
     BS_DRAW_TRANSPARENT_SHADOWS_BIT = 1 << 9, // origin.w bit 9 on BS_DRAW_INSTANCE (tinted dielectric shadows)
+    BS_DRAW_SHADOW_CATCHER_BIT = 1 << 18, // origin.w bit 18 on BS_DRAW_INSTANCE, above any light group (Linux/Windows)
     BS_DRAW_DIFFUSE_TRANSMISSION_SLOT = 78, // row 19 / lamp.z
 };
 

@@ -262,6 +262,10 @@ static const char *sp_parse(const float *spheres, uint64_t ns,
       err = "SphereCloud3D does not support fiber materials";
       break;
     }
+    if (m.origin.w >= BS_DRAW_SHADOW_CATCHER_BIT) {
+      err = "SphereCloud3D does not support shadow_catcher";
+      break;
+    }
     const float tag = fabsf(m.pbr.w) - 1.f;
     const float alpha_bind = tag >= BS_DRAW_HOLDOUT_BIT ? tag - BS_DRAW_HOLDOUT_BIT : tag;
     if (alpha_bind != 0.f) {

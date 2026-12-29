@@ -48,7 +48,8 @@ fn visibilitySkipped(r:Ray,dist:f32,time:f32,first:f32,skip:u32,murk:Murk)->vec4
         if(!(hasVolume && over)) {h=traverse(r,time,mask,start,end);}
         if(!hasVolume && h.id==none) {return vec4f(trans,skipped);}
         let m=objects[select(h.id,0u,hasVolume && h.id==none)];
-        let own=skip!=0u && m.finish.w==0. && ((u32(m.offset.w)>>1u)&255u)==skip;
+        let casing=skip&255u;
+        let own=casing!=0u && m.finish.w==0. && ((u32(m.offset.w)>>1u)&255u)==casing;
         let pane=hasPane && (m.finish.w==-6. || m.finish.w==-4.);
         let thin=m.finish.w==0. && m.media.w>0.;
         let sheds=hasGlass && m.finish.w==0. && (u32(m.offset.w)&512u)!=0u && m.lamp.w>0.;
@@ -84,6 +85,8 @@ fn visibilitySkipped(r:Ray,dist:f32,time:f32,first:f32,skip:u32,murk:Murk)->vec4
         if(own) {
             // Step through this source's own casing only.
             skipped=1.;
+        } else if(hasCatcher && skip>255u && m.finish.w>0.) {
+            // PtLampsPass: a lamp in front of another casts no shadow.
         } else if(pane) {
             let shell=m.finish.w==-6.;
             var ci=-dot(r.d,m.z.xyz);

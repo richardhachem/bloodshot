@@ -125,6 +125,13 @@ pub struct Material3D {
     /// the linear backdrop (black if absent). Shadows and bounces still
     /// see the material. The fourth channel retains variance or metering.
     pub holdout: bool = false
+    /// Leave the surface itself out of the picture and keep only the shadow that other
+    /// objects cast on it, as soft black in the alpha of `Trace3D.film_transparent`, which it
+    /// needs. Lamps, suns and the environment light it from the side the camera sees. No
+    /// other ray meets it: it is absent from reflections and shades or lights nothing.
+    /// Tinted light through glass leaves a grey shadow. The rest of the material is unused.
+    /// Mesh instances on Linux and Windows; not with `holdout`.
+    pub shadow_catcher: bool = false
     pub roughness_map: Map3D = Map3D {} // linear R
     pub metallic_map: Map3D = Map3D {} // linear R
     pub metallic_roughness_map: Map3D = Map3D {} // glTF: linear G roughness, B metalness

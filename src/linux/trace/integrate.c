@@ -5,6 +5,7 @@
 #include "aov.h"
 #include "print.h"
 #include "air.h"
+#include "catcher.h"
 #include "stellar.h"
 #include "fire.h"
 #include "reservoir.h"
@@ -29,7 +30,7 @@ static const uint32_t PaneImage=UINT32_MAX-2;
 static inline __attribute__((always_inline)) V path(
     bool simple,const Exposure *e,unsigned pixel,Ray r,Lens lens,float time,
     Net n,const float *bg,Guide *g,unsigned count,float *meter,V *diff_out,
-    PtMedia *eye,PtLightGroups *lg,PtFilm *film) {
+    PtMedia *eye,PtLightGroups *lg,PtFilm *film,PtCatch *caught) {
   const World *w=e->world;
   const float *c=w->c;
   bool split=diff_out!=NULL;
@@ -105,9 +106,15 @@ static inline __attribute__((always_inline)) V path(
       if (act==2) break;
     }
     if (eye && first_surf && mask==Primary) eye->transmittance=weight;
-    if (!found(h)) {
+    // The picture shows nothing where it meets a shadow catcher, only what falls on it.
+    bool catcher=caught && mask==Primary && found(h) && pt_is_catcher(&w->objects[h.id].m);
+    if (!found(h) || catcher) {
       if (w->fog0.x>0.f && w->fog3.x>0.f) pt_fog_miss(w,r,hazy,terminal,fog_path,inside!=NULL,mask==Primary,sheer_z,fog_dist,&weight,&sum,&fog_op,eye,lg);
-      if (film && mask==Primary && !frosted) { pt_film_clear(film,weight,sum,1.f); break; }
+      if (film && mask==Primary && !frosted) {
+        pt_film_clear(film,weight,sum,1.f);
+        if (catcher) *caught=pt_catch(w,h,r,time,film->clear,n,key);
+        break;
+      }
       V esc=weight*(terminal ? pt_escaped_direct(w,r.d,pdf,lg,weight)
                              : pt_escaped(w,r.d,pdf,first_surf ? bg : NULL,lg,weight));
       sum+=esc;
@@ -459,6 +466,7 @@ static inline __attribute__((always_inline)) void pixels(void *ptr,unsigned y,bo
     V matte_sum=rgb(0);
     float meter=0;
     PtFilm fsum={0};
+    PtCatch csum={0};
     float mean=0,m2=0,third=0;
     V worst=rgb(0),next=rgb(0),worst_d=rgb(0),next_d=rgb(0);
     Guide guide={.id=PaneImage};
@@ -474,11 +482,13 @@ static inline __attribute__((always_inline)) void pixels(void *ptr,unsigned y,bo
       V dval=rgb(0);
       PtMedia eye={0};
       PtFilm film={1,0};
+      PtCatch caught={0};
       PtLightGroups slg;
       if (want_groups) memset(&slg,0,sizeof slg);
       V value=path(simple,e,pixel,r,l,t,n,bg,&g,count,&meter,split ? &dval : NULL,
-                   want_media ? &eye : NULL,want_groups ? &slg : NULL,cut ? &film : NULL);
+                   want_media ? &eye : NULL,want_groups ? &slg : NULL,cut ? &film : NULL,e->caught ? &caught : NULL);
       if (cut) { fsum.hit+=film.hit; fsum.clear+=film.clear; }
+      csum.share+=caught.share; csum.open+=caught.open; csum.lost+=caught.lost; csum.power+=caught.power;
       if (want_groups)
         for (unsigned k=0;k<PtLightGroupCount;k++)
           if (finite3(slg.g[k])) gsum.g[k]+=slg.g[k];
@@ -568,6 +578,7 @@ static inline __attribute__((always_inline)) void pixels(void *ptr,unsigned y,bo
     }
     if (want_matte) e->matte[pixel]=clip(matte_sum/count);
     if (cut) e->film[pixel]=(PtFilm){fsum.hit/count,sat(fsum.clear/count)};
+    if (e->caught) { csum.share/=count; e->caught[pixel]=csum; }
     if (want_groups) {
       float scale=expv/count;
       for (unsigned k=0;k<PtLightGroupCount;k++) e->groups[pixel].g[k]=gsum.g[k]*scale;
@@ -667,7 +678,8 @@ const char *pt_render(Scene *s,unsigned w,unsigned h,const float *backdrop,float
   if (need_matte) e.matte=malloc(sizeof(V)*n);
   if (need_groups) e.groups=malloc(sizeof(PtLightGroups)*n);
   if (world.transparent) e.film=malloc(sizeof(PtFilm)*2*n);
-  if (!e.output || (world.transparent && !e.film) || (need_guide && !e.guide) || (need_media && !e.media) || (need_matte && !e.matte) || (need_groups && !e.groups) || (need_denoise && (!e.glossy || !tmp))) {
+  if (world.catcher) e.caught=calloc(n,sizeof(PtCatch));
+  if (!e.output || (world.transparent && !e.film) || (world.catcher && !e.caught) || (need_guide && !e.guide) || (need_media && !e.media) || (need_matte && !e.matte) || (need_groups && !e.groups) || (need_denoise && (!e.glossy || !tmp))) {
     error="Scene3D plate allocation failed"; goto done;
   }
   for (unsigned j=0;j<world.count+world.sphere_clouds;j++) {
@@ -685,7 +697,9 @@ const char *pt_render(Scene *s,unsigned w,unsigned h,const float *backdrop,float
   bs_stage(BsStageTrace);
   uint32_t tick=(uint32_t)c[BS_CAM_SAMPLE_TICK];
   if ((aov.mask&PtAovDefault) && (error=pt_aov_write(&aov,PtAovDefault,&e,tick))) goto done;
+  if (e.caught) for (size_t j=0;j<n;j++) e.caught[j].clear=e.film[j].clear;
   if (filter_here) pt_filter(&e,tmp);
+  if (e.caught && (error=pt_catch_film(&e,filter_here ? (unsigned)c[BS_CAM_DENOISE_PASSES] : 0u))) goto done;
   if ((error=pt_photons(&e))) goto done;
   bs_stage(BsStageFilter);
   if ((error=pt_shafts(&e))) goto done;
@@ -702,6 +716,7 @@ const char *pt_render(Scene *s,unsigned w,unsigned h,const float *backdrop,float
   }
 done:
   free(e.film);
+  free(e.caught);
   free(e.media);
   free(e.matte);
   free(e.groups);

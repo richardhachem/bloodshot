@@ -2,7 +2,7 @@
 // device across dispatches; no float atomics or cross-workgroup reductions.
 struct Sample {
     light:vec3f, diff:vec3f, id:u32, normalZ:vec4f, tintRough:vec4f, second:f32, meter:f32,
-    vol:vec3f, sky:vec3f, trans:vec3f, film:vec2f,
+    vol:vec3f, sky:vec3f, trans:vec3f, film:vec2f, caught:vec4f,
 }
 fn finiteVec(v:vec3f)->vec3f {
     return select(vec3f(0),v,all((bitcast<vec3u>(v)&vec3u(0x7fffffffu))<vec3u(0x7f800000u)));
@@ -33,7 +33,7 @@ struct VolumePath {
 }
 fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
     var n=n0;
-    var sample=Sample(vec3f(0),vec3f(0),none,vec4f(0,0,0,60000),vec4f(1,1,1,-1),0.,0.,vec3f(0),vec3f(0),vec3f(0),vec2f(1,0));
+    var sample=Sample(vec3f(0),vec3f(0),none,vec4f(0,0,0,60000),vec4f(1,1,1,-1),0.,0.,vec3f(0),vec3f(0),vec3f(0),vec2f(1,0),vec4f(0));
     let split=cam.quality.z>0.;
     var diffPart=vec3f(0);
     var sumAfter0=vec3f(0);
@@ -124,11 +124,13 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
             }
         }
         if(hasMedia && depth==0u && mask==1u) {sample.trans=weight;}
-        if(hit.id==none) {
+        let catcher=hasCatcher && mask==1u && hit.id!=none && isCatcher(hit.id);
+        if(hit.id==none || catcher) {
             // Transparent film: (hit, clear) as in pt_film_clear.
             if(hasFilm && mask==1u && !frosted) {
                 let through=(weight.x+weight.y+weight.z)/3.;
                 sample.film=vec2f(select(1.,0.,through==1. && !(peak(abs(sample.light))>0.)),through);
+                if(catcher) {sample.caught=caught(hit,r,time,through,n,key);}
                 break;
             }
             var esc:vec3f;
@@ -624,6 +626,9 @@ fn trace(@builtin(workgroup_id) block:vec3u,@builtin(local_invocation_index) lan
     // The film sums rest between batches in words that a spatial plate leaves unread.
     var film=vec2f(0);
     if(hasFilm && cam.first!=0u) {film=select(vec2f(pixel.total.w,pixel.second),vec2f(gpix.worst.w,gpix.next.w),split);}
+    var shadow=vec4f(0);
+    let coff=moff+select(0u,strip,hasMedia);
+    if(hasCatcher && cam.first!=0u) {shadow=pixels[i+coff].total;}
     for(var j=cam.first;j<min(cam.end,pixel.samples);j++) {
         let n=Net(seed,j);
         let t=draw(n,select(2u,4u,cam.sky.w>0. || cam.shutter.x>0.));
@@ -669,6 +674,7 @@ fn trace(@builtin(workgroup_id) block:vec3u,@builtin(local_invocation_index) lan
             mpix.tintRough+=vec4f(finiteVec(s.trans),0.);
         }
         if(hasFilm) {film+=s.film;}
+        if(hasCatcher) {shadow+=s.caught;}
         if(meter) {pixel.total+=vec4f(s.light,s.meter);}
         else if(split) {pixel.total+=moment(s.diff);gpix.total+=moment(s.light-s.diff);}
         else {pixel.total+=moment(s.light);}
@@ -731,4 +737,5 @@ fn trace(@builtin(workgroup_id) block:vec3u,@builtin(local_invocation_index) lan
     pixels[i]=pixel;
     if(split) {pixels[i+strip]=gpix;}
     if(hasMedia) {pixels[i+moff]=mpix;}
+    if(hasCatcher) {pixels[i+coff].total=shadow;}
 }

@@ -375,7 +375,7 @@ priv fn scene3d_metal_only_bits(scene: Scene3D) -> u32 {
                 }
             }
             if (kind >= DRAW_KIND_INSTANCE || kind == DRAW_KIND_BOUNCE_CARD) &&
-                scene.params[base + INST_ORIGIN + 3] >= INST_LIGHT_GROUP_UNIT {
+                scene.params[base + INST_ORIGIN + 3] % INST_SHADOW_CATCHER_BIT >= INST_LIGHT_GROUP_UNIT {
                 bits = bits | SKIP_LIGHT_GROUP
             }
             if (bits & SKIP_DRAW_METAL_ONLY) == SKIP_DRAW_METAL_ONLY { break }
