@@ -314,11 +314,14 @@ test "bloodshot.stage_specs: draw_text fits measured layout advance without clam
     let rise_r = aw_rect(h.fb.runs[3].rect)
     let rise_c = aw_rect(h.fb.runs[3].clip)
     assert rise_r.x == -20.0 && rise_r.w == want_w
-    assert rise_c.x == -22.0 && rise_c.w == want_w + 4.0
+    // Both masks leave room beside the line for the ink of its end letters.
+    let side = text_side_pad(AW_PT)
+    let roll_side = text_side_pad(18.0)
+    assert rise_c.x == -20.0 - side && (rise_c.w - want_w - 2.0 * side).abs() < 0.001
 
     let roll_old_c = aw_rect(h.fb.runs[4].clip)
     let roll_new_c = aw_rect(h.fb.runs[5].clip)
-    assert roll_old_c == roll_new_c && roll_old_c.x == 38.0 && roll_old_c.w == want_w + 4.0
+    assert roll_old_c == roll_new_c && roll_old_c.x == 40.0 - roll_side && (roll_old_c.w - want_w - 2.0 * roll_side).abs() < 0.001
 
     let fixed_r = aw_rect(h.fb.runs[6].rect)
     assert fixed_r.w == 200.0
@@ -331,8 +334,8 @@ test "bloodshot.stage_specs: draw_text fits measured layout advance without clam
     let narrow_text = FixedAdvanceText { adv: 180.0 }
     eval_scene_frame_into(sc, 0, 0, narrow_text, mut h.stage, mut h.slab, mut h.scratch, mut h.fb)
     assert aw_rect(h.fb.runs[0].rect).w == 184.0
-    assert aw_rect(h.fb.runs[3].clip).w == 188.0
-    assert aw_rect(h.fb.runs[4].clip).w == 188.0 && aw_rect(h.fb.runs[5].clip).w == 188.0
+    assert (aw_rect(h.fb.runs[3].clip).w - 184.0 - 2.0 * side).abs() < 0.001
+    for i in 4..6 { assert (aw_rect(h.fb.runs[i].clip).w - 184.0 - 2.0 * roll_side).abs() < 0.001 }
     assert aw_rect(h.fb.runs[6].rect).w == 200.0
 
     // `apply_auto_text` itself allocates zero heap blocks on a warm frame.

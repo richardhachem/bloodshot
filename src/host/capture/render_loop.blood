@@ -52,6 +52,8 @@ pub struct CaptureShell {
     pub window: ui.Window
     pub target_4x: u64 = 0
     priv late_flush: bool = false
+    /// Letters the Windows host would cut at the edge of their box (`widen_cut_runs`).
+    priv side_ink: Map<u32, SideInk> = Map.new()
 }
 
 pub fn CaptureShell.host_handle(sh: CaptureShell) -> u64 { sh.window.host_handle() }
