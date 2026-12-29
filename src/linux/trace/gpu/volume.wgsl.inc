@@ -188,10 +188,10 @@ fn volumeLight(p:vec3f,m:Phase,u:vec3f,time:f32,murk:Murk)->vec3f {
     if(!(f>0.)) {return vec3f(0);}
     var share=select(balance(light.pdf,f),1.,light.delta);
     let ray=Ray(p,light.d);
-    let seen=visibilitySkipped(ray,light.length,time,0.,light.skip,murk);
-    var trans=seen.xyz;
+    let seen=visibilitySkipped(ray,light.length,time,0.,light.skip,none,murk);
+    var trans=seen.tau;
     if(peak(trans)<=0.) {return vec3f(0);}
-    if(seen.w>0. && share>1.e-12) {share=1.;}
+    if(seen.skipped && share>1.e-12) {share=1.;}
     if(hasStar && light.star!=none) {trans*=coronaT(objects[light.star],ray,light.length,murk.seed+4u);}
     trans*=attenuation(p,light.d,light.length,murk.seed+3u);
     return trans*light.power*(f*share/light.pdf);

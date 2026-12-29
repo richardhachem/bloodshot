@@ -21,31 +21,6 @@ priv fn apply_scene_fonts(mut sh: ui.Window, fonts: [FontSpec]) needs { ui.Windo
     }
 }
 
-/// Uploads every scene image into its slot. An image that fails to decode or upload fails the
-/// render: a film never ships with a silently missing texture.
-priv fn apply_scene_images(mut sh: ui.Window, images: [ImageSpec]) needs { ui.WindowHost, Host } fails { Error } {
-    upload_scene_images(mut sh, 0, images)?
-}
-
-priv fn upload_scene_images(mut sh: ui.Window, target_4x: u64, images: [ImageSpec]) needs { ui.WindowHost, Host } fails { Error } {
-    for i in 0..images.len {
-        let spec = images[i]
-        if spec.slot == 0u32 || spec.path.len == 0 { continue }
-        let dec = match spec.symbol {
-            Option.Some(sym) => decode_sf_symbol(spec.path, sym)?
-            Option.None => decode_image_rgba(spec.path)?
-        }
-        let uploaded = if target_4x != 0 {
-            Host.canvas_4x_image(target_4x, spec.slot, dec.rgba.view_of(), dec.width, dec.height) != 0
-        } else {
-            !sh.replace_image(ui.ImageId { raw: spec.slot }, dec.rgba.view_of(), dec.width.to_u64(), dec.height.to_u64()).is_none()
-        }
-        if !uploaded {
-            fail err(ErrorKind.Host, "failed to upload image '${spec.path}' (${dec.width}x${dec.height}) into slot ${spec.slot}")
-        }
-    }
-}
-
 /// At 4x the shell still measures layout at the authored point size. Only the native
 /// target rasterizes; doubling point sizes instead would change CoreText's optical metrics.
 pub struct CaptureShell {
@@ -54,6 +29,7 @@ pub struct CaptureShell {
     priv late_flush: bool = false
     /// Letters the Windows host would cut at the edge of their box (`widen_cut_runs`).
     priv side_ink: Map<u32, SideInk> = Map.new()
+    priv mips: ImageMipCache = ImageMipCache {}
 }
 
 pub fn CaptureShell.host_handle(sh: CaptureShell) -> u64 { sh.window.host_handle() }
@@ -99,7 +75,7 @@ priv fn open_headless_for(
                     }
                 }
             }
-            upload_scene_images(mut sh.window, sh.target_4x, images)?
+            sh.mips = upload_scene_images(mut sh.window, sh.target_4x, images)?
         } catch {
             Error { kind, detail } => { sh.close(); fail err(kind, detail) }
         }
@@ -114,6 +90,7 @@ priv struct FrameRenderSpec {
     priv frame: u64
     priv n_sub: SubSamples
     priv blur: BlurConfig
+    priv eval_ready: bool = false
     priv av_handle: u64 = 0
 }
 
@@ -219,7 +196,7 @@ priv fn hash_frame_content<Rig: Painter>(
         }
         if eval.stage.exr_plate.handle != 0 {
             cur_hash = wy_step(cur_hash, eval.stage.exr_plate.handle, eval.stage.exr_plate.picture)
-            cur_hash = wy_step(cur_hash, 0x45585250u64, eval.stage.exr_plate.exposure_stops.to_bits().to_u64())
+            cur_hash = wy_step(cur_hash, 0x45585250u64, f32_canon_bits(eval.stage.exr_plate.exposure_stops).to_u64())
         }
         if eval.stage.cards.params.len() > 4 { cur_hash = wy_f32s(cur_hash, eval.stage.cards.params) }
     }
@@ -229,13 +206,17 @@ priv fn hash_frame_content<Rig: Painter>(
     // Equal centre exposures may have different neighbours (e.g. a held sample key).
     let stable = eval.stage.scene3d.patch.state is .Idle
         && !(spec.temporal_merge > 0u8 && eval.stage.scene3d.params.len() > 0)
-    if eval.fb.images.len() > eval.stage.videos.len() {
-        for i in 0..eval.fb.images.len() {
-            let registered = for j in 0..scene.images.len() {
-                if scene.images[j].slot == eval.fb.images[i].image && scene.images[j].path.len > 0 { break true }
-            } else { false }
-            if !registered { stable = false; break }
+    for i in 0..eval.fb.images.len() {
+        if !stable { break }
+        let raw = eval.fb.images[i].image
+        if (raw & ui.IMAGE_EXTERNAL) != 0u32 {
+            let slot = raw - ui.IMAGE_EXTERNAL
+            stable = slot.to_u64() <= eval.stage.videos.len() && ui.ExternalSlot.new(slot).is_some()
+            continue
         }
+        stable = for j in 0..scene.images.len() {
+            if raw != 0u32 && scene.images[j].slot == raw && scene.images[j].path.len > 0 { break true }
+        } else { false }
     }
     if stable { .Some(cur_hash) } else { .None }
 }
@@ -257,7 +238,9 @@ priv fn render_frame_gpu_at<Rig: Painter>(
     let spec = CanvasSpec { shutter_samples: req.n_sub, ..req.output }
     eval.stage.output = spec
     if req.n_sub <= 1u8 || spec.shutter_deg == 0u16 {
-        eval_scene_frame_host_into(scene, req.frame, center_ns, sh.window, mut eval.stage, mut eval.slab, mut eval.scratch, mut eval.fb)
+        if !req.eval_ready {
+            eval_scene_frame_host_into(scene, req.frame, center_ns, sh.window, mut eval.stage, mut eval.slab, mut eval.scratch, mut eval.fb)
+        }
         let cur_hash = hash_frame_content(scene, spec, mut eval, mut lx.shader_params)?
         if cur_hash.is_some() && cur_hash == prev_hash { return true }
         canvas_begin(req.av_handle, false, 0.0, 0u32, spec.deep, spec.trace_detail)?
@@ -421,8 +404,8 @@ priv fn RenderSession.render_range_with_children<Rig: Painter>(
     for f in start_frame..end_frame {
         prepare_comps(mut children, f)?
         let frame_blur = blur_for_frame(blur, shutter_ranges, f)
-        let n_sub = resolve_frame_samples_host(scene, spec, frame_blur, f, sess.total_frames, sess.window.window, mut sess.probe)
-        let req = FrameRenderSpec { output: spec, frame: f, n_sub, blur: frame_blur, av_handle: av_h }
+        let (n_sub, eval_ready) = resolve_frame_samples_eval_host(scene, spec, frame_blur, f, frame_to_ns(f, spec.fps), sess.total_frames, sess.window.window, mut sess.eval, mut sess.probe)
+        let req = FrameRenderSpec { output: spec, frame: f, n_sub, blur: frame_blur, eval_ready, av_handle: av_h }
         sess.window.late_flush = false
         let hit = render_frame_gpu(scene, req, mut sess.window, mut sess.eval, mut sess.lx, mut sess.prev_hash)?
         if sess.window.late_flush {
@@ -654,13 +637,13 @@ pub fn render_crop<Rig: Painter>(
     let bgra_buf: buf<u8> = std.buf.filled<u8>(total_bytes, 0u8)
     let lx = PostScratch.new()
 
-    let n_sub = if blur_needs_probe(blur, spec) {
+    let (n_sub, eval_ready) = if blur_needs_probe(blur, spec) {
         let probe = AdaptiveProbe.new(scene.tl, spec)
-        resolve_frame_samples_at_host(scene, spec, blur, crop.t_ns, total_frames, sh.window, mut probe)
+        resolve_frame_samples_eval_host(scene, spec, blur, frame, crop.t_ns, total_frames, sh.window, mut eval, mut probe)
     } else {
         match blur.mode {
-            ShutterMode.Fixed { samples } => samples
-            ShutterMode.Auto => SubSamples(1u8)
+            ShutterMode.Fixed { samples } => (samples, false)
+            ShutterMode.Auto => (SubSamples(1u8), false)
         }
     }
 
@@ -681,7 +664,9 @@ pub fn render_crop<Rig: Painter>(
     } else {
         let one_spec = CanvasSpec { shutter_samples: SubSamples(1u8), ..spec }
         eval.stage.output = one_spec
-        eval_scene_frame_host_into(scene, frame, crop.t_ns, sh.window, mut eval.stage, mut eval.slab, mut eval.scratch, mut eval.fb)
+        if !eval_ready {
+            eval_scene_frame_host_into(scene, frame, crop.t_ns, sh.window, mut eval.stage, mut eval.slab, mut eval.scratch, mut eval.fb)
+        }
         capture_scene_bgra(scene, one_spec, crop.t_ns, mut sh, mut eval.stage, mut eval.slab, mut eval.scratch, mut eval.fb, mut lx, mut out_sl)?
     }
 

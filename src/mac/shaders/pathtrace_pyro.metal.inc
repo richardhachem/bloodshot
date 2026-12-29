@@ -68,12 +68,13 @@ struct AetherUni {
 static_assert(sizeof(AetherUni) == 1216 && __builtin_offsetof(AetherUni, excl) == 192, "AetherUni ABI");
 
 constant uint kPlumeMax = 16u;
-constant uint kPlumeTexPerSlot = 5u;
+constant uint kPlumeTexPerSlot = 8u;
 constant uint kPlumeFlagSootDir = 1u << 0;
 constant uint kPlumeFlagMaj = 1u << 1;
 constant uint kPlumeFlagR5Ord = 1u << 2;
 constant uint kPlumeFlagR5Lut = 1u << 3;
 constant uint kPlumeFlagEmbers = 1u << 4;
+constant uint kPlumeFlagAe36 = 1u << 5;
 
 struct PlumeGpuDesc {
     float4 center;   // world box center xyz, 1
@@ -92,14 +93,15 @@ struct PlumeGpuDesc {
     uint4 meta;      // x = texFlags, y = emberOffset, z = emberCount, w = pad
     float4 activeCenter; // conservative nonempty AABB center xyz, 1 if nonempty else 0
     float4 activeExtent; // conservative nonempty AABB half-size xyz, 0
+    float4 micro;        // shutter ticks (open/close), rest radius (0 disables), Worley offset
 };
-static_assert(sizeof(PlumeGpuDesc) == 256 && alignof(PlumeGpuDesc) == 16, "PlumeGpuDesc ABI");
+static_assert(sizeof(PlumeGpuDesc) == 272 && alignof(PlumeGpuDesc) == 16, "PlumeGpuDesc ABI");
 
 struct PlumeTable {
     uint4 header;    // x = count (0..16), y = emitCount, z = pad, w = pad
     PlumeGpuDesc slot[16];
 };
-static_assert(sizeof(PlumeTable) == 16 + 16 * 256, "PlumeTable ABI");
+static_assert(sizeof(PlumeTable) == 16 + 16 * 272, "PlumeTable ABI");
 
 // Compact lighting/optics slice shared by single-plume and multi-plume trackers
 // so callers never copy the 1 KB scene-wide exclusion-box array by value.
@@ -136,11 +138,14 @@ inline float2 ae_box_chord(float3 center, float3 extent, float3 p, float3 d, flo
 inline float3 ae_box_uv(float3 center, float3 extent, float3 p) {
     return .5f + .5f * (p - center) / extent;
 }
-// Matches AirBox3D.feather in pathtrace_air_medium.metal.inc: smoothstep over
-// the outer feather fraction of each half-width across all 6 domain faces.
+// Matches AirBox3D.feather in pathtrace_air_medium.metal.inc on +-X, +-Z, and
+// +Y, while keeping the -Y floor face unfeathered (1.0) so grounded flames and
+// plumes do not fade out above the floor or logs.
 inline float ae_box_feather(float3 uvp, float feather) {
     if (!(feather > 0.f)) return 1.f;
-    float3 rim = 1.f - abs(2.f * uvp - 1.f);
+    float3 rim = float3(1.f - abs(2.f * uvp.x - 1.f),
+                        2.f * (1.f - uvp.y),
+                        1.f - abs(2.f * uvp.z - 1.f));
     float3 f = smoothstep(float3(0.f), float3(feather), rim);
     return f.x * f.y * f.z;
 }
@@ -324,7 +329,7 @@ inline float thermal_shadow_all(device const MapBank &bank, ThermalGrid hot, con
                                 float3 p, float3 d, float end, float time, float u,
                                 constant float4 *excl = nullptr, uint exclCount = 0u, bool staticVol = false) {
     uint n = plume_count(bank);
-    if (n <= 1u) return thermal_shadow(hot, cam, p, d, end, time, u, excl, exclCount, staticVol);
+    if (n == 0u) return thermal_shadow(hot, cam, p, d, end, time, u, excl, exclCount, staticVol);
     device const PlumeTable *tbl = plume_table(bank);
     float tr = 1.f;
     [[unroll(1)]] for (uint i = 0u; i < n; ++i) {

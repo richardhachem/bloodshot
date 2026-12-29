@@ -46,24 +46,31 @@ struct Murk { owner:u32, scale:f32, rate:f32, seed:u32, }
 fn visibility(r:Ray,dist:f32,time:f32)->vec3f {
     return visibilityFrom(r,dist,time,0.,0u);
 }
+struct VisHit { tau:vec3f, skipped:bool, t:f32 }
 fn visibilityFrom(r:Ray,dist:f32,time:f32,first:f32,skip:u32)->vec3f {
-    return visibilitySkipped(r,dist,time,first,skip,Murk(none,1.,8.,0u)).xyz;
+    return visibilitySkipped(r,dist,time,first,skip,none,Murk(none,1.,8.,0u)).tau;
 }
-// W is 1 when the ray stepped through an ignored shadow_group caster, else 0.
-fn visibilitySkipped(r:Ray,dist:f32,time:f32,first:f32,skip:u32,murk:Murk)->vec4f {
-    let end=dist*(1.-1./262144.);
-    var start=first;var trans=vec3f(1);var skipped=0.;
+// skipped is true when the ray stepped through an ignored shadow_group caster. With a star,
+// the ray has to arrive at that star, and t is where it does.
+fn visibilitySkipped(r:Ray,dist:f32,time:f32,first:f32,skip:u32,star:u32,murk:Murk)->VisHit {
+    let toStar=hasStar && star!=none;
+    let end=select(dist*(1.-1./262144.),far,toStar);
+    var start=first;var trans=vec3f(1);var skipped=false;
     var solidEntry=first;var transHits=0u;
     var media=MediumStack();var over=false;var nest=vec4u(none);
     let ranked=hasPrio || hasVolume;
     if(hasVolume && murk.owner!=none && objects[murk.owner].medium.w!=1.) {mediumPush(&media,murk.owner);}
-    // A casing or transparent pane may hide a nearer opaque caster.
+    // A casing, transparent pane, or target star requires the nearest hit.
     let clearShadow=hasGlass && cam.quality.z>0. && cam.history.y==0. && cam.limits.x>0. && cam.reuse.z==0. && cam.quality.y>=4.;
-    let mask=select(2u,nearestShadow,skip!=0u || clearShadow || ((hasPane || hasSheer) && cam.panes!=0u));
+    let mask=select(2u,nearestShadow,toStar || skip!=0u || clearShadow || ((hasPane || hasSheer) && cam.panes!=0u));
     for(var k=0u;k<32u;k++) {
         var h=Hit(end,vec2f(0),none,none);
         if(!(hasVolume && over)) {h=traverse(r,time,mask,start,end);}
-        if(!hasVolume && h.id==none) {return vec4f(trans,skipped);}
+        let there=toStar && h.id==star;
+        let done=there || h.id==none;
+        let stop=select(end,h.t,there);
+        if(toStar && h.id==none) {return VisHit();}
+        if(!hasVolume && done) {return VisHit(trans,skipped,stop);}
         let m=objects[select(h.id,0u,hasVolume && h.id==none)];
         let casing=skip&255u;
         let own=casing!=0u && m.finish.w==0. && ((u32(m.offset.w)>>1u)&255u)==casing;
@@ -82,9 +89,9 @@ fn visibilitySkipped(r:Ray,dist:f32,time:f32,first:f32,skip:u32,murk:Murk)->vec4
             // The top of the stack fills the way to each surface that lets
             // light in or out, and to the light.
             var owner=mediumTop(&media);
-            var way=vec2f(solidEntry,end);
-            var fills=owner==none || (mediumId(owner)!=0u && end<.9e5);
-            if(h.id!=none) {
+            var way=vec2f(solidEntry,stop);
+            var fills=owner==none || (mediumId(owner)!=0u && stop<.9e5);
+            if(!done) {
                 fills=!own && stacked;
                 if(fills) {
                     way.y=h.t;
@@ -95,13 +102,13 @@ fn visibilitySkipped(r:Ray,dist:f32,time:f32,first:f32,skip:u32,murk:Murk)->vec4
             }
             if(fills) {
                 trans*=volumeShadow(r,way,time,owner,k,murk);
-                if(peak(trans)<=0.) {return vec4f(0);}
+                if(peak(trans)<=0.) {return VisHit();}
             }
-            if(h.id==none) {return vec4f(trans,skipped);}
+            if(done) {return VisHit(trans,skipped,stop);}
         }
         if(own) {
             // Step through this source's own casing only.
-            skipped=1.;
+            skipped=true;
         } else if(hasCatcher && skip>255u && m.finish.w>0.) {
             // PtLampsPass: a lamp in front of another casts no shadow.
         } else if(pane) {
@@ -126,7 +133,7 @@ fn visibilitySkipped(r:Ray,dist:f32,time:f32,first:f32,skip:u32,murk:Murk)->vec4
             } else {eta=nestEta(nest,h.id,m.medium.w,leaves);}
             if(abs(eta-1.)>=1.e-4) {
                 transHits+=1u;
-                if(transHits>8u) {return vec4f(0);}
+                if(transHits>8u) {return VisHit();}
                 let f0=sq((eta-1.)/(eta+1.));
                 let omc=1.-saturate(abs(dot(f.g,r.d)));
                 trans*=1.-min(f0+(1.-f0)*sq(sq(omc))*omc,.92);
@@ -143,15 +150,15 @@ fn visibilitySkipped(r:Ray,dist:f32,time:f32,first:f32,skip:u32,murk:Murk)->vec4
                 if(peak(m.medium.xyz)<=0. && !(hasVolume && mediumId(h.id)!=0u)) {trans*=m.base.xyz;}
             }
             solidEntry=h.t;
-            if(peak(trans)<=0.) {return vec4f(0);}
+            if(peak(trans)<=0.) {return VisHit();}
         } else if(glass) {
             if(tagged) {
                 transHits+=1u;
-                if(transHits>8u) {return vec4f(0);}
+                if(transHits>8u) {return VisHit();}
             }
             let f0=sq((m.medium.w-1.)/(m.medium.w+1.));
             if(thin) {
-                if(m.lamp.w<=0.) {return vec4f(0);}
+                if(m.lamp.w<=0.) {return VisHit();}
                 var R=vec3f(f0);
                 if(m.film.x>0.) {R=reflectance(h.id,1.);}
                 R*=saturate(m.surface.z);
@@ -170,15 +177,16 @@ fn visibilitySkipped(r:Ray,dist:f32,time:f32,first:f32,skip:u32,murk:Murk)->vec4
             }
         } else if(hasSheer && m.finish.w==0. && m.medium.w<=1.) {
             trans*=sheerGap(h,r.d,time);
-            if(peak(trans)<1.e-6) {return vec4f(0);}
+            if(peak(trans)<1.e-6) {return VisHit();}
         } else {break;}
         start=h.t+max(1./524288.,h.t/262144.);
         if(start>=end) {
-            if(!hasVolume) {return vec4f(trans,skipped);}
+            if(toStar) {return VisHit();}
+            if(!hasVolume) {return VisHit(trans,skipped,end);}
             over=true;
         }
     }
-    return vec4f(0);
+    return VisHit();
 }
 fn dust(p:vec3f,n:vec3f,thick:f32,time:f32,u:vec2f)->vec3f {
     var sum=vec3f(0);
@@ -186,15 +194,19 @@ fn dust(p:vec3f,n:vec3f,thick:f32,time:f32,u:vec2f)->vec3f {
         let id=objects[j].light;
         let m=objects[id];
         if(m.lamp.x<=0. || m.finish.w==4. || m.finish.w==6.) {continue;}
-        let at=m.offset.xyz+(u.x-.5)*m.x.xyz+(u.y-.5)*m.y.xyz;
+        let isPoint=m.finish.w==8.;
+        var at=m.offset.xyz;
+        if(!isPoint) {at+=(u.x-.5)*m.x.xyz+(u.y-.5)*m.y.xyz;}
         let start=select(offset(p-thick*n,-n),offset(p,n),dot(at-p,n)>0.);
         let delta=at-start;
-        let dist=length(delta);
-        if(dist<=1.e-6) {continue;}
+        let d2=dot(delta,delta);
+        if(d2<=1.e-12) {continue;}
+        let dist=sqrt(d2);
         let d=delta/dist;
-        let omega=min(tau,abs(dot(m.z.xyz,d))*m.nx.w/sq(dist));
-        let light=emitted(id,at,-d);
-        if(peak(light)>0.) {sum+=visibilityFrom(Ray(start,d),dist,time,0.,lampIgnore(m))*light*(omega*m.lamp.x);}
+        var flux=vec3f(0);
+        if(isPoint) {flux=pointFlux(m,-d,d2);}
+        else {flux=emitted(id,at,-d)*min(tau,abs(dot(m.z.xyz,d))*m.nx.w/d2);}
+        if(peak(flux)>0.) {sum+=visibilityFrom(Ray(start,d),dist,time,0.,lampIgnore(m))*flux*m.lamp.x;}
     }
     return sum*(.25/pi);
 }

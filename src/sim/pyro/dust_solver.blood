@@ -296,39 +296,51 @@ priv fn DustSim.open_density_weight(s: DustSim, gx: f32, gy: f32, gz: f32) -> f3
     wx * wy * wz
 }
 
-/// Trilinear sample of cell-centred density with `0.0` ambient air outside open faces
-/// and clamped zero-flux sampling on closed faces (including a closed floor).
+/// Trilinear sample of cell-centred density with `0.0` ambient air outside open faces,
+/// clamped zero-flux sampling on closed faces, and fluid-only Neumann weights beside solids.
 @inline
-priv fn DustSim.sample_density_open(s: DustSim, data: [f32], gx: f32, gy: f32, gz: f32) -> f32 {
-    let wt = s.open_density_weight(gx, gy, gz)
+priv fn DustSim.sample_density_cell(
+    s: DustSim, data: [f32], solid: [u8], gx: f32, gy: f32, gz: f32, open: bool, has_solid: bool,
+) -> f32 {
+    let wt = if open { s.open_density_weight(gx, gy, gz) } else { 1.0f32 }
     if wt <= 0.0f32 { return 0.0f32 }
-    wt * dustsim_sample_grid(data, s.nx, s.ny, s.nz, gx, gy, gz)
+    let v = if has_solid {
+        sample_fluid_density(data, solid, s.nx, s.ny, s.nz, gx, gy, gz)
+    } else {
+        dustsim_sample_grid(data, s.nx, s.ny, s.nz, gx, gy, gz)
+    }
+    wt * v
 }
 
-/// Clamped MacCormack advection for cell-centred dust density. With `open_bounds`,
-/// traces crossing an open face sample `0.0` ambient air and revert to first-order
-/// semi-Lagrangian (Selle et al. 2008) so inflow creates no phantom mass and outflow
-/// does not stick on a missing exterior forward sample.
+/// Clamped MacCormack advection for cell-centred dust density. Traces crossing an open
+/// face sample `0.0` ambient air and revert to first-order semi-Lagrangian (Selle et al.
+/// 2008). When interior solids are present, sampling uses fluid-only Neumann weights and
+/// `correct_fluid_density` reverts to `fwd` on convex solid edges or range overshoot so
+/// zeroed solid cells neither create phantom dust nor consume settled layers.
 priv fn DustSim.advect_density(
     s: DustSim, src: [f32], u: [f32], v: [f32], w: [f32], dt: f32,
     mut fwd: Vec<f32>, mut bwd: Vec<f32>, mut out: Vec<f32>,
 ) {
-    let oc = v3(0.5, 0.5, 0.5)
-    if !s.open_bounds {
-        s.advect_maccormack(src, s.nx, s.ny, s.nz, oc, u, v, w, dt, mut fwd, mut bwd, mut out)
+    let solid = s.solid.view_of()
+    let has_solid = for i in 0u64..solid.len() {
+        if solid[i] != 0u8 { break true }
+    } else { false }
+    let open = s.open_bounds
+    if !open && !has_solid {
+        s.advect_maccormack(src, s.nx, s.ny, s.nz, v3(0.5, 0.5, 0.5), u, v, w, dt, mut fwd, mut bwd, mut out)
         return
     }
-    let sx = s.nx
-    let sy = s.ny
-    let sz = s.nz
+    let (sx, sy, sz) = (s.nx, s.ny, s.nz)
     let dth = dt / s.cell_m
     for z in 0u64..sz {
         let pz = z.to_f32() + 0.5f32
         for y in 0u64..sy {
             let py = y.to_f32() + 0.5f32
             for x in 0u64..sx {
+                let idx = (z * sy + y) * sx + x
+                if has_solid && solid[idx] != 0u8 { fwd[idx] = 0.0f32; continue }
                 let (bx, by, bz) = s.trace_rk2(u, v, w, x.to_f32() + 0.5f32, py, pz, dth)
-                fwd[(z * sy + y) * sx + x] = s.sample_density_open(src, bx - 0.5f32, by - 0.5f32, bz - 0.5f32)
+                fwd[idx] = s.sample_density_cell(src, solid, bx - 0.5f32, by - 0.5f32, bz - 0.5f32, open, has_solid)
             }
         }
     }
@@ -338,21 +350,25 @@ priv fn DustSim.advect_density(
             let py = y.to_f32() + 0.5f32
             for x in 0u64..sx {
                 let idx = (z * sy + y) * sx + x
+                if has_solid && solid[idx] != 0u8 { out[idx] = 0.0f32; continue }
                 let px = x.to_f32() + 0.5f32
                 let (bx, by, bz) = s.trace_rk2(u, v, w, px, py, pz, dth)
-                let gx = bx - 0.5f32
-                let gy = by - 0.5f32
-                let gz = bz - 0.5f32
-                if s.open_density_weight(gx, gy, gz) < 1.0f32 {
+                let (gx, gy, gz) = (bx - 0.5f32, by - 0.5f32, bz - 0.5f32)
+                if open && s.open_density_weight(gx, gy, gz) < 1.0f32 {
                     out[idx] = fwd[idx]
                     continue
                 }
                 let (rx, ry, rz) = s.trace_rk2(u, v, w, px, py, pz, -dth)
-                let rgx = rx - 0.5f32
-                let rgy = ry - 0.5f32
-                let rgz = rz - 0.5f32
-                if s.open_density_weight(rgx, rgy, rgz) < 1.0f32 {
+                let (rgx, rgy, rgz) = (rx - 0.5f32, ry - 0.5f32, rz - 0.5f32)
+                if open && s.open_density_weight(rgx, rgy, rgz) < 1.0f32 {
                     out[idx] = fwd[idx]
+                    continue
+                }
+                if has_solid {
+                    out[idx] = correct_fluid_density(
+                        src, fwd.view_of(), solid, (sx, sy, sz),
+                        src[idx], fwd[idx], (gx, gy, gz), (rgx, rgy, rgz),
+                    )
                     continue
                 }
                 let bwd_v = dustsim_sample_grid(fwd.view_of(), sx, sy, sz, rgx, rgy, rgz)
@@ -504,24 +520,44 @@ priv fn DustSim.reflect_in_place(proj: [f32], mut adv: Vec<f32>) {
 }
 
 /// Conservative 1D upwind downward Stokes settling; zero flux across solid/floor faces.
+/// Sub-cycles when `drift_mps * dt / cell_m > 0.9` so high CFL does not throttle settling.
 priv fn DustSim.settle_stokes(mut s: DustSim, dt: f32) {
-    if s.drift_mps <= 0.0f32 { return }
-    let frac = std.f32.clamp(s.drift_mps * dt / s.cell_m, 0.0f32, 0.9f32)
+    if s.drift_mps <= 0.0f32 || !std.f32.is_finite(s.drift_mps) { return }
+    if dt <= 0.0f32 || !std.f32.is_finite(dt) || s.cell_m <= 0.0f32 || !std.f32.is_finite(s.cell_m) { return }
+    let courant = s.drift_mps.to_f64() * dt.to_f64() / s.cell_m.to_f64()
+    if !std.f64.is_finite(courant) || courant <= 0.0 { return }
+    let raw_f32 = s.drift_mps * dt / s.cell_m
+    let (passes, frac) = if std.f32.is_finite(raw_f32) && raw_f32 <= 0.9f32 {
+        (1u64, std.f32.clamp(raw_f32, 0.0f32, 0.9f32))
+    } else {
+        let cap = std.num.max<u64>(s.ny * 2u64, 1u64)
+        let raw_passes = std.f64.ceil(courant / 0.9)
+        let p = if !std.f64.is_finite(raw_passes) || raw_passes >= cap.to_f64() {
+            cap
+        } else if raw_passes <= 1.0 {
+            1u64
+        } else {
+            raw_passes.to_u64()
+        }
+        (p, std.f32.clamp(std.f64.min(courant / p.to_f64(), 0.9).to_f32(), 0.0f32, 0.9f32))
+    }
     if frac <= 0.0f32 { return }
     let close_bot = !s.open_bounds || s.floor_closed
-    for z in 0u64..s.nz {
-        for x in 0u64..s.nx {
-            if !close_bot && s.solid[dustsim_cidx(s, x, 0u64, z)] == 0u8 {
-                let i0 = dustsim_cidx(s, x, 0u64, z)
-                s.density[i0] -= s.density[i0] * frac
-            }
-            for y in 1u64..s.ny {
-                let it = dustsim_cidx(s, x, y, z)
-                let ib = dustsim_cidx(s, x, y - 1u64, z)
-                if s.solid[it] != 0u8 || s.solid[ib] != 0u8 { continue }
-                let flux = s.density[it] * frac
-                s.density[it] -= flux
-                s.density[ib] += flux
+    for _ in 0u64..passes {
+        for z in 0u64..s.nz {
+            for x in 0u64..s.nx {
+                if !close_bot && s.solid[dustsim_cidx(s, x, 0u64, z)] == 0u8 {
+                    let i0 = dustsim_cidx(s, x, 0u64, z)
+                    s.density[i0] -= s.density[i0] * frac
+                }
+                for y in 1u64..s.ny {
+                    let it = dustsim_cidx(s, x, y, z)
+                    let ib = dustsim_cidx(s, x, y - 1u64, z)
+                    if s.solid[it] != 0u8 || s.solid[ib] != 0u8 { continue }
+                    let flux = s.density[it] * frac
+                    s.density[it] -= flux
+                    s.density[ib] += flux
+                }
             }
         }
     }

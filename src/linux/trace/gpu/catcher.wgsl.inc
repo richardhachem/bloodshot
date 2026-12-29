@@ -21,7 +21,7 @@ fn caught(h:Hit,r:Ray,time:f32,through:f32,n:Net,key:u32)->vec4f {
         let light=luma(s.power)*through;
         if(!(light>0. && light<1.e30)) {continue;}
         let murk=Murk(none,1.,8.,hash32(n.seed+n.sample*53u+key+k));
-        let seen=visibilitySkipped(Ray(p,s.d),s.length,time,0.,s.skip|256u,murk).xyz;
+        let seen=visibilitySkipped(Ray(p,s.d),s.length,time,0.,s.skip|256u,none,murk).tau;
         open+=light;
         lost+=max(0.,light-luma(s.power*seen)*through);
     }

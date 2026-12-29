@@ -34,6 +34,7 @@ float rate_at(Grid a,Grid b,float3 p,float blend) {
 float vent_trail(constant FireBox &s,float3 uv,float elapsed) {
     float3 p=s.lo.xyz+uv*s.span.xyz-s.tip.xyz;
     float speed=length(s.jet.xz),rise=s.jet.y,tau=s.clock.w;
+    if (rise<=0.f || speed<=1e-6f) return 0;
     float2 axis=s.jet.xz/speed;
     float2 q=float2(dot(p.xz,axis),p.y);
     float lateral=dot(p.xz,float2(-axis.y,axis.x));
@@ -106,7 +107,7 @@ float ash_trail(constant FireBox &s,float3 uv) {
     float3 p=s.lo.xyz+uv*s.span.xyz-s.tip.xyz;
     float h=s.chemistry.x;
     float z=p.y/h;
-    if (z<=0 || z>=1) return 0;
+    if (z<=0 || z>=1 || s.jet.y<=0.f) return 0;
     float travel=z*(1+.33f*z)*h/s.jet.y;
     float born=(elapsed-travel)/trail.y;
     if (born<=0 || born>=1) return 0;
@@ -406,7 +407,7 @@ kernel void illuminate_fire(constant FireBox &s [[buffer(0)]],device const CoalL
             float area=q.center.w;
             float mu=-dot(q.axis.xyz,d)*rsqrt(max(dot(d,d),1e-9f));
             float beam=q.axis.w<0 ? 1.f : smoothstep(q.axis.w,q.flux.w,mu);
-            if (area>0 && q.axis.w>=0) beam*=max(mu,0.f);
+            if (area>0 && (q.axis.w>=0 || q.axis.w<-1.5f)) beam*=max(mu,0.f);
             if (beam>0) {
                 float vis=s.streams.w>0 ? vent_t(image,s,uv,d) : smoke_t(gas1,s,uv,d);
                 float gain=area<0 ? beam/(dot(d,d)-area) : area*beam/(dot(d,d)+area);

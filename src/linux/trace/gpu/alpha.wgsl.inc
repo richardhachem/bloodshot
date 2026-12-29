@@ -16,15 +16,27 @@ fn coverageKey(r:Ray)->u32 {
           (bitcast<vec3u>(r.d)*vec3u(0x27d4eb2du,0x94d049bbu,0x369dea0fu));
     return covKey^hash32(v.x^v.y^v.z);
 }
+// Paint word 7 from 2 to 3 is the vertex's own coverage (bs_paint_vertex_alpha).
+fn paintAlpha(vertex:u32)->f32 {
+    let w=vertexAt(vertex).b.w;
+    return select(1.,w-2.,w>=2.);
+}
 // `ix` addresses the triangle's three vertices, `tri` is its number in the mesh.
 fn alphaCovered(id:u32,ix:u32,tri:u32,bc:vec2f,key:u32)->bool {
     let binding=alphaBinding(id);
     if(binding==0u) {return true;}
-    let a=vertexAt(indexAt(ix)).b.zw;
-    let uv=a+(vertexAt(indexAt(ix+1u)).b.zw-a)*bc.x+(vertexAt(indexAt(ix+2u)).b.zw-a)*bc.y;
+    let i=vec3u(indexAt(ix),indexAt(ix+1u),indexAt(ix+2u));
+    let a=vertexAt(i.x).b.zw;
+    let uv=a+(vertexAt(i.y).b.zw-a)*bc.x+(vertexAt(i.z).b.zw-a)*bc.y;
     let scale=objects[id].maps.w;
     let st=clamp(uv*vec2f(scale,-scale)+vec2f(0,1),vec2f(-1.e30),vec2f(1.e30));
-    let alpha=saturate(textureLevelR(f32(binding),st,0.));
+    var alpha=saturate(textureLevelR(f32(binding),st,0.));
+    let span=objects[id].span;
+    if(hasPaint && (span&BS_SPAN_PAINT)!=0u) {
+        let v=i+(span&BS_SPAN_COUNT_MASK)+closeOffset(span);
+        let first=paintAlpha(v.x);
+        alpha*=saturate(first+bc.x*(paintAlpha(v.y)-first)+bc.y*(paintAlpha(v.z)-first));
+    }
     let cutoff=objects[id].optic.w;
     if(cutoff>0.) {return alpha>=cutoff;}
     return alpha>random01(key^hash32(id+0x1cc3u)^hash32(tri+0x2351u));

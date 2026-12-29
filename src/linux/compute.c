@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "compute_instance.h"
 
 typedef struct {
   Compute *gpu;
@@ -42,6 +43,13 @@ static bool wait(Wait *w) {
 static uint64_t lift(uint64_t base,uint64_t have,uint64_t most) {
   return have<=base ? base : have<most ? have : most;
 }
+// A Scene3D table past 8192 rows needs a taller texture page.
+static void raise_pages(WGPUAdapter adapter,WGPULimits *want) {
+  WGPULimits have=WGPU_LIMITS_INIT;
+  if (wgpuAdapterGetLimits(adapter,&have)!=WGPUStatus_Success) return;
+  uint32_t rows=bs_clamp_max_texture_2d(have.maxTextureDimension2D);
+  if (rows>BS_COMPUTE_BASE_TEXTURE_2D) want->maxTextureDimension2D=rows;
+}
 // WebGPU promises every shader eight storage buffers of 128 MiB. Ask for what this
 // adapter has instead: up to 4 GiB, where 32-bit addresses end, and the 16
 // resources that bs_dispatch_inputs can bind.
@@ -49,6 +57,7 @@ void bs_raise(WGPUAdapter adapter,WGPULimits *want) {
   WGPULimits have=WGPU_LIMITS_INIT;
   if (wgpuAdapterGetLimits(adapter,&have)!=WGPUStatus_Success) return;
   const uint64_t most=UINT32_MAX&~3u;
+  raise_pages(adapter,want);
   want->maxStorageBufferBindingSize=lift(128u<<20,have.maxStorageBufferBindingSize,most);
   want->maxBufferSize=lift(256u<<20,have.maxBufferSize,most);
   want->maxStorageBuffersPerShaderStage=(uint32_t)lift(8,have.maxStorageBuffersPerShaderStage,16);
@@ -72,7 +81,6 @@ void bs_limits(Compute *g) {
     fprintf(stderr,"compute: storage=%zu MiB, %u storage buffers per shader\n",g->storage>>20,g->slots);
 }
 #ifndef _WIN32
-#include "compute_instance.h"
 typedef struct {
   Compute gpu;
   atomic_int lost; // 0 = live, 1 = recording message, 2 = latched
@@ -223,7 +231,8 @@ Compute *bs_compute(void) {
   dd.uncapturedErrorCallbackInfo.callback=uncaptured;
   dd.uncapturedErrorCallbackInfo.userdata1=&tls_compute;
   WGPULimits limits=WGPU_LIMITS_INIT;
-  if (!g->software) bs_raise(w.adapter,&limits);
+  if (g->software) raise_pages(w.adapter,&limits);
+  else bs_raise(w.adapter,&limits);
   dd.requiredLimits=&limits;
   WGPURequestDeviceCallbackInfo dcb=WGPU_REQUEST_DEVICE_CALLBACK_INFO_INIT;
   dcb.mode=WGPUCallbackMode_AllowSpontaneous;
@@ -265,6 +274,16 @@ done:
 static bool is_lost(Compute *) { return false; }
 static bool take_uncaptured(Compute *) { return false; }
 #endif
+uint32_t bs_compute_max_texture_2d(void) {
+  Compute *g=bs_compute();
+  if (!g || !g->device || is_lost(g)) return 8192u;
+  WGPULimits limits=WGPU_LIMITS_INIT;
+  if (wgpuDeviceGetLimits(g->device,&limits)==WGPUStatus_Success &&
+      limits.maxTextureDimension2D!=WGPU_LIMIT_U32_UNDEFINED &&
+      limits.maxTextureDimension2D>8192u)
+    return limits.maxTextureDimension2D;
+  return 8192u;
+}
 static void checked(WGPUPopErrorScopeStatus status,WGPUErrorType type,WGPUStringView m,void *ctx,void *) {
   finish(ctx,status==WGPUPopErrorScopeStatus_Success && type==WGPUErrorType_NoError,m,"wgpu: ");
 }

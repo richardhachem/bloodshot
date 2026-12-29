@@ -132,6 +132,8 @@ priv struct HairGroomSim {
     priv strands: Vec<HairStrandMeta> = []
     priv store: HairStrandStore = HairStrandStore {}
     priv colliders: Vec<HairCollider> = []
+    priv prev_colliders: Vec<HairCollider> = []
+    priv target_colliders: Vec<HairCollider> = []
     priv mesh_colliders: Vec<HairMeshCollider> = []
     priv mesh_scratch: MeshColScratch = MeshColScratch { node_stack: [], pair_stack: [], hits: [] }
     priv scratch: StrandScratch = StrandScratch {}
@@ -254,16 +256,22 @@ priv fn groomsim_add_strand_tapered(
 
 priv fn groomsim_add_collider(mut sim: HairGroomSim, move c: HairCollider) -> u64 {
     let id = sim.colliders.len()
+    sim.prev_colliders.push(colstep_hair_clone(c))
+    sim.target_colliders.push(colstep_hair_clone(c))
     sim.colliders.push(move c)
     id
 }
 
 priv fn groomsim_set_collider(mut sim: HairGroomSim, id: u64, move c: HairCollider) {
-    if id < sim.colliders.len() { sim.colliders[id] = move c }
+    if id >= sim.colliders.len() { return }
+    if sim.prev_colliders[id].kind != c.kind { sim.prev_colliders[id] = colstep_hair_clone(c) }
+    sim.colliders[id] = move c
 }
 
 priv fn groomsim_clear_colliders(mut sim: HairGroomSim) {
     sim.colliders.clear()
+    sim.prev_colliders.clear()
+    sim.target_colliders.clear()
 }
 
 /// Set the target kinematic root pose for `strand` at the end of the next step.
@@ -488,21 +496,30 @@ priv fn groomsim_substep_volume(
 
 /// Advance all strands by `dt` seconds. Zero heap allocations once strands are
 /// added (and, when `options.volume` is active, once the grid capacity covers
-/// the active cell count). Non-finite or non-positive `dt` (or an empty groom)
-/// is a safe no-op.
+/// the active cell count). Non-finite or non-positive `dt` is a safe no-op; an
+/// empty groom still commits pending collider poses on a valid `dt`.
 priv fn groomsim_step(mut sim: HairGroomSim, dt: f64, options: HairStepOptions) -> HairStepReport {
     let report = HairStepReport {}
-    if !std.f64.is_finite(dt) || !(dt > 0.0) || sim.strands.is_empty() {
+    if !std.f64.is_finite(dt) || !(dt > 0.0) {
         return report
     }
     let subs = if options.substeps > 0u32 { options.substeps } else { 1u32 }
     let inv_subs = 1.0 / subs.to_f64()
     let h = dt * inv_subs
     if !(h > 0.0) || !std.f64.is_finite(1.0 / (h * h)) { return report }
+    if sim.strands.is_empty() {
+        colstep_hair_commit(mut sim.prev_colliders, sim.colliders)
+        if !sim.mesh_colliders.is_empty() {
+            hairmesh_advance_prev(mut sim.mesh_colliders)
+        }
+        return report
+    }
     report.substeps = subs
     let n_strands = sim.strands.len()
     let use_vol = n_strands >= 2 && hairvol_is_active(options.volume)
+    let cols_moved = colstep_hair_begin(sim.prev_colliders, sim.colliders, mut sim.target_colliders)
     for sub in 0..subs {
+        if cols_moved && subs > 1u32 { colstep_hair_apply(sim.prev_colliders, sim.target_colliders, mut sim.colliders, sub, subs) }
         let alpha = (sub + 1u32).to_f64() * inv_subs
         if use_vol {
             groomsim_substep_volume(mut sim, alpha, h, dt, options, mut report)
@@ -524,6 +541,7 @@ priv fn groomsim_step(mut sim: HairGroomSim, dt: f64, options: HairStepOptions) 
         sim.strands[s].root0 = sim.strands[s].root1
         sim.strands[s].turn0 = sim.strands[s].turn1
     }
+    if cols_moved { colstep_hair_commit(mut sim.prev_colliders, sim.colliders) }
     if !sim.mesh_colliders.is_empty() {
         hairmesh_advance_prev(mut sim.mesh_colliders)
     }
