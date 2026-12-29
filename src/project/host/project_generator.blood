@@ -291,16 +291,19 @@ pub fn draw_project_generator(
             v.end(move box)
             return
         }
-        let box = stage.place_bleed(mut v, id, rect.x, rect.y, rect.w, rect.h)
-        let clip_st = v.style(ui.Style { clip_children: true })
-        v.stack("block", ui.Box { style: clip_st, w: w, h: ui.Sizing.Fixed { pt: rect.h } }) { mut v =>
+        // The block clips its rows to the rect, but for the ink a letter has outside its advance: the
+        // hook of a j that starts a line.
+        let side = TEXT_SIDE_EM * g.size
+        let box = stage.place_bleed(mut v, id, rect.x - side, rect.y, rect.w + 2.0 * side, rect.h)
+        let block_w = ui.Sizing.Fixed { pt: rect.w + 2.0 * side }
+        v.stack("block", ui.Box { style: v.style(ui.Style { clip_children: true }), w: block_w, h: ui.Sizing.Fixed { pt: rect.h } }) { mut v =>
             let keys = "0123456789abcdef"
             let start: u64 = 0
             for i in 0..block.count {
                 let end = block.ends[i]
                 let y = top + i.to_f32() * block.step - pad
                 if start < end && y < rect.h && y + run_h > 0.0 {
-                    let row = stage.place_signed(mut v, keys[i..i + 1], 0.0, y, rect.w, run_h)
+                    let row = stage.place_signed(mut v, keys[i..i + 1], side, y, rect.w, run_h)
                     let txt_st_2 = v.style(ui.Style { font: font, color: .Some(paint) })
                     v.text_box("line", g.text[start..end], w, ui.Sizing.Fixed { pt: run_h }, txt_st_2)
                     v.end(move row)

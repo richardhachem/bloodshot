@@ -41,7 +41,8 @@ pub fn draw_text_intro_rise(
     let mask = 0u64
     let mask_node = ui.NO_NODE
     if u < 0.995 {
-        mask = fx_mask_box(mut v, "${key}_m", ui.Rect.new(x - 4.0, y - 2.0, w + 16.0, lh + 4.0))
+        let side = std.num.max<f32>(4.0, text_side_pad(size_pt))
+        mask = fx_mask_box(mut v, "${key}_m", ui.Rect.new(x - side, y - 2.0, w + 12.0 + side, lh + 4.0))
         mask_node = (v.decl.len() - 1).to_u32()
     }
     fx_run(mut v, mut stage, key, text, FxRun { x, y: y + dy, size_pt, face, ink: with_alpha(ink, a), mask, mask_node })

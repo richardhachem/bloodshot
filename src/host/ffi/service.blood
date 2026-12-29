@@ -291,6 +291,8 @@ pub extern service Host {
     ) -> u64
         = "bloodshot_canvas_try_batch"
     fn canvas_ui_done() = "bloodshot_canvas_ui_done"
+    fn canvas_text_advance(utf8: [u8], size_pt: f32, face: u32) -> f32 = "bloodshot_text_advance"
+    fn canvas_text_ink(utf8: [u8], size_pt: f32, face: u32, mut out: [f32]) -> u64 = "bloodshot_text_ink_buf"
     fn canvas_mesh_complete() -> u64 = "bloodshot_canvas_mesh_complete"
     fn canvas_arm_hud() -> u64 = "bloodshot_canvas_arm_hud"
     fn canvas_puppet(vertices: [PuppetVertex], indices: [u32]) -> u64 = "bloodshot_canvas_puppet"

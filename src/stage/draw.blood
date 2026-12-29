@@ -68,6 +68,14 @@ pub fn draw_pill(mut v: ui.View<PreviewMsg>, key: str, r: ui.Rect, spec: PillSpe
 /// overhang.
 priv const TEXT_BOX_PAD_PT: f32 = 4.0
 
+/// Room beside a line, in ems, for the ink a letter has outside its advance: a j reaches a tenth of an
+/// em before its pen. Masks of a line stand this far off its sides.
+priv const TEXT_SIDE_EM: f32 = 0.12
+
+/// The side margin in points of a mask around a line set at `size_pt`.
+@inline
+priv fn text_side_pad(size_pt: f32) -> f32 { std.num.max<f32>(2.0, TEXT_SIDE_EM * size_pt) }
+
 /// Vertical allowance in points (1 pt top, 1 pt bottom) added when a single-line text box grows to
 /// fit a taller measured face (such as Segoe UI at `2724/2048 = 1.3301` em), covering baseline
 /// pixel snapping and 1 px anti-aliased descender fringe at 1x.
@@ -239,7 +247,9 @@ priv fn fit_auto_text_targets(
             let mi = fit.mask.to_u64()
             if mi < n_decl && mi < n_tgt {
                 let mr = targets[mi]
-                let want_mw = want_w + TEXT_BOX_PAD_PT
+                // The mask keeps on the right the margin it was placed with on the left.
+                let side = cur.x - mr.x
+                let want_mw = want_w + (if side > 2.5 { 2.0 * side } else { TEXT_BOX_PAD_PT })
                 // First valid run targeting this auto-mask sets its exact measured width (tightening
                 // narrow registered faces as well as widening); later runs sharing it (slot roll)
                 // expand to the wider of the two.
@@ -358,9 +368,10 @@ pub fn draw_masked_rise(mut v: ui.View<PreviewMsg>, mut stage: Stage, key: str, 
     if a <= 0.004 { return }
     let w = text_w(text, spec.size_pt, spec.face) + 4.0
     let (mask_top, mask_h, edge) = soft_slot(stage, spec.y, lh, spec.size_pt, 4.0)
-    let mg = stage.place_at(mut v, "${key}_m", ui.Rect.new(stage.coord(spec.x - 2.0), mask_top, w + 4.0, mask_h))
+    let side = text_side_pad(spec.size_pt)
+    let mg = stage.place_at(mut v, "${key}_m", ui.Rect.new(stage.coord(spec.x - side), mask_top, w + 2.0 * side, mask_h))
     let mb_before = v.decl.len()
-    let mb = v.open_col("m", ui.Box { w: ui.Sizing.Fixed { pt: w + 4.0 }, h: ui.Sizing.Fixed { pt: mask_h }, gap: 0.0 })
+    let mb = v.open_col("m", ui.Box { w: ui.Sizing.Fixed { pt: w + 2.0 * side }, h: ui.Sizing.Fixed { pt: mask_h }, gap: 0.0 })
     let mask_node = if v.decl.len() > mb_before { (v.decl.len() - 1).to_u32() } else { ui.NO_NODE }
     let mask_bits = last_node_bits(v)
     v.end(move mb)
@@ -388,11 +399,12 @@ pub fn draw_slot_roll(
     let t = ui.clamp01(spec.progress)
     let w_old = if spec.old_text.len > 0 { text_w(spec.old_text, spec.size_pt, spec.face) + 4.0 } else { 4.0 }
     let w_new = if spec.new_text.len > 0 { text_w(spec.new_text, spec.size_pt, spec.face) + 4.0 } else { 4.0 }
-    let mw = std.num.max<f32>(w_old, w_new) + 4.0
+    let side = text_side_pad(spec.size_pt)
+    let mw = std.num.max<f32>(w_old, w_new) + 2.0 * side
     let lh = line_height(spec.size_pt)
     let (mask_top, mask_h, slot_edge) = soft_slot(stage, spec.y, lh, spec.size_pt, 2.0)
 
-    let mg = stage.place_at(mut v, "${key}_m", ui.Rect.new(stage.coord(spec.x - 2.0), mask_top, mw, mask_h))
+    let mg = stage.place_at(mut v, "${key}_m", ui.Rect.new(stage.coord(spec.x - side), mask_top, mw, mask_h))
     let mb_before = v.decl.len()
     let mb = v.open_col("m", ui.Box { w: ui.Sizing.Fixed { pt: mw }, h: ui.Sizing.Fixed { pt: mask_h }, gap: 0.0 })
     let mask_node = if v.decl.len() > mb_before { (v.decl.len() - 1).to_u32() } else { ui.NO_NODE }
