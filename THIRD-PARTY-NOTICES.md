@@ -361,3 +361,7 @@ SOFTWARE.
 [wgpu-native](https://github.com/gfx-rs/wgpu-native) v29.0.1.1, `Copyright (c) 2021 The gfx-rs developers`, optionally built with the changes in `scripts/patches/`.
 License: **MIT License** (reproduced below) or Apache License, Version 2.0, at your option.
 
+## Open Image Denoise (`oidn\` in packaged films, when installed)
+
+[Open Image Denoise](https://github.com/RenderKit/oidn) v2.5.1, `Copyright 2018 Intel Corporation`, with oneTBB: unmodified official binaries.
+License: **Apache License, Version 2.0**. The packaged folder holds its text (`LICENSE.txt`) and the notices for the parts inside (`third-party-programs*.txt`).

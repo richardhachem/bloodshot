@@ -7,7 +7,7 @@ package_usage() {
 usage: bloodshot package <example> [dir] [--asset PATH]...
 
 Build a film and put it in a new folder (default target/package/<example>) with its DLLs, FFmpeg,
-licences and assets. Copy the folder to another Windows 10 or 11 x64 PC and run the film from
+licences and assets, and Open Image Denoise when target/oidn has it. Copy the folder to another Windows 10 or 11 x64 PC and run the film from
 inside it; that PC needs only a graphics driver.
 
 The files and folders that the film's own source names are copied. Pass --asset for each path in
@@ -103,6 +103,10 @@ run_package() {
   cp "$EXAMPLE_BIN" "$bin"/*.dll "$bin/ffmpeg.exe" "$bin/ffprobe.exe" "$PACKAGE_STAGE/"
   cp "$runtime"/vcruntime140*.dll "$PACKAGE_STAGE/"
   cp "$ROOT/LICENSE" "$ROOT/THIRD-PARTY-NOTICES.md" "$share/FFmpeg-LICENSE.txt" "$PACKAGE_STAGE/"
+  if [[ -f "$ROOT/target/oidn/OpenImageDenoise.dll" ]]; then
+    mkdir "$PACKAGE_STAGE/oidn"
+    cp "$ROOT/target/oidn"/*.dll "$ROOT/target/oidn"/*.txt "$PACKAGE_STAGE/oidn/"
+  fi
   glslc="$(command -v glslc.exe || true)"
   if [[ -n "$glslc" ]]; then cp "$glslc" "$PACKAGE_STAGE/"; fi
   for asset in ${assets[@]+"${assets[@]}"}; do

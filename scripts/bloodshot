@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Agent-first CLI wrapper for bloodshot:
-#   ./scripts/bloodshot setup [--no-pkg] [--no-oidn]
+#   ./scripts/bloodshot setup [--no-pkg] [--no-oidn] [--oidn]
 #   ./scripts/bloodshot check
 #   ./scripts/bloodshot lint [--check]
 #   ./scripts/bloodshot dag
@@ -52,10 +52,12 @@ shift || true
 case "$cmd" in
   setup)
     _skip_oidn=0
+    _want_oidn=0
     _setup_args=()
     for _arg in "$@"; do
       case "$_arg" in
         --no-oidn) _skip_oidn=1 ;;
+        --oidn) _skip_oidn=0; _want_oidn=1 ;;
         *) _setup_args+=("$_arg") ;;
       esac
     done
@@ -95,6 +97,7 @@ case "$cmd" in
       for _arg in "$@"; do
         [[ "$_arg" == "--no-pkg" ]] && _ps_args+=(-NoPkg)
       done
+      if [[ $_want_oidn == 1 ]]; then _ps_args+=(-Oidn); fi
       exec "$_ps" "${_ps_args[@]}"
     fi
     if [[ $OSTYPE == linux* ]]; then
@@ -359,6 +362,7 @@ Windows: scripts\bloodshot.cmd <command> runs these same commands through Git Ba
 
 Setup
   ./scripts/bloodshot setup [--no-pkg] [--no-oidn]  Install pinned Blood, workspace packages, and (on macOS arm64) Metal-enabled OIDN
+      On Windows, add --oidn to install Open Image Denoise
 
 Projects (JSON replies; edit without recompiling)
   ./scripts/bloodshot warmup                      Prepare project and tracking hosts for BLOODSHOT_PREBUILT_ONLY=1

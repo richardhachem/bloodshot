@@ -19,6 +19,7 @@ param(
     [string]$WgpuSha256 = '',
     [string]$WgpuRoot = '',
     [switch]$RayQuery,
+    [switch]$Oidn,
     [switch]$NoPkg,
     [switch]$Force,
     [switch]$SkipVerify
@@ -71,6 +72,10 @@ $FfmpegSpecs = @{
         Sha256 = 'ee25bbe9f737686b2184ff119cada3f3db3371e73d9a5839c63feaee84537d4e'
     }
 }
+
+# The same release as scripts/install-oidn.sh.
+$OidnVersion = '2.5.1'
+$OidnSha256  = 'f11f91bc072a5e3a564515724cb72ab8fcfbc445c84a84c197ff9b16cc01396f'
 
 $ZlibVersion = '1.3.2'
 $ZlibSha256  = 'bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16'
@@ -1310,6 +1315,33 @@ int main(void) {
         Set-OrRemoveEnv 'LINK'    $oldLink  $hadLink
         Set-OrRemoveEnv '_LINK_'  $oldULink $hadULink
     }
+}
+
+# ----------------------------------------------------------- Open Image Denoise
+# -Oidn puts the library in target\oidn, where films look for it and `bloodshot package`
+# takes it from. The parts for AMD and Intel cards stay in the archive.
+function Install-Oidn([string]$dest) {
+    $name = "oidn-$OidnVersion.x64.windows"
+    $zip = Join-Path $Dl "$name.zip"
+    Get-VerifiedArchive "https://github.com/RenderKit/oidn/releases/download/v$OidnVersion/$name.zip" $zip $OidnSha256 "$name.zip"
+    $from = Join-Path $Dl 'oidn'
+    Expand-WithTar $zip $from
+    if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $dest | Out-Null
+    foreach ($file in @('OpenImageDenoise.dll', 'OpenImageDenoise_core.dll', 'OpenImageDenoise_device_cpu.dll',
+                        'OpenImageDenoise_device_cuda.dll', 'tbb12.dll')) {
+        Copy-File (Join-Path $from "$name\bin\$file") (Join-Path $dest $file)
+    }
+    foreach ($file in @('LICENSE.txt', 'third-party-programs.txt', 'third-party-programs-oneTBB.txt')) {
+        Copy-File (Join-Path $from "$name\doc\$file") (Join-Path $dest $file)
+    }
+    Remove-Item -LiteralPath $from -Recurse -Force
+}
+if ($Oidn) {
+    Step "Installing Open Image Denoise $OidnVersion"
+    $oidnDir = Join-Path $Root 'target\oidn'
+    Install-Oidn $oidnDir
+    Ok "$oidnDir (BLOODSHOT_DENOISE=oidn turns it on)"
 }
 
 Step 'Environment ready'
