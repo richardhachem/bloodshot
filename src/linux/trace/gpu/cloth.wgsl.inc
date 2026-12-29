@@ -20,6 +20,14 @@ fn wetMesh(id:u32)->bool {return clothRow(id,5u).w!=0.;}
 fn clothMasks(id:u32)->vec4u {return vec4u(clothRow(id,4u));}
 fn clothForward(id:u32)->vec2f {return min(clothRow(id,1u).zw,vec2f(.9,1));}
 fn weftRough(id:u32)->f32 {return clothRow(id,0u).w;}
+// Set while a mask reads its alpha channel. Every map read checks it, so it stays
+// out of scenes without cloth: there the check alone made tracing 35% slower.
+var<private> alphaTap:bool=false;
+fn tapAlpha(on:bool) {alphaTap=on;}
+fn texelRgb(i:u32)->vec3f {
+    let t=bitcast<vec4f>(texelAt(i));
+    return select(t.xyz,t.www,alphaTap);
+}
 fn maskUv(ref0:u32,uv:UV,scale:f32)->UV {
     if((ref0&0x400000u)==0u || scale==1. || abs(scale)<=1.e-12) {return uv;}
     let inv=1./scale;

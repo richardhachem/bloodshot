@@ -8,13 +8,6 @@ fn wrap(j:i32,n:i32,mode:u32)->i32 {
     if(k<0){k+=period;}
     return select(k,period-1-k,k>=n);
 }
-// Set while a mask reads its alpha channel.
-var<private> alphaTap:bool=false;
-fn texelRgb(i:u32)->vec3f {
-    let t=bitcast<vec4f>(texelAt(i));
-    if(hasCloth && alphaTap) {return t.www;}
-    return t.xyz;
-}
 fn bilinear(base:u32,size:vec2u,uv:vec2f,mode:u32)->vec3f {
     let p=uv*vec2f(size)-.5;
     let i=vec2i(floor(p));let k=fract(p);
@@ -301,7 +294,7 @@ fn surface(h:Hit,r:Ray,time:f32,width:f32,frame:mat3x3f,raster:bool,allowPom:boo
                 let mask=masks[j-11u];
                 region=maskUv(mask,uv,m.maps.w);
                 srgb=(mask&0x100000u)!=0u;
-                alphaTap=((mask>>16u)&3u)==3u && j<14u;
+                tapAlpha(((mask>>16u)&3u)==3u && j<14u);
                 if(hasTri) {
                     tri.on=false;
                     if((mask&0x200000u)!=0u) {
@@ -332,7 +325,7 @@ fn surface(h:Hit,r:Ray,time:f32,width:f32,frame:mat3x3f,raster:bool,allowPom:boo
                 } else {sample=one;}
             }
             if(hasTri) {bend-=n*dot(n,bend);}
-            if(hasCloth) {alphaTap=false;}
+            if(hasCloth) {tapAlpha(false);}
             switch j {
                 case 0u: {s.base*=sample;}
                 case 1u: {

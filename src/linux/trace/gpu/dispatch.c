@@ -61,6 +61,8 @@ static const char bare[]=
   "fn wetMesh(id:u32)->bool {return false;}\n"
   "fn clothMasks(id:u32)->vec4u {return vec4u(0);}\n"
   "fn weftRough(id:u32)->f32 {return 0.;}\n"
+  "fn tapAlpha(on:bool) {}\n"
+  "fn texelRgb(i:u32)->vec3f {return bitcast<vec4f>(texelAt(i)).xyz;}\n"
   "fn maskUv(ref0:u32,uv:UV,scale:f32)->UV {return uv;}\n"
   "fn clothMask(s:ptr<function,Surface>,id:u32,k:u32,texel:vec3f) {}\n"
   "fn clothFinish(l:ptr<function,Closure>,s:Surface,alpha:f32,aniso:f32,t:Tint)->vec3f {return vec3f(0);}\n"
