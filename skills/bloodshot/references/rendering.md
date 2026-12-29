@@ -81,6 +81,14 @@ Grain changes with every frame. A denoiser turns what is left of it into soft pa
 - `Trace3D { min_inner_reflection: 0.25, .. }` (Linux and Windows) is for a lamp mirrored inside clear glass, where more samples alone hardly help. It costs about 3% more tracing time and adds about a tenth to the grain of the view through the glass.
 - Spend samples where the grain is: `spp: 64` with `min_spp: 16` and `adaptive_error: 0.2` stops calm pixels early and always gives clear glass the full count. With Open Image Denoise this took half the tracing time of 64 samples everywhere, with nearly the same calm. `BLOODSHOT_SPP=64 BLOODSHOT_ADAPTIVE_ERROR=0.2` tries it without a build, with the minimum of the film.
 
+For a moving scene with glass, frosted glass or mirrors on Linux and Windows, start from all of these together with `BLOODSHOT_DENOISE=oidn`:
+
+```blood
+Trace3D { spp: 64u32, min_spp: 16u32, adaptive_error: 0.2, min_inner_reflection: 0.25, .. }
+```
+
+At 1080p on an RTX A4000 a test scene with a glass ball took 1.1 s a picture this way, against 0.8 s at 16 samples, and the slow patches in the ball were about half as strong. A curved mirror keeps a little movement.
+
 ### Keep subpixel strands, twigs and wires
 
 For offline MetalRT, try `--trace-detail 2` on a small crop first. The flag overrides `BLOODSHOT_TRACE_DETAIL`, which overrides `CanvasSpec.trace_detail` (`u32`, default `1`). Only `1` and `2` are valid. Linear probes also read the environment variable. The interactive viewer, Linux and Windows keep the native trace grid.
