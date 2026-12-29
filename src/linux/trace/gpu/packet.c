@@ -5,6 +5,11 @@
 #include "../fuzz.h"
 #include "../reservoir.h"
 #include "../probes.h"
+#include "../mat_ext.h"
+#include "../medium.h"
+
+enum { ClothRows=12 };
+static const uint32_t nap_bits=1u<<BS_MAT_EXT_FUZZ_WEIGHT|1u<<BS_MAT_EXT_FUZZ_ROUGHNESS|1u<<BS_MAT_EXT_FUZZ_COLOR;
 
 // Reserve data[0..FuzzWords) for the 32x32x3 LTC sheen LUT so fuzz.wgsl.inc
 // reads the bound table via indexAt() instead of a 12 KiB WGSL const array.
@@ -87,21 +92,19 @@ static const Mips *bound_role(const Maps *m,unsigned j) {
   const Image *image=m->images+j/2;
   return image->active&(1u<<(j%2)) ? &image->role[j%2] : &empty;
 }
-static bool mat_ext_active(const BsMatExt *ext,bool visible) {
-  // pt_mediums_attach clears mask on optically inactive ior==1 null-medium boxes
-  // so they can stay on wgpu; guard any still-visible medium_id defensively.
-  return ext && (ext->present_bits || ext->matte_group || ext->weather_flags ||
-                 (visible && ext->medium_id) ||
-                 ext->triplanar_scale!=0.f || ext->dielectric_priority ||
-                 ext->weave_warp || ext->weft_finish || ext->weft_anisotropy!=0.f ||
-                 ext->specular_aa!=0.f || ext->sheer || ext->fiber_tt || ext->fiber_tint);
+// Says which extension that the shader lacks keeps a scene off it.
+static const char *mat_ext_refusal(const BsMatExt *ext) {
+  if (!ext) return NULL;
+  if (ext->present_bits&~nap_bits) return "Scene3D Material3D.masks other than fuzz are unsupported on wgpu";
+  if (ext->matte_group) return "Scene3D matte_group is unsupported on wgpu";
+  return NULL;
 }
 const char *pt_layout(const Exposure *e,size_t storage,bool triangles,Layout *p) {
   const World *w=e->world;
   const Bank *bank=w->bank;
   if (w->spheres) return "Scene3D SphereCloud3D is unsupported on wgpu";
-  if (w->mediums) return "Scene3D Medium3D is unsupported on wgpu";
-  if (w->alpha) return "Scene3D alpha_map is unsupported on wgpu";
+  const char *media=pt_media_refusal(w);
+  if (media) return media;
   if (w->holdout) return "Scene3D holdout is unsupported on wgpu";
   if (w->reveal) return "Scene3D PassReveal3D is unsupported on wgpu";
   if (w->fog3.x>0.f || w->fog3.y>0.f || w->fog3.z>0.f ||
@@ -117,9 +120,10 @@ const char *pt_layout(const Exposure *e,size_t storage,bool triangles,Layout *p)
     const char *mode=getenv("BLOODSHOT_TRACE");
     if (!mode || strcmp(mode,"wgpu")) return "Scene3D matte AOV is unsupported on wgpu";
   }
-  for (unsigned j=0;j<w->count;j++)
-    if (mat_ext_active(w->objects[j].ext,w->objects[j].mask!=0u))
-      return "Scene3D MatExt is unsupported on wgpu";
+  for (unsigned j=0;j<w->count;j++) {
+    const char *err=mat_ext_refusal(w->objects[j].ext);
+    if (err) return err;
+  }
   if (e->width>65535*8) return "Scene3D width exceeds wgpu dispatch limit";
   if (!p) return NULL;
   if (w->count*sizeof(DrawPacket)>storage) return "Scene3D draws exceed a wgpu storage buffer";
@@ -307,7 +311,7 @@ static const char *atlas(Compute *g,TraceBuffers *b,const World *w,const Layout 
         if (n>x*y-i) n=x*y-i;
         if (p) {
           for (size_t q=0;q<n;q++)
-            buf[filled+q]=(V4){in[i+q].x,in[i+q].y,in[i+q].z,0};
+            buf[filled+q]=(V4){in[i+q].x,in[i+q].y,in[i+q].z,p->alpha[k] ? p->alpha[k][i+q] : 1};
         } else {
           for (size_t q=0;q<n;q++)
             buf[filled+q]=(V4){in[i+q].x,in[i+q].y,in[i+q].z,sky->cdf[i+q]};
@@ -340,7 +344,6 @@ const char *pt_pack(Compute *gpu,TraceBuffers *b,const World *w,const Layout *pl
   batch->contact_loss=w->contact_loss;
   batch->fog_sun_inscatter=w->fog_sun_inscatter;
   batch->fog_anisotropy=w->fog_anisotropy;
-  batch->fog_pad=0.f;
   batch->fog0=w->fog0;
   batch->fog1=w->fog1;
   batch->lights=w->light_count;
@@ -359,7 +362,11 @@ const char *pt_pack(Compute *gpu,TraceBuffers *b,const World *w,const Layout *pl
     p->nx.xyz=o->dual.x; p->nx.w=o->area;
     p->ny.xyz=o->dual.y; p->ny.w=o->pmf;
     p->nz.xyz=o->dual.z; p->nz.w=o->cdf;
-    p->mask=o->mask;
+    uint8_t prio=pt_obj_prio(o);
+    // Ray masks end at bit 8; packet.h explains the rest.
+    p->mask=o->mask|(uint32_t)prio<<MaskPriority;
+    if (o->m.medium.w<=1.f && pt_obj_is_dielectric(o,prio)) p->mask|=MaskAir;
+    if (pt_medium_of_obj(w,o)) p->mask|=o->ext->medium_id<<MaskMedium;
     uint32_t count=o->canopy ? o->canopy->span.count : w->bank->meshes[o->mesh].span.count;
     p->span=count;
     p->light=j<w->light_count || j>=w->count-w->mists ? w->lights[j] : 0;
@@ -369,6 +376,47 @@ const char *pt_pack(Compute *gpu,TraceBuffers *b,const World *w,const Layout *pl
   return ok ? NULL : "cannot upload Scene3D draws";
 }
 
+// What Material3D.weave, the fuzz masks, specular_aa, triplanar_scale and weather hold. See cloth.wgsl.inc.
+bool pt_cloth_on(const BsMatExt *ext) {
+  return ext && (ext->weave_warp || ext->sheer || (ext->fiber_tt&0x00ff00ffu) || (ext->present_bits&nap_bits) || ext->specular_aa!=0.f ||
+                 ext->triplanar_scale>0.f || ext->weather_flags);
+}
+bool pt_cloth_planes(const BsMatExt *ext) {
+  uint32_t refs=ext->weave_warp;
+  for (unsigned k=BS_MAT_EXT_FUZZ_WEIGHT;k<=BS_MAT_EXT_FUZZ_COLOR;k++)
+    if (ext->present_bits&(1u<<k)) refs|=ext->slots[k];
+  return ext->triplanar_scale>0.f || (refs&BS_MASK_TRIPLANAR_BIT) || (ext->weather_flags&BS_WEATHER_WETNESS_MESH_UV);
+}
+static V4 four(const float *a) { return (V4){a[0],a[1],a[2],a[3]}; }
+const char *pt_cloth(Compute *g,TraceBuffers *b,const World *w,const Batch *batch) {
+  if (batch->cloth==batch->di_base) return NULL;
+  V4 *rows=calloc((size_t)ClothRows*w->count,sizeof(V4));
+  if (!rows) return "cannot allocate Scene3D cloth";
+  for (unsigned j=0;j<w->count;j++) {
+    const Object *o=w->objects+j;
+    if (o->m.finish.w!=0 || !pt_cloth_on(o->ext)) continue;
+    V4 *row=rows+(size_t)ClothRows*j;
+    row[0]=pt_unpack_unorm4x8(o->ext->weft_finish);
+    row[1]=pt_unpack_unorm4x8(o->ext->sheer);
+    row[2]=pt_unpack_unorm4x8(o->ext->fiber_tt);
+    row[2].w=o->ext->weft_anisotropy;
+    row[3]=pt_unpack_unorm4x8(o->ext->fiber_tint);
+    row[6]=four(o->ext->ao);
+    row[7]=four(o->ext->mottle);
+    row[8]=four(o->ext->top);
+    row[9]=four(o->ext->grime);
+    row[10]=four(o->ext->weather_params);
+    row[11]=(V4){o->ext->grime_base_y,o->ext->top_threshold,o->ext->streak_scale,(float)(o->ext->weather_flags&BS_WEATHER_SURFACE_MASK)};
+    // A MaskRef has 23 bits, which a float holds exactly.
+    row[4].x=(float)o->ext->weave_warp;
+    for (unsigned k=0;k<3;k++)
+      if (o->ext->present_bits&(1u<<(BS_MAT_EXT_FUZZ_WEIGHT+k))) row[4][k+1]=(float)o->ext->slots[BS_MAT_EXT_FUZZ_WEIGHT+k];
+    row[5]=(V4){1,o->ext->specular_aa,o->ext->triplanar_scale,(o->ext->weather_flags&BS_WEATHER_WETNESS_MESH_UV)!=0};
+  }
+  wgpuQueueWriteBuffer(g->queue,b->aux.handle,(size_t)batch->cloth*sizeof(V4),rows,(size_t)ClothRows*w->count*sizeof(V4));
+  free(rows);
+  return NULL;
+}
 // Read-only within the path kernel. Keep the whole (ping-ponged) probe
 // lattice across strips, but only the usable rows of reservoir/backdrop.
 // Explicit halo means an edge pixel has the same neighbours at any tiling.
@@ -380,6 +428,9 @@ size_t pt_tile(const Exposure *e,Batch *t) {
   size_t words=t->cells*2ull*sizeof(Probe)/sizeof(V4);
   t->coal=words;
   words+=pt_clusters(w,t);
+  t->cloth=words;
+  for (unsigned j=0;j<w->count;j++)
+    if (pt_cloth_on(w->objects[j].ext)) { words+=(size_t)ClothRows*w->count; break; }
   t->di_base=words;
   if (c[BS_CAM_DI_CANDIDATES] && (w->light_count || w->dome)) {
     unsigned last=t->origin+t->rows+6;

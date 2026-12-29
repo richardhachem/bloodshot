@@ -13,7 +13,7 @@ struct Batch {
     stellar:u32, draws:u32, orbit:u32, count:u32,
     coal:u32, clusters:u32, domain:vec4f, mapPitch:f32, pilots:u32,
     mists:u32, contactRange:f32, contactLoss:f32,
-    fogSunInscatter:f32, fogAnisotropy:f32, fogPad:f32,
+    fogSunInscatter:f32, fogAnisotropy:f32, cloth:u32,
     fog0:vec4f, fog1:vec4f,
 }
 struct Object {
@@ -49,6 +49,8 @@ const BS_SPAN_GROOM: u32 = 0x20000000u;
 const BS_SPAN_PAINT: u32 = 0x40000000u;
 const BS_SPAN_MOVING: u32 = 0x80000000u;
 const BS_SPAN_COUNT_MASK: u32 = 0x1fffffffu;
+// Mirrors MaskAir in packet.h.
+const maskAir=0x800000u;
 struct Net { seed:u32, sample:u32, }
 struct Ray { o:vec3f, d:vec3f, }
 struct Lens { eye:vec3f, axes:mat3x3f, slope:f32, focus:f32, aperture:f32, }

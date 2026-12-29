@@ -394,7 +394,8 @@ priv fn Scene3D.place_mesh(mut s: Scene3D, mesh: MeshId, m: Transform3D, mat: Ma
         + (if mat.camera_visible { 1.0 } else { 0.0 })
         + (if light == DRAW_KIND_INSTANCE && mat.transparent_shadows { INST_TRANSPARENT_SHADOWS_BIT } else { 0.0 })
         + (if has_lg && mat.light_group > 0u8 { INST_LIGHT_GROUP_UNIT * mat.light_group.to_f32() } else { 0.0 })
-    s.row(m.origin, origin_tag)
+    let catcher = light == DRAW_KIND_INSTANCE && mat.shadow_catcher
+    s.row(m.origin, if catcher { origin_tag + INST_SHADOW_CATCHER_BIT } else { origin_tag })
     // A fibre without a camera imprint can reuse the three print channels.
     // z: 0 legacy, 1 pigment, 2 pigment with dual scattering. The ordinary
     // albedo carries the mean shade even on renderers without strand effects.

@@ -98,7 +98,12 @@ priv fn check_scene3d_subsurface(p: [f32], base: u64, kind: f32, frame: u64, k: 
 
 /// Mirrors the `kind == 0` OpenPBR and instance range checks in `src/mac/pathtrace_material_mac.m`.
 priv fn check_scene3d_instance_ranges(p: [f32], base: u64, frame: u64, k: u64) fails { Error } {
-    let origin_tag = p[base + MAT_ORIGIN_TAG_SLOT]
+    let packed = p[base + MAT_ORIGIN_TAG_SLOT]
+    let catcher = std.f32.is_finite(packed) && packed >= INST_SHADOW_CATCHER_BIT
+    let origin_tag = if catcher { packed - INST_SHADOW_CATCHER_BIT } else { packed }
+    if catcher && std.f32.abs(p[base + INST_NORMAL_Y_SIGN]) > INST_HOLDOUT_BIT {
+        fail scene3d_mat_err(frame, k, "shadow_catcher cannot combine with holdout")
+    }
     if !scene3d_integer(origin_tag, 0.0, INST_ORIGIN_TAG_MAX) {
         fail scene3d_mat_err(frame, k, "shadow_group/camera_visible/transparent_shadows/light_group tag=$origin_tag out of integer [0, 8191] (light_group must be 0..7)")
     }
@@ -422,6 +427,10 @@ priv fn check_scene3d_materials(scene: Scene3D, frame: u64) fails { Error } {
             if !scene3d_in_range(cutoff, 0.0, 1.0) {
                 fail scene3d_mat_err(frame, k, "alpha_cutoff=$cutoff out of [0, 1]")
             }
+        }
+        let tag = scene.params[base + INST_ORIGIN + 3]
+        if kind == DRAW_KIND_INSTANCE && tag >= INST_SHADOW_CATCHER_BIT && !scene.film_transparent {
+            fail scene3d_mat_err(frame, k, "shadow_catcher needs Trace3D.film_transparent")
         }
         let refl_set = scene.params[base + MAT_REFLECTION_SET_SLOT]
         if !scene3d_integer(refl_set, 0.0, 5.0) {

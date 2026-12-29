@@ -47,7 +47,7 @@ fn srtEval(q0:vec4f,q1:vec4f,s0:vec3f,s1:vec3f,t:f32)->mat3x3f {
 }
 fn pose(id:u32,t:f32)->Pose {
     let m=objects[id];
-    if(m.closeOffset.w==0.) {
+    if(!hasMotion || m.closeOffset.w==0.) {
         return Pose(mat3x3f(m.x.xyz,m.y.xyz,m.z.xyz),mat3x3f(m.nx.xyz,m.ny.xyz,m.nz.xyz),m.offset.xyz);
     }
     var a:vec3f; var b:vec3f; var c:vec3f;
@@ -87,7 +87,7 @@ fn wtEdge(p:vec2f,q:vec2f)->f32 {
     return select(e,-e,flip);
 }
 fn closeOffset(span:u32)->u32 {
-    return select(0u,span&BS_SPAN_COUNT_MASK,(span&BS_SPAN_MOVING)!=0u);
+    return select(0u,span&BS_SPAN_COUNT_MASK,hasMotion && (span&BS_SPAN_MOVING)!=0u);
 }
 fn position(id:u32,delta:u32,t:f32)->vec3f {
     let a=vertexAt(id).a.xyz;
@@ -101,10 +101,13 @@ fn normal(id:u32,delta:u32,t:f32)->vec3f {
 }
 fn traverse(r:Ray,t:f32,mask:u32,start:f32,end:f32)->Hit {
     var h=Hit(end,vec2f(0),none,none);
+    var cover=0u;
+    if(hasAlpha) {cover=coverageKey(r);}
     if(hasQuery) {
-        // The rest of this function then adds only what moves.
-        h=hardware(r,mask,start,end);
-        if(cam.top==none || (mask==2u && h.id!=none)) {return h;}
+        // The rest of this function then adds only what moves, and is not
+        // compiled at all when nothing does.
+        h=hardware(r,mask,start,end,cover);
+        if(!hasMotion || cam.top==none || (mask==2u && h.id!=none)) {return h;}
     }
     let inv=inverseDirection(r.d);
     var i=cam.top;
@@ -154,6 +157,7 @@ fn traverse(r:Ray,t:f32,mask:u32,start:f32,end:f32)->Hit {
                     let dist=(u0*(sz*va[kz])+u1*(sz*vb[kz])+u2*(sz*vc[kz]))/det;
                     if(!(dist>start && dist<=h.t)) {continue;}
                     if(dist==h.t && (id>h.id || (id==h.id && indexAt(ix+3u)>=indexAt(h.index+3u)))) {continue;}
+                    if(hasAlpha && !alphaCovered(id,ix,indexAt(ix+3u),vec2f(u1/det,u2/det),cover)) {continue;}
                     h=Hit(dist,vec2f(u1/det,u2/det),id,ix);
                     if(mask==2u) {return h;}
                 }

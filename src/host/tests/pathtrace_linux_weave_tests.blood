@@ -1,0 +1,117 @@
+/// Material3D.weave and the fuzz masks on the wgpu path tracer, against the CPU
+/// tracer. Both follow the same sample streams, so the pictures must agree pixel
+/// by pixel. Without a GPU all children take the same path.
+namespace bloodshot
+
+priv const LINUX_WEAVE_SIZE: u32 = 96u32
+
+/// A ball in each cloth, over a striped ground that shows through the sheer one.
+/// Shot 0 has two crossing highlights, 1 metal thread and dye, 2 sheer cloth
+/// with a forward lobe, 3 fiber sheen, 4 fuzz from masks, 5 the sheer cloth in
+/// distance fog before a puff of smoke.
+priv fn linux_weave_scene(shot: u32) -> (Geometry3D, Scene3D) fails { Error } {
+    let g = Geometry3D {}
+    let panel = g.add(Mesh3D.panel())
+    let ball = g.add(Mesh3D.sphere(0.8, 4))
+    let few = WeaveSpec { warp_count: 16u32, weft_count: 16u32 }
+    let kind = if shot == 1u32 { weave_twill(128u32, 128u32, few) } else if shot == 2u32 || shot == 5u32 {
+        weave_plain(128u32, 128u32, few)
+    } else if shot == 4u32 { weave_basket(128u32, 128u32, few) } else { weave_satin(128u32, 128u32, few) }
+    let warp = kind.warp.upload_linear(mut g)?
+    let slope = kind.height.to_slope(0.4, .Repeat).upload_normal16(mut g)?
+    let ao = kind.ao.upload_linear(mut g)?
+    let spots: Vec<u8> = []
+    for i in 0u32..256u32 {
+        for k in 0u32..4u32 { spots.push((i * (37u32 + 24u32 * k) % 256u32).to_u8()) }
+    }
+    let patches = g.image(16u32, 16u32, spots)?
+    let puff = g.volume(linux_volume_puff(20u32)?, .Rgba8Unorm)?
+    let s = Scene3D {}
+    let fog = if shot == 5u32 { Fog { density: 0.08, start_m: 1.0, color: v3(0.4, 0.45, 0.5) } } else { Fog {} }
+    s.begin(Camera3D { eye: v3(0.5, 1.8, 4.0), target: v3(0.0, 0.1, 0.0), focus_distance: 4.3, fov_y_deg: 30.0 },
+        Trace3D {
+            sample_key: .Some(71u64), spp: 32u32, bounces: 5u32, firefly_limit: 0.0
+            environment: v3(0.25, 0.28, 0.34), fog
+        })
+    for i in 0u32..8u32 {
+        let c: f32 = if i % 2u32 == 0u32 { 0.7 } else { 0.15 }
+        s.instance(panel, Transform3D.at(v3(-3.5 + i.to_f32(), -0.8, 0.0)).pitch(-std.f32.PI * 0.5).scaled(0.5, 6.0, 1.0),
+            Material3D { albedo: v3(c, 0.5 * c, 0.3 * c), roughness: 0.8 })
+    }
+    let base = Weave { warp: warp.r(), weft_tint: v3(0.2, 0.5, 1.0), weft_roughness: 0.55, weft_anisotropy: 0.5 }
+    let m = if shot == 0u32 {
+        Material3D {
+            albedo: v3(0.6, 0.1, 0.12), roughness: 0.35, anisotropy: 0.65, base_ior: 1.8, specular_tint: v3(1.0, 0.4, 0.4)
+            weave: base, normal_map: slope, ao_map: ao, fuzz_weight: 0.3, clearcoat: 0.3, uv_scale: 3.0
+        }
+    } else if shot == 1u32 {
+        Material3D {
+            albedo: v3(0.8, 0.6, 0.25), roughness: 0.4, metallic: 0.6, anisotropy: 0.4
+            weave: Weave { warp: warp.r().invert(), weft_tint: v3(0.3, 0.6, 0.9), weft_roughness: 0.6 }
+            normal_map: slope, uv_scale: 12.0
+        }
+    } else if shot == 2u32 || shot == 5u32 {
+        Material3D {
+            albedo: v3(0.85, 0.5, 0.7), roughness: 0.4, anisotropy: 0.4, diffuse_transmission: 0.5, uv_scale: 6.0
+            weave: Weave { cover_warp: 0.45, cover_weft: 0.35, forward_g: 0.7, forward_weight: 0.6, ..base }
+        }
+    } else if shot == 3u32 {
+        Material3D {
+            albedo: v3(0.05, 0.2, 0.2), roughness: 0.3, anisotropy: 0.7, uv_scale: 8.0
+            weave: Weave {
+                fiber_tt_weight: 0.6, fiber_tt_roughness: 0.55, fiber_r_weight: 0.9, fiber_tint: v3(0.1, 0.8, 0.6), ..base
+            }
+        }
+    } else {
+        Material3D {
+            albedo: v3(0.12, 0.02, 0.15), roughness: 0.8, fuzz_weight: 0.8, fuzz_color: v3(0.9, 0.4, 1.0)
+            ao_map: ao, uv_scale: 3.0
+            masks: MaterialMasks3D {
+                fuzz_weight: patches.a().mesh_uv(), fuzz_roughness: patches.g().replace(), fuzz_color: patches.rgb()
+            }
+        }
+    }
+    s.instance(ball, Transform3D {}.yaw(0.4).pitch(0.3), m)
+    if shot == 5u32 {
+        s.instance(g.add(v3d_cube()), Transform3D.at(v3(-0.5, 0.2, -1.4)).scaled(0.7, 0.7, 0.5), Material3D {
+            ior: 1.0, transmission: 1.0, medium: Medium3D { volume: puff, majorant: 8.0, sigma_s_scale: 6.0, light_sampling: true }
+        })
+    }
+    s.directional(panel, v3(0.4, -0.8, -0.5), 0.5, v3(3.0, 2.8, 2.6))
+    s.studio_light(panel, v3(-2.0, 2.5, 1.0), v3(0.8, 0.0, 0.8), v3(0.0, 0.8, -0.2), v3(5.0, 5.0, 5.5))
+    (move g, move s)
+}
+
+priv fn linux_weave_render(path: str) needs { Host, std.sys.Fs } fails { Error, std.sys.IoError } {
+    let out: Vec<u8> = []
+    for shot in 0u32..6u32 {
+        let (g, s) = linux_weave_scene(shot)?
+        linux_gpu_push(mut out, trace_size(g, s, LINUX_WEAVE_SIZE, LINUX_WEAVE_SIZE)?,
+            LINUX_WEAVE_SIZE, 0u32, LINUX_WEAVE_SIZE)
+    }
+    std.sys.Fs.write(path, out)?
+}
+
+test "bloodshot.gpu: Linux woven cloth matches between the wgpu and CPU tracers" {
+    if std.os.target_os() == 1u8 { return }
+    provide { Host, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio } {
+        let role = std.sys.Env.var("BLOODSHOT_LINUX_GPU_OUT") ?? ""
+        if role.len() > 0 {
+            linux_weave_render(role)?
+            return
+        }
+        std.sys.Fs.make_dir_all("target") ?? ()
+        let hard = linux_gpu_spawn("", "", "target/linux_weave_hard.bin")?
+        let soft = linux_gpu_spawn("BLOODSHOT_RAY_QUERY", "0", "target/linux_weave_soft.bin")?
+        let _ = linux_gpu_spawn("BLOODSHOT_TRACE", "cpu", "target/linux_weave_cpu.bin")?
+        assert linux_rays_ok(hard)
+        assert !hard.contains("unsupported on wgpu") && !soft.contains("unsupported on wgpu")
+        for (label, path) in [("weave, hardware rays", "target/linux_weave_hard.bin"),
+            ("weave, shader rays", "target/linux_weave_soft.bin")] {
+            for (_, gap, apart) in linux_shot_gaps(label, path, "target/linux_weave_cpu.bin", LINUX_WEAVE_SIZE, 6u64)? {
+                assert gap < 0.005
+                assert apart < 0.05
+            }
+        }
+    }
+}

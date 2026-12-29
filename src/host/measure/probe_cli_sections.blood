@@ -337,12 +337,17 @@ priv fn probe_env_json() -> str {
         }),
         probe_env_item(ProbeEnvItem {
             name: "BLOODSHOT_NO_CACHE", values: "non-empty != 0", def_val: "0", scope: "cache",
-            desc: "Disables persistent Metal pipeline cache.",
+            desc: "Disables persistent Metal and Vulkan pipeline caches.",
         }),
         probe_env_item(ProbeEnvItem {
             name: "BLOODSHOT_METAL_CACHE", values: "directory path",
             def_val: "XDG_CACHE_HOME/bloodshot/metal or ~/.cache/bloodshot/metal", scope: "cache",
             desc: "Overrides Metal pipeline cache directory.",
+        }),
+        probe_env_item(ProbeEnvItem {
+            name: "BLOODSHOT_VULKAN_CACHE", values: "directory path",
+            def_val: "XDG_CACHE_HOME, LOCALAPPDATA (Windows) or ~/.cache, then bloodshot/vulkan", scope: "cache",
+            desc: "Overrides Vulkan pipeline cache directory. Needs the source build of wgpu-native.",
         }),
         probe_env_item(ProbeEnvItem {
             name: "BLOODSHOT_NO_BLAS_CACHE", values: "non-empty != 0", def_val: "0", scope: "cache",

@@ -15,6 +15,8 @@ typedef struct {
   WGPUTextureView view;
   WGPUSampler sampler;
   unsigned width,height,depth;
+  WGPUTextureFormat format;
+  uint64_t tag; // what volume.c last uploaded
 } Volume;
 typedef struct Query Query;
 typedef struct TraceBuffers {
@@ -51,9 +53,13 @@ typedef struct {
   float map_pitch;
   uint32_t pilots,mists;
   float contact_range,contact_loss;
-  float fog_sun_inscatter,fog_anisotropy,fog_pad;
+  float fog_sun_inscatter,fog_anisotropy;
+  uint32_t cloth; // where pt_cloth's rows start in aux
   V4 fog0,fog1;
 } Batch;
+// Above the ray mask in DrawPacket.mask: the 1-based Medium3D, a tagged solid of
+// index 1, and the dielectric_priority in the top byte.
+enum { MaskMedium=12, MaskAir=1<<23, MaskPriority=24 };
 typedef struct {
   Material m;
   V4 nx,ny,nz;
@@ -72,7 +78,15 @@ bool pt_reserve(Compute *g,Table *table,bool paged,size_t bytes);
 void pt_write(Compute *g,Table *table,size_t offset,const void *data,size_t bytes);
 size_t pt_clusters(const World *w,Batch *batch);
 const char *pt_volume(Compute *g,TraceBuffers *b,const World *w,Batch *packet,Extras *extra);
+bool pt_open_volume(Compute *g,Volume *v,unsigned width,unsigned height,unsigned depth,WGPUTextureFormat format);
+void pt_bind_volume(const Volume *v,Extras *extra);
+const char *pt_media_refusal(const World *w);
+size_t pt_media_words(const World *w,Batch *batch);
+const char *pt_media(Compute *g,TraceBuffers *b,const World *w,Batch *packet,Extras *extra);
 size_t pt_tile(const Exposure *e,Batch *batch);
+const char *pt_cloth(Compute *g,TraceBuffers *b,const World *w,const Batch *batch);
+bool pt_cloth_on(const BsMatExt *ext);
+bool pt_cloth_planes(const BsMatExt *ext);
 // Without a plan, checks only what the scene uses: that needs no device.
 const char *pt_layout(const Exposure *e,size_t storage,bool triangles,Layout *plan);
 bool pt_split(World *w);

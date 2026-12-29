@@ -13,7 +13,10 @@ fn probeWeight(p:vec3f,normal0:vec3f)->f32 {
 fn diffuseAlbedo(l:Closure)->vec3f {
     var kd=l.kd*l.remaining;
     if(hasCoat && l.coat>0.) {kd*=mix(vec3f(1),l.coatReturn*coatPath(l.id,2./3.),l.coat);}
-    if(hasFuzz && l.fuzzWeight>0.) {kd*=1.-l.fuzzWeight*l.fuzzLtc.z;}
+    if(hasFuzz && l.fuzzWeight>0.) {
+        kd*=1.-l.fuzzWeight*l.fuzzLtc.z;
+        if(hasCloth && l.cloth.on) {kd+=l.fuzzColor*(l.fuzzWeight*l.fuzzLtc.z);}
+    }
     return kd;
 }
 fn gather(p:vec3f,normal0:vec3f,iteration:u32)->vec3f {
@@ -101,6 +104,7 @@ fn bake(@builtin(global_invocation_id) id:vec3u) {
         let r=Ray(origin,vec3f(radial.x,y,radial.y));
         let key=hash32(64u*index+i);
         let time=random01(key);
+        if(hasAlpha) {covKey=key;}
         let hit=intersect(r,time,4u,far);
         let dist=min(hit.t,2.5*cam.lattice.w);
         var v=receive(r,hit,time,key);

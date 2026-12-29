@@ -2,7 +2,7 @@
 // device across dispatches; no float atomics or cross-workgroup reductions.
 struct Sample {
     light:vec3f, diff:vec3f, id:u32, normalZ:vec4f, tintRough:vec4f, second:f32, meter:f32,
-    vol:vec3f, sky:vec3f, trans:vec3f, film:vec2f,
+    vol:vec3f, sky:vec3f, trans:vec3f, film:vec2f, caught:vec4f,
 }
 fn finiteVec(v:vec3f)->vec3f {
     return select(vec3f(0),v,all((bitcast<vec3u>(v)&vec3u(0x7fffffffu))<vec3u(0x7f800000u)));
@@ -24,9 +24,18 @@ fn filterGlossyAlpha(prev:f32,lobeAlpha:f32,fg:f32)->f32 {
     return max(prev,clamp(lobeAlpha*k,0.,1.));
 }
 
+// What a walk through Medium3D reads and changes. After it, `event` is 0 at the
+// next surface, 1 after scattering and 2 where the path ends.
+struct VolumePath {
+    r:Ray, weight:vec3f, sum:vec3f, veil:vec3f,
+    width:f32, spread:f32, minAlpha:f32, pdf:f32, fogOp:f32,
+    mask:u32, scatters:u32, maxDepth:u32, event:u32,
+    gone:f32, // from the eye to `r`, through sheer cloth
+}
 fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
     var n=n0;
-    var sample=Sample(vec3f(0),vec3f(0),none,vec4f(0,0,0,60000),vec4f(1,1,1,-1),0.,0.,vec3f(0),vec3f(0),vec3f(0),vec2f(1,0));
+    if(hasAlpha) {covKey=hash32(n0.seed+n0.sample*0x85ebca6bu);}
+    var sample=Sample(vec3f(0),vec3f(0),none,vec4f(0,0,0,60000),vec4f(1,1,1,-1),0.,0.,vec3f(0),vec3f(0),vec3f(0),vec2f(1,0),vec4f(0));
     let split=cam.quality.z>0.;
     var diffPart=vec3f(0);
     var sumAfter0=vec3f(0);
@@ -44,6 +53,9 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
     var inside=none;
     var media=MediumStack();
     var thinCross=0u;
+    var gaps=0u; // sheer cloth that the ray went through before its first surface
+    var gapped=0.;
+    var scatters=0u;
     var lambda=0.;
     var caustic=false;
     var receiver=false;
@@ -63,12 +75,13 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
         r=splitRay;weight=splitWeight;mask=splitMask;width=splitWidth;
         spread=2.*lens0.slope/f32(cam.size.y);minAlpha=0.;pdf=0.;lastDist=0.;lambda=0.;start=0.;
         lastGloss=vec3f(1);fireShare=vec3f(1);fogDist=0.;fogOp=0.;
-        inside=none;media=MediumStack();thinCross=0u;
+        inside=none;media=MediumStack();thinCross=0u;scatters=0u;
         caustic=false;receiver=false;fogPath=false;
         maxDepth=u32(cam.quality.y);n=Net(n0.seed^0x5bd1e995u,n0.sample);
     }
     for(var depth=branch;depth<=maxDepth;depth++) {
         let terminal=depth==maxDepth;
+        let first=depth==gaps;
         let key=depth*12u;
         var hit=traverse(r,time,mask,start,far);
         start=0.;
@@ -99,12 +112,30 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
             if(hasMedia && depth==0u) {sample.vol+=tail.vol;}
             if(depth==0u && mask==4u) {sample.id=paneImage;lastGloss=vec3f(1);}
         }
-        if(hasMedia && depth==0u && mask==1u) {sample.trans=weight;}
-        if(hit.id==none) {
+        let within=hasVolume && inside!=none && mediumId(inside)!=0u;
+        if(hasVolume && ((within && hit.id!=none) || (inside==none && cam.clusters!=0u))) {
+            if(within && branch==0u && depth==gaps+1u) {sample.second=hit.t;}
+            var v=VolumePath(r,weight,sample.light,sample.vol,width,spread,minAlpha,pdf,fogOp,mask,scatters,maxDepth,0u,gapped);
+            walkVolume(&v,inside,hit.t,time,n,key,first,terminal);
+            weight=v.weight;sample.light=v.sum;fogOp=v.fogOp;
+            if(hasMedia) {sample.vol=v.veil;}
+            if(v.event==2u) {break;}
+            if(v.event==1u) {
+                r=v.r;width=v.width;spread=v.spread;minAlpha=v.minAlpha;pdf=v.pdf;mask=v.mask;
+                scatters=v.scatters;maxDepth=v.maxDepth;
+                lastDist=0.;lastGloss=vec3f(0);
+                fogPath=false;receiver=false;caustic=false;
+                continue;
+            }
+        }
+        if(hasMedia && first && mask==1u) {sample.trans=weight;}
+        let catcher=hasCatcher && mask==1u && hit.id!=none && isCatcher(hit.id);
+        if(hit.id==none || catcher) {
             // Transparent film: (hit, clear) as in pt_film_clear.
             if(hasFilm && mask==1u && !frosted) {
                 let through=(weight.x+weight.y+weight.z)/3.;
                 sample.film=vec2f(select(1.,0.,through==1. && !(peak(abs(sample.light))>0.)),through);
+                if(catcher) {sample.caught=caught(hit,r,time,through,n,key);}
                 break;
             }
             var esc:vec3f;
@@ -112,32 +143,34 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
                 esc=weight*escapeDirect(r.d,pdf);
             } else {
                 var back=none;
-                if(depth==0u && cam.backdrop!=none) {
+                if(first && cam.backdrop!=none) {
                     back=cam.backdrop+(p.y-cam.origin)*cam.size.x+p.x;
                 }
                 esc=weight*escape(r.d,pdf,back);
             }
             sample.light+=esc;
-            if(hasMedia && depth==0u && mask==1u) {sample.sky=esc;}
+            if(hasMedia && first && mask==1u) {sample.sky=esc;}
             break;
         }
-        if(depth==0u) {
+        if(first) {
             if(sample.id!=paneImage) {sample.id=hit.id;}
-            sample.normalZ.w=hit.t*dot(r.d,lens0.axes[2]);
-        } else if(branch==0u && depth==1u) {sample.second=hit.t;}
+            sample.normalZ.w=(gapped+hit.t)*dot(r.d,lens0.axes[2]);
+        } else if(branch==0u && depth==gaps+1u) {sample.second=hit.t;}
         if(hasLocal && !terminal && fogPath && inside==none && cam.fog0.x>0.) {
-            let fog=analyticFog(r.o,r.d,hit.t,fogDist,fogOp);
+            var from0=r.o;var reach=hit.t;var prior=fogDist;
+            if(hasSheer && first) {from0-=gapped*r.d;reach+=gapped;prior=0.;}
+            let fog=analyticFog(from0,r.d,reach,prior,fogOp);
             if(fog.w>0.) {
                 let add=weight*(fog.w*fog.xyz);
                 sample.light+=add;
                 weight*=1.-fog.w;
-                if(hasMedia && depth==0u && mask==1u) {sample.vol+=add;sample.trans*=1.-fog.w;}
+                if(hasMedia && first && mask==1u) {sample.vol+=add;sample.trans*=1.-fog.w;}
                 fogOp=min(cam.fog1.w,fogOp+(1.-fogOp)*fog.w);
             }
             fogDist+=hit.t;
         }
         let m=objects[hit.id];
-        if(hasGlass && inside!=none) {
+        if(hasGlass && inside!=none && !(hasVolume && mediumId(inside)!=0u)) {
             let medium=objects[inside];
             var flight=hit.t;
             let sigmaA=medium.medium.xyz;let sigmaS=medium.scatter.xyz;
@@ -171,7 +204,8 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
                     }
                 }
             } else {
-                if(medium.optic.w>0.) {flight=min(flight,-log(draw(n,key+4u))/medium.optic.w);}
+                let rate=scatterRate(inside);
+                if(rate>0.) {flight=min(flight,-log(draw(n,key+4u))/rate);}
                 let att=exp(-sigmaA*flight);
                 let integral=select(vec3f(flight),(1.-att)/max(sigmaA,vec3f(1.e-6)),
                                     sigmaA>vec3f(1.e-6));
@@ -191,6 +225,22 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
                 pdf=0.;
                 mask=4u;
                 receiver=false;
+                continue;
+            }
+        }
+        if(hasSheer && m.finish.w==0. && m.medium.w<=1. && thinCross<16u) {
+            let gap=sheerGap(hit,r.d,time);
+            if(gap>0. && random01((n.seed+key+0x9e3779b9u*n.sample)^0x6d2b79f5u)<gap) {
+                if(first) {
+                    if(sample.id!=paneImage) {sample.id=none;}
+                    gaps++;gapped+=hit.t;
+                }
+                width+=spread*hit.t;
+                if(pdf>0.) {lastDist+=hit.t;}
+                let f=face(hit,time);
+                let q=(1.-hit.uv.x-hit.uv.y)*f.p+hit.uv.x*position(f.b,f.delta,time)+hit.uv.y*position(f.c,f.delta,time);
+                r=Ray(offset(f.pose0.origin+f.pose0.axis*q,select(-f.g,f.g,dot(f.g,r.d)>0.)),r.d);
+                thinCross++;maxDepth++;
                 continue;
             }
         }
@@ -234,13 +284,15 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
         var frame=lens0.axes;
         if(depth>0u) {frame=basis(r.d);}
         var s=surface(hit,r,time,width,frame,depth==0u && mask==1u,depth<2u);
-        if(hasGlass && m.medium.w>1. && m.media.w==0. && !s.front && media.n>0u && media.id[media.n-1u]!=hit.id) {
-            inside=mediumStep(&media,hit.id,false);
+        let solid=solidBody(m);
+        if(solid && m.media.w==0. && falseBoundary(&media,hit.id,s.front)) {
+            inside=mediumStep(&media,hit.id,s.front);
+            if(pdf>0.) {lastDist+=hit.t;}
             if(thinCross<16u) {thinCross++;maxDepth++;}
             r=Ray(offset(s.point,-s.geometric),r.d);
             continue;
         }
-        if(m.medium.w<=1. && !(hasFiber && s.strand.y!=0.)) {
+        if(!solid && m.medium.w<=1. && !(hasFiber && s.strand.y!=0.)) {
             let vn=validReflection(s.geometric,-r.d,s.axes[2]);
             s.axes=tangent(vn,s.axes[0],s.axes[1]);
             if(hasMaps && m.scatter.w>0.) {
@@ -272,16 +324,22 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
         // Remap the residual interval before the next lottery, as in
         // integrate.c. An unconditioned re-test can kill *all* dark paths.
         var residual=draw(n,key+11u);
-        let clear=select(0.,m.lamp.w,hasGlass && m.medium.w>1.);
-        let glass=hasGlass && m.medium.w>1. && (clear>=1. || (!s.front && inside!=none) || mediumHas(&media,hit.id) || residual<clear);
-        if(depth==0u) {
+        var clear=select(0.,m.lamp.w,solid);
+        if(hasVolume && solid && s.front) {clear*=volumeFrost(hit.id,s.point,s.geometric,time);}
+        let glass=solid && (clear>=1. || (!s.front && inside!=none) || mediumHas(&media,hit.id) || residual<clear);
+        if(hasWeather && depth<2u && !solid && !(hasFiber && s.strand.y!=0.)) {
+            corners(&s,hit.id,time,n.seed+key+0x9e3779b9u*n.sample,depth);
+        }
+        if(first) {
             sample.normalZ=vec4f(s.axes[2],sample.normalZ.w);
             var ga=s.base;
             if(!glass) {
                 if(s.ao<1.) {ga*=mix(s.ao,1.,s.metal);}
-                if(hasFuzz && m.finish.w==0. && m.fuzz.w>0.) {
-                    let ef=fuzzLtcLookup(max(1.e-5,saturate(dot(-r.d,s.axes[2]))),clamp(m.surface.x,.01,1.)).z;
-                    ga=mix(ga,saturate(m.fuzz.xyz),saturate(saturate(m.fuzz.w)*ef));
+                if(hasFuzz && m.finish.w==0. && s.nap.w>0.) {
+                    let ef=fuzzLtcLookup(max(1.e-5,saturate(dot(-r.d,s.axes[2]))),clamp(s.napRough,.01,1.)).z;
+                    var nap=s.nap.xyz;
+                    if(hasCloth && clothOn(hit.id)) {nap*=s.ao;}
+                    ga=mix(ga,nap,saturate(saturate(s.nap.w)*ef));
                 }
             }
             sample.tintRough=select(vec4f(max(ga,vec3f(.002)),s.rough),vec4f(1,1,1,-.5),glass);
@@ -295,25 +353,52 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
         }
         let bounce=reflectionMask(m.closeY.w);
         if(glass) {
-            if(m.finish.w==0. && m.media.w>0.) {
-                let eta=1./m.medium.w;
-                let ci=saturate(abs(dot(r.d,s.axes[2])));
-                let ctRaw=sqrt(saturate(1.-eta*eta*(1.-ci*ci)));
-                var R=vec3f(dielectric(ci,eta,ctRaw));
-                if(m.film.x>0.) {R=reflectance(hit.id,ci);}
-                R*=saturate(m.surface.z);
-                let ct=max(ctRaw,.1);
-                let T=exp(-m.medium.xyz*(m.media.w/ct));
+            // A thin wall and a solid boundary share one Fresnel evaluation and one
+            // reflection probe. A call inlines all of glint(), panes included.
+            let wall=m.finish.w==0. && m.media.w>0.;
+            let spectral=!wall && m.optic.z>0. && lambda==0.;
+            let band=(n.sample+hash32(n.seed+31u)%3u)%3u;
+            var eta=1./m.medium.w;
+            var trRough=0.;
+            if(!wall) {
+                var ior=m.medium.w;
+                if(m.optic.z>0.) {
+                    if(spectral) {
+                        let u=number(hash32(n.seed+47u*(n.sample/3u)));
+                        lambda=select(select(.425+.085*u,.510+.090*u,band==1u),.600+.070*u,band==0u);
+                    }
+                    ior+=m.optic.z*(1./sq(lambda)-1./sq(.5876));
+                }
+                eta=mediumEta(&media,hit.id,ior,s.front,lambda);
+                trRough=select(0.,m.lamp.y,m.finish.w==0.);
+                if(hasFilm && trRough>.06) {frosted=true;}
+            }
+            let refl=reflect(r.d,s.axes[2]);
+            let along=dot(s.axes[2],r.d);
+            let ci=saturate(select(-along,abs(along),wall));
+            let ct=sqrt(saturate(1.-eta*eta*(1.-ci*ci)));
+            var rho=vec3f(dielectric(ci,eta,ct));
+            if(m.film.x>0. && (wall || ct>0.)) {rho=reflectance(hit.id,select(ct,ci,wall || s.front));}
+            var rSlab=vec3f(0);var tSlab=vec3f(0);
+            var probe=inside==none && depth+1u<maxDepth && depth<4u;
+            if(wall) {
+                let R=rho*saturate(m.surface.z);
+                let T=exp(-m.medium.xyz*(m.media.w/max(ct,.1)));
                 let denom=max(vec3f(1.)-(R*R)*(T*T),vec3f(1.e-6));
                 let oneM=vec3f(1.)-R;
-                var rSlab=R+(oneM*oneM*R)*(T*T)/denom;
-                let tSlab=(oneM*oneM)*T/denom;
-                let refl=reflect(r.d,s.axes[2]);
-                let skipPhoton=receiver && cam.reuse.z>0.;
-                if(inside==none && !skipPhoton && depth+1u<maxDepth && depth<4u && peak(rSlab)>1.e-7) {
-                    let light=glint(Ray(offset(s.point,s.geometric),refl),time,n,depth,bounce,width,spread);
-                    if(light.w!=0.) {sample.light+=weight*rSlab*light.xyz;rSlab=vec3f(0);}
-                }
+                rSlab=R+(oneM*oneM*R)*(T*T)/denom;
+                tSlab=(oneM*oneM)*T/denom;
+                rho=rSlab;
+                probe=probe && !(receiver && cam.reuse.z>0.) && peak(rSlab)>1.e-7;
+            } else {probe=probe && !(trRough>0.) && ct>0.;}
+            var found=false;
+            if(probe) {
+                let light=glint(Ray(offset(s.point,s.geometric),refl),time,n,depth,bounce,width,spread);
+                found=light.w!=0.;
+                if(found) {sample.light+=weight*rho*light.xyz;}
+            }
+            if(wall) {
+                if(found) {rSlab=vec3f(0);}
                 if(branch==0u && !splitActive && depth==0u && depth+1u<maxDepth && cam.shutter.z>0. && m.closeY.w==0. && peak(rSlab)>1.e-4) {
                     splitRay=Ray(offset(s.point,s.geometric),refl);splitWeight=weight*rSlab;
                     splitWidth=width;splitMask=bounce;splitActive=true;rSlab=vec3f(0);
@@ -339,19 +424,6 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
                 r=Ray(offset(s.point,select(s.geometric,-s.geometric,transmit)),d);
                 continue;
             }
-            var ior=m.medium.w;
-            let spectral=m.optic.z>0. && lambda==0.;
-            let band=(n.sample+hash32(n.seed+31u)%3u)%3u;
-            if(m.optic.z>0.) {
-                if(spectral) {
-                    let u=number(hash32(n.seed+47u*(n.sample/3u)));
-                    lambda=select(select(.425+.085*u,.510+.090*u,band==1u),.600+.070*u,band==0u);
-                }
-                ior+=m.optic.z*(1./sq(lambda)-1./sq(.5876));
-            }
-            let eta=mediumEta(&media,hit.id,ior,s.front,lambda);
-            let trRough=select(0.,m.lamp.y,m.finish.w==0.);
-            if(hasFilm && trRough>.06) {frosted=true;}
             var d=r.d;
             var transmit=false;
             var tir=false;
@@ -371,23 +443,9 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
                 spread=max(spread,trAlpha);
                 if(fg>0.) {minAlpha=filterGlossyAlpha(minAlpha,trAlpha,fg);}
             } else {
-                let ci=saturate(-dot(s.axes[2],r.d));
-                let ct=sqrt(saturate(1.-eta*eta*(1.-ci*ci)));
-                let bare=dielectric(ci,eta,ct);
-                var rho=vec3f(bare);
-                if(ct>0. && m.film.x>0.) {rho=reflectance(hit.id,select(ct,ci,s.front));}
-                let f=(rho.x+rho.y+rho.z)/3.;
-                d=reflect(r.d,s.axes[2]);
+                d=refl;
                 tir=!(ct>0.);
-                var chance=f;
-                if(ct>0. && inside==none && depth+1u<maxDepth && depth<4u) {
-                    let q=offset(s.point,s.geometric);
-                    let light=glint(Ray(q,d),time,n,depth,bounce,width,spread);
-                    if(light.w!=0.) {
-                        sample.light+=weight*rho*light.xyz;
-                        chance=0.;
-                    }
-                }
+                let chance=select((rho.x+rho.y+rho.z)/3.,0.,found);
                 transmit=ct>0. && draw(n,key+7u)>=chance;
                 if(transmit) {
                     weight*=(1.-rho)/(1.-chance);
@@ -480,9 +538,9 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
             }
         }
         let hasDirect=cam.lights!=0u || cam.envP>0.;
-        let finalMis=depth>0u && depth+1u==maxDepth && hasDirect && (l.ps+l.pc)>0. && probeW<1. && !hasFire;
+        let finalMis=depth>gaps && depth+1u==maxDepth && hasDirect && (l.ps+l.pc)>0. && probeW<1. && !hasFire;
         let last=depth+1u==maxDepth && !finalMis;
-        let primarySplit=split && depth==0u && sample.id!=paneImage;
+        let primarySplit=split && first && sample.id!=paneImage;
         var sun=Split();
         if(hasDirect) {sun=direct(s,l,n,key,time,last,p,hit.t);}
         if(hasFire) {
@@ -545,168 +603,4 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
         sample.diff=clamp(d,vec3f(0),max(sample.light,vec3f(0)));
     }
     return sample;
-}
-fn moment(v:vec3f)->vec4f {return vec4f(v,dot(v,v)/3.);}
-fn limit(v:vec3f,knee:f32)->vec4f {
-    if(peak(v)>knee) {
-        let f=knee/peak(v);
-        return moment(v*(f*(2.-f)))-moment(v);
-    }
-    return vec4f(0);
-}
-// Same independent coverage test as budget() in integrate.c. Keep the
-// decision on the device, before the first jittered ray of the first batch.
-fn budget(p:vec2u)->u32 {
-    let count=u32(cam.quality.x);
-    let cap=u32(cam.limits.z);
-    if(cap==0u || cap>=count) {return count;}
-    if(hasGlass || hasPane) {
-        for(var i=0u;i<cam.pilots;i++) {
-            let t=select(.125+.75*f32(i),.5,cam.pilots==1u);
-            let h=intersect(pinhole(lens(t),p),t,1u,far);
-            if(h.id!=none && objects[h.id].medium.w>1.) {return count;}
-        }
-    }
-    return cap;
-}
-@compute @workgroup_size(8,8)
-fn trace(@builtin(workgroup_id) block:vec3u,@builtin(local_invocation_index) lane:u32) {
-    // Keep groups of eight lanes within 4 x 2 regions, even along
-    // silhouettes, without changing tile addresses or sample streams.
-    let x=(lane&3u)|((lane>>1u)&4u);
-    let y=((lane>>2u)&1u)|((lane>>3u)&6u);
-    let id=block.xy*8u+vec2u(x,y);
-    if(id.x>=cam.size.x || id.y>=cam.rows) {return;}
-    let p=vec2u(id.x,id.y+cam.origin);
-    let i=id.y*cam.size.x+id.x;
-    let seed=hash32(p.y*cam.size.x+p.x+u32(cam.history.x)*0x9e3779b9u);
-    let split=cam.quality.z>0.;
-    let strip=cam.size.x*cam.rows;
-    let moff=select(strip,2u*strip,split);
-    var pixel:Pixel;
-    var gpix:Pixel;
-    var mpix:Pixel;
-    if(cam.first!=0u || cam.history.y>0.) {pixel=pixels[i];}
-    else {
-        pixel.samples=budget(p);
-        if(hasStar && cam.stellar!=0u) {pixel.samples=limb(p,pixel.samples);}
-    }
-    if(split && cam.first!=0u) {gpix=pixels[i+strip];}
-    if(hasMedia && cam.first!=0u) {mpix=pixels[i+moff];}
-    let meter=hasStar && cam.stellar!=0u && cam.quality.z==0.;
-    // The film sums rest between batches in words that a spatial plate leaves unread.
-    var film=vec2f(0);
-    if(hasFilm && cam.first!=0u) {film=select(vec2f(pixel.total.w,pixel.second),vec2f(gpix.worst.w,gpix.next.w),split);}
-    for(var j=cam.first;j<min(cam.end,pixel.samples);j++) {
-        let n=Net(seed,j);
-        let t=draw(n,select(2u,4u,cam.sky.w>0. || cam.shutter.x>0.));
-        let s=path(lens(t),p,n,t,pixel.samples);
-        if(j==0u || pixel.id==paneImage) {
-            pixel.normalZ=s.normalZ;
-            pixel.tintRough=s.tintRough;
-            pixel.id=s.id;
-            pixel.second=s.second;
-        } else if(meanGuides && s.id!=paneImage) {
-            let inv=1./f32(j+1u);
-            pixel.normalZ=vec4f(mix(pixel.normalZ.xyz,s.normalZ.xyz,inv),pixel.normalZ.w);
-            pixel.tintRough=vec4f(mix(pixel.tintRough.xyz,s.tintRough.xyz,inv),pixel.tintRough.w);
-            if(s.id!=pixel.id) {pixel.id=none-1u;}
-        } else if(s.id!=paneImage && s.id!=pixel.id) {
-            pixel.id=none-1u;
-            pixel.tintRough=vec4f(1,1,1,pixel.tintRough.w);
-        } else if(cam.quality.z>0. && cam.history.y==0. && s.id!=paneImage) {
-            // Online mean over the footprint, persistent across batches.
-            // As on the host, reflected pane rays hold the current mean.
-            let inv=1./f32(j+1u);
-            pixel.normalZ+=(s.normalZ-pixel.normalZ)*inv;
-            pixel.tintRough+=(s.tintRough-pixel.tintRough)*inv;
-            if(s.second>0.) {
-                pixel.second=select(pixel.second+(s.second-pixel.second)*inv,s.second,pixel.second<=0.);
-            }
-        }
-        if(cam.limits.x>0. && peak(s.light)>pixel.third) {
-            var v=s.light;
-            var vd=s.diff;
-            if(peak(v)>peak(pixel.worst.xyz)) {
-                let tmp=pixel.worst.xyz;
-                pixel.worst=vec4f(v,pixel.worst.w);
-                v=tmp;
-                if(split) {let td=gpix.worst.xyz;gpix.worst=vec4f(vd,0.);vd=td;}
-            }
-            if(peak(v)>peak(pixel.next.xyz)) {
-                let tmp=pixel.next.xyz;
-                pixel.next=vec4f(v,pixel.next.w);
-                v=tmp;
-                if(split) {let td=gpix.next.xyz;gpix.next=vec4f(vd,0.);vd=td;}
-            }
-            pixel.third=peak(v);
-        }
-        if(hasMedia) {
-            mpix.total+=vec4f(finiteVec(s.vol),0.);
-            mpix.normalZ+=vec4f(finiteVec(s.sky),0.);
-            mpix.tintRough+=vec4f(finiteVec(s.trans),0.);
-        }
-        if(hasFilm) {film+=s.film;}
-        if(meter) {pixel.total+=vec4f(s.light,s.meter);}
-        else if(split) {pixel.total+=moment(s.diff);gpix.total+=moment(s.light-s.diff);}
-        else {pixel.total+=moment(s.light);}
-        if(cam.tuning.z>0. && pixel.tintRough.w>=0. &&
-           (cam.history.y==0. || cam.shutter.w==0. || f32(pixel.samples)<cam.shutter.w)) {
-            let count=f32(j+1u);
-            var light=luma(s.light);
-            if(hasFilm) {light+=s.film.y;}
-            let d=light-pixel.worst.w;
-            pixel.worst.w+=d/count;
-            pixel.next.w+=d*(light-pixel.worst.w);
-            let tol=cam.tuning.z*max(.004,pixel.worst.w);
-            if(count>=cam.limits.w && j%4u==3u && pixel.next.w<=f32(j)*count*tol*tol) {
-                pixel.samples=j+1u;
-            }
-        }
-    }
-    if(cam.end==cam.count) {
-        if(cam.limits.x>0. && pixel.samples>=4u) {
-            let knee=max(cam.limits.x,4.*pixel.third);
-            if(split) {
-                for(var k=0u;k<2u;k++) {
-                    let v=select(pixel.worst.xyz,pixel.next.xyz,k==1u);
-                    if(peak(v)>knee) {
-                        let f=knee/peak(v);
-                        let sc=f*(2.-f);
-                        let vd=select(gpix.worst.xyz,gpix.next.xyz,k==1u);
-                        let vg=v-vd;
-                        pixel.total+=moment(vd*sc)-moment(vd);
-                        gpix.total+=moment(vg*sc)-moment(vg);
-                    }
-                }
-            } else {
-                let adjustment=limit(pixel.worst.xyz,knee)+limit(pixel.next.xyz,knee);
-                pixel.total+=select(adjustment,vec4f(adjustment.xyz,0.),meter);
-            }
-        }
-        let count=f32(pixel.samples);
-        let denom=max(1.,count-1.);
-        let v=pixel.total/count;
-        let variance=max(0.,v.w-dot(v.xyz,v.xyz)/3.)/denom;
-        pixel.total=cam.quality.w*vec4f(v.xyz,select(cam.quality.w*variance,v.w,meter));
-        if(split) {
-            let gv=gpix.total/count;
-            let gvar=max(0.,gv.w-dot(gv.xyz,gv.xyz)/3.)/denom;
-            gpix.total=cam.quality.w*vec4f(gv.xyz,cam.quality.w*gvar);
-        }
-        if(hasMedia) {
-            let scale=cam.quality.w/count;
-            mpix.total=vec4f(mpix.total.xyz*scale,0.);
-            mpix.normalZ=vec4f(mpix.normalZ.xyz*scale,0.);
-            mpix.tintRough=vec4f(saturate(mpix.tintRough.xyz/count),0.);
-        }
-        if(hasFilm) {film/=count;}
-    }
-    if(hasFilm) {
-        if(split) {gpix.worst.w=film.x;gpix.next.w=film.y;}
-        else {pixel.total.w=film.x;pixel.second=film.y;}
-    }
-    pixels[i]=pixel;
-    if(split) {pixels[i+strip]=gpix;}
-    if(hasMedia) {pixels[i+moff]=mpix;}
 }

@@ -49,5 +49,4 @@ bool bs_oidn_open(Oidn **out,char *err,size_t cap);
 bool bs_oidn_to_cpu(const char *why,char *err,size_t cap);
 // True without an error on the device; otherwise writes it to err after `what`.
 bool bs_oidn_ok(const char *what,char *err,size_t cap);
-double bs_oidn_ms(void);
 #pragma GCC visibility pop

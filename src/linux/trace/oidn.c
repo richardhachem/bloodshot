@@ -4,6 +4,7 @@
 #include "oidn.h"
 #include "../oidn_lib.h"
 #include "../rows.h"
+#include "../stages.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -50,10 +51,6 @@ const char *pt_oidn_begin(OidnMode *mode) {
   return NULL;
 }
 
-double pt_ms(void) { return bs_oidn_ms(); }
-void pt_say_time(double trace,double clean) {
-  if (getenv("BLOODSHOT_GPU_INFO")) fprintf(stderr,"trace: traced in %.1f ms, cleaned in %.1f ms\n",trace,clean);
-}
 // Auto is always prefilter here: these guides are means over the lens, the shutter and the pixel, and
 // taken as clean their grain shows on every blurred edge and fine texture.
 static Aux aux_mode(void) {
@@ -148,27 +145,27 @@ static void unpack(void *ptr,unsigned y) {
   }
 }
 static bool run(Oidn *o,Exposure *e,Aux aux,char *err,size_t cap) {
-  double t0=bs_oidn_ms();
+  double t0=bs_clock_ms();
   if (!prepare(o,e->roi_w,e->roi_h,aux,err,cap)) return false;
   Copy c={.e=e};
   for (unsigned i=0;i<Planes;i++)
     if (!(c.plane[i]=o->api.buffer_data(plan.host[i]))) return bs_oidn_ok("reading a buffer's address",err,cap);
-  double t1=bs_oidn_ms();
+  double t1=bs_clock_ms();
   bs_rows(e->roi_h,pack,&c);
-  double t2=bs_oidn_ms();
+  double t2=bs_clock_ms();
   size_t bytes=(size_t)e->roi_w*e->roi_h*3*sizeof(float);
   for (unsigned i=0;i<Planes;i++)
     if (plan.card[i]) o->api.write_buffer(plan.card[i],0,bytes,c.plane[i]);
-  double t3=bs_oidn_ms();
+  double t3=bs_clock_ms();
   for (unsigned i=Albedo;i<Planes;i++)
     if (plan.guide[i]) o->api.execute(plan.guide[i]);
   o->api.execute(plan.beauty);
-  double t4=bs_oidn_ms();
+  double t4=bs_clock_ms();
   if (plan.card[Color]) o->api.read_buffer(plan.card[Color],0,bytes,c.plane[Color]);
   if (!bs_oidn_ok("cleaning the picture",err,cap)) return false;
-  double t5=bs_oidn_ms();
+  double t5=bs_clock_ms();
   bs_rows(e->roi_h,unpack,&c);
-  double t6=bs_oidn_ms();
+  double t6=bs_clock_ms();
   if (getenv("BLOODSHOT_GPU_INFO"))
     fprintf(stderr,"trace: oidn %ux%u %.2f ms (oidn_init_ms=%.2f, pack=%.2f, upload=%.2f, oidn_exec_ms=%.2f, "
             "download=%.2f, unpack=%.2f, aux=%s, quality=%s) on %s\n",e->roi_w,e->roi_h,t6-t0,t1-t0,t2-t1,t3-t2,

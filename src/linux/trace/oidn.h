@@ -11,7 +11,4 @@ const char *pt_oidn_begin(OidnMode *mode);
 // was: OidnAsked returns the error, OidnAuto says so and turns to OidnOff.
 // `mist`: a lit medium is in the scene, whose scattered paths leave noisy guides.
 const char *pt_oidn(Exposure *e,OidnMode *mode);
-double pt_ms(void);
-// With BLOODSHOT_GPU_INFO, how long a plate took to trace and to clean, whichever way.
-void pt_say_time(double trace,double clean);
 #pragma GCC visibility pop

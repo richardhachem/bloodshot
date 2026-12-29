@@ -205,10 +205,11 @@ fn importance(flux:vec3f)->f32 {return (flux.x+flux.y+flux.z)*(1./3.);}
 fn evaluateCandidate(s:Surface,l:Closure,u:vec3f,last:bool,pilot:bool)->Candidate {
     var p=offset(s.point,s.geometric);
     if(hasFiber && l.fiber) {p=s.point;}
-    var light=propose(p,u.x,u.y,u.z,last,pilot);
-    if(l.through>0. && dot(light.d,s.axes[2])<0.) {
-        p=offset(s.point,-s.geometric);
+    var light:Light;
+    for(var side=0u;side<2u;side++) {
         light=propose(p,u.x,u.y,u.z,last,pilot);
+        if(side==1u || !(l.through>0. && dot(light.d,s.axes[2])<0.)) {break;}
+        p=offset(s.point,-s.geometric);
     }
     if(light.pdf<=0. || peak(light.power)<=0.) {return Candidate();}
     if(hasFiber && l.fiber) {p=fiberOrigin(s,light.d);}
@@ -243,7 +244,7 @@ fn connect(pick:Candidate,scale:f32,time:f32,key:u32,s:Surface,l:Closure)->Split
         if(h.id!=pick.star) {return Split();}
         vis*=coronaT(objects[pick.star],ray,h.t,key+4u);
     } else {
-        let hit=visibilitySkipped(ray,pick.distance,time,start,pick.skip);
+        let hit=visibilitySkipped(ray,pick.distance,time,start,pick.skip,Murk(none,1.,8.,key));
         vis=hit.xyz;
         skipped=hit.w>0.;
     }

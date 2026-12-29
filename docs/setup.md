@@ -113,12 +113,22 @@ blood run tools/linux_proof.blood
 
   [build-wgpu-native.sh](../scripts/build-wgpu-native.sh) runs on x86-64 and arm64 and
   needs `git`, `curl` and libclang. It pins its sources by commit and SHA-256, and applies
-  [three patches](../scripts/patches/): they expose wgpu-core's acceleration structures in
-  C, and backport [wgpu #11270](https://github.com/gfx-rs/wgpu/pull/11270) so the CPU never
+  [four patches](../scripts/patches/): they expose wgpu-core's acceleration structures and
+  pipeline caches in C, and backport [wgpu #11270](https://github.com/gfx-rs/wgpu/pull/11270) so the CPU never
   reads back stale pixels ([wgpu #9306](https://github.com/gfx-rs/wgpu/issues/9306)).
   `BLOODSHOT_GPU_INFO=1` then reports `rays=hardware`; `BLOODSHOT_RAY_QUERY=0` traces in
   the shader instead. Hardware rays are tested on NVIDIA only, so set that first if a picture
   looks wrong on another GPU.
+* That build also keeps compiled shaders on disk. The first picture of a new kind of scene
+  can take many seconds while the driver compiles, and the driver's own cache may serve only
+  the executable that filled it. The files are shared by all films, in
+  `BLOODSHOT_VULKAN_CACHE`, or `bloodshot/vulkan` below `$XDG_CACHE_HOME`, `%LOCALAPPDATA%`
+  (Windows) or `~/.cache`. The folder holds up to 256 MB, and the least recently used files
+  go first. When several processes need the same shader, one compiles and the others wait
+  for its file. A change of engine, GPU or driver compiles again. Copy the folder to a computer
+  with the same GPU and driver to skip the wait there. `BLOODSHOT_NO_CACHE=1` turns it off.
+  `./target/<film> --warm` prepares the shaders of every beat, or of the frames in `--at`,
+  without writing a picture.
 * Under WSL2, set `WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER=1` (or `true`) to
   let the headless `wgpu-native` compute tracer see non-conformant Vulkan
   adapters such as Mesa Dozen instead of only `llvmpipe`. It is off by default,
@@ -126,7 +136,10 @@ blood run tools/linux_proof.blood
 * For `Scene3D`, `BLOODSHOT_TRACE=auto` (default, or unset) automatically falls
   back from `wgpu` to the CPU path tracer (all `60/60` `BsMatExt` words,
   `Medium3D`/`Vol3D` and analytic `SphereCloud3D`) whenever a scene uses
-  `SphereCloud3D`, active `Medium3D` or active `MatExt`. Explicit
+  `SphereCloud3D`, `matte_group`, `Material3D.masks` other than fuzz, or
+  `Medium3D` beside a plume. The same goes for `Medium3D` in open air
+  (`ior: 1.0`) unless it is in one of up to 8 plain boxes, in a scene without
+  panes, mist or `Air3D`. Explicit
   `BLOODSHOT_TRACE=wgpu` fails with an error instead of dropping them.
 * `project preview` serves BGRA, PNG and JPEG over JSONL, and with
   `--engine metal` (macOS only) short silent pieces of video:
@@ -218,11 +231,12 @@ source target/win/env.sh
   and D3D12 offers a higher-tier adapter. When D3D12 falls back to FXC as the
   only available backend, `Scene3D` falls back to CPU tracing under
   `BLOODSHOT_TRACE=auto` (and fails with a DXC diagnostic under
-  `BLOODSHOT_TRACE=wgpu`). Scenes using `SphereCloud3D`, active `Medium3D` or
-  active `MatExt` likewise fall back to the CPU tracer under
-  `BLOODSHOT_TRACE=auto` (and fail with an error under `BLOODSHOT_TRACE=wgpu`).
+  `BLOODSHOT_TRACE=wgpu`). Scenes using the features listed above likewise fall
+  back to the CPU tracer under `BLOODSHOT_TRACE=auto` (and fail with an error
+  under `BLOODSHOT_TRACE=wgpu`).
   Set `BLOODSHOT_GPU_INFO=1` (any set value) to log the selected
-  adapter and GPU diagnostics to stderr. Hardware ray queries need Vulkan and
+  adapter and GPU diagnostics to stderr, and one `frame:` line for each
+  `Scene3D` frame with the time in each stage. Hardware ray queries need Vulkan and
   `-RayQuery`.
 - **Several graphics cards.** `BLOODSHOT_GPU` chooses one by index, or by part of its
   name or PCI address that no other card has. List them from the checkout or from any film:

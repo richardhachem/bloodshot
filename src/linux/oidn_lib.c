@@ -12,24 +12,12 @@
 static SRWLOCK mutex=SRWLOCK_INIT;
 void bs_oidn_lock(void) { AcquireSRWLockExclusive(&mutex); }
 void bs_oidn_unlock(void) { ReleaseSRWLockExclusive(&mutex); }
-double bs_oidn_ms(void) {
-  LARGE_INTEGER rate,now;
-  QueryPerformanceFrequency(&rate);
-  QueryPerformanceCounter(&now);
-  return 1000.*(double)now.QuadPart/(double)rate.QuadPart;
-}
 #else
 #include <dlfcn.h>
 #include <pthread.h>
-#include <time.h>
 static pthread_mutex_t mutex=PTHREAD_MUTEX_INITIALIZER;
 void bs_oidn_lock(void) { pthread_mutex_lock(&mutex); }
 void bs_oidn_unlock(void) { pthread_mutex_unlock(&mutex); }
-double bs_oidn_ms(void) {
-  struct timespec now;
-  clock_gettime(CLOCK_MONOTONIC,&now);
-  return 1000.*(double)now.tv_sec+1.e-6*(double)now.tv_nsec;
-}
 #endif
 
 static Oidn oidn;
