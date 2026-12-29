@@ -34,7 +34,8 @@ static void measure(void *ptr,unsigned i) {
   for (int j=0;j<4;j++)
     for (int k=0;k<4;k++)
       sum+=u[k]*v[j]*bs_float_from_half(chart->bars[y+j-1][x+k-1]);
-  out[6]=sum; out[7]=0;
+  out[6]=sum;
+  out[7]=pt_comb(c,p,delta,tau,key+97,1);
 }
 const char *pt_chart(const float *c,uint64_t nc,float *out,uint64_t n) {
   if (!c || nc!=CameraWords || !out || !n || n%8 || n>8*65536u) return "invalid Scene3D chart size";

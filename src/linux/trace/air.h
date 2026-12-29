@@ -17,6 +17,10 @@ float pt_density_world(const World *w,V p);
 float pt_comb(const float *c,V origin,V delta,float tau,unsigned seed,unsigned taps);
 float pt_air(const float *c,V p,V d,float length,unsigned seed);
 float pt_air_world(const World *w,V p,V d,float length,unsigned seed);
+// `seen` is for rays from the eye. Others, also those behind glass or a mirror,
+// take fewer steps, with the same mean and slightly more noise.
+float pt_dimming(const float *c,V p,V d,float length,unsigned seed,bool seen);
+float pt_dimming_world(const World *w,V p,V d,float length,unsigned seed,bool seen);
 V pt_fog(const World *w,V origin,V dir,float t_hit,float prior_dist,float prior_op,float *step_op);
 static inline void pt_fog_veil(const World *w,Ray r,float gone,float ahead,float prior_dist,
                                bool seen,V *weight,V *sum,float *fog_op,PtMedia *eye,

@@ -51,8 +51,10 @@ float pt_density(const float *c,V p) {
 float pt_comb(const float *c,V origin,V delta,float tau,unsigned seed,unsigned taps) {
   if (!tau) return 1;
   unsigned order=hash32(seed^0x392c814bu);
-  float ends=pt_density(c,origin+delta)-pt_density(c,origin);
-  float survival=bound(tau*.15f,1.f/64,.1f);
+  // A single step needs no ends, and its remainder is as small as tau squared.
+  bool single=c && taps==1;
+  float ends=single ? 0 : pt_density(c,origin+delta)-pt_density(c,origin);
+  float survival=single ? bound(sq(tau)*.15f,1.f/256,.1f) : bound(tau*.15f,1.f/64,.1f);
   bool correct=uniform(order)<survival;
   V pivot=rgb(0),product=rgb(0),series=rgb(0);
   for (unsigned k=0;;k++) {
@@ -107,7 +109,7 @@ static float rim_integral(const float *c,V p,V delta) {
   }
   return total;
 }
-float pt_air(const float *c,V p,V d,float length,unsigned seed) {
+float pt_dimming(const float *c,V p,V d,float length,unsigned seed,bool seen) {
   Chord chord=pt_chord(c,(Ray){p,d},length);
   float span=chord.end-chord.start;
   if (!(span>0)) return 1;
@@ -116,9 +118,13 @@ float pt_air(const float *c,V p,V d,float length,unsigned seed) {
     if (c[BS_CAM_AIR_BOX_ENABLED]>0 && c[BS_CAM_AIR_BOX_FEATHER]) tau*=rim_integral(c,p+d*chord.start,d*span);
     return expf(-tau);
   }
-  unsigned n=bound(ceilf(lo(span*c[BS_CAM_AIR_FREQUENCY],22*tau*hi(c[BS_CAM_AIR_VARIATION],c[BS_CAM_AIR_BOX_FEATHER]))),2,8);
+  // One step is enough only while little light is lost on the way.
+  float steps=22*tau*hi(c[BS_CAM_AIR_VARIATION],c[BS_CAM_AIR_BOX_FEATHER]);
+  if (!seen) steps/=11;
+  unsigned n=bound(ceilf(lo(span*c[BS_CAM_AIR_FREQUENCY],steps)),!seen && steps<=1 ? 1 : 2,8);
   return pt_comb(c,p+d*chord.start,d*span,tau,seed,n);
 }
+float pt_air(const float *c,V p,V d,float length,unsigned seed) { return pt_dimming(c,p,d,length,seed,true); }
 static V4 loop_phase_weights(float time_s,float loop_hz) {
   float period=1.f/loop_hz;
   float x=time_s*loop_hz;
@@ -175,9 +181,9 @@ static float air_height_mean(float k,float y0,float y1) {
   if (y0<0.f) return s+(1.f-s)*air_exp_above_mean(k,0.f,y1);
   return s*air_exp_above_mean(k,y0,0.f)+(1.f-s);
 }
-float pt_air_world(const World *w,V p,V d,float length,unsigned seed) {
+float pt_dimming_world(const World *w,V p,V d,float length,unsigned seed,bool seen) {
   const float *c=w->c;
-  if (w->air0.z==0.f && w->air1.x==0.f && w->air1.y==0.f) return pt_air(c,p,d,length,seed);
+  if (w->air0.z==0.f && w->air1.x==0.f && w->air1.y==0.f) return pt_dimming(c,p,d,length,seed,seen);
   Chord chord=pt_chord(c,(Ray){p,d},length);
   float span=chord.end-chord.start;
   if (!(span>0)) return 1.f;
@@ -196,6 +202,7 @@ float pt_air_world(const World *w,V p,V d,float length,unsigned seed) {
     sum+=pt_density_world(w,start+d*(span*(((float)i+u)/(float)M)));
   return expf(-hi(0.f,tau*(sum/(float)M)));
 }
+float pt_air_world(const World *w,V p,V d,float length,unsigned seed) { return pt_dimming_world(w,p,d,length,seed,true); }
 
 // A folded puff lives in ellipsoid coordinates. Invert each shear before
 // applying the next one, so the thin threads remain attached to the body.

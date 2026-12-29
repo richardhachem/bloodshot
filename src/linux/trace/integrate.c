@@ -88,8 +88,8 @@ static inline __attribute__((always_inline)) V path(
       pt_lg_add(lg,0u,sum-before);
       if (eye && !depth) eye->volume+=sum-before;
     }
-    if (!simple && !inside && haze(c)) weight*=pt_air_world(w,r.o,r.d,h.t,hash32(n.seed+n.sample*53+key));
     bool first_surf=depth==sheer_skip;
+    if (!simple && !inside && haze(c)) weight*=pt_dimming_world(w,r.o,r.d,h.t,hash32(n.seed+n.sample*53+key),first_surf);
     bool hazy=w->fog0.x>0.f && first_surf;
     if (w->panes || w->mists) {
       V before=sum;

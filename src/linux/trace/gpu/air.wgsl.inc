@@ -42,7 +42,12 @@ fn volumeDensity(p:vec3f,stellar:bool)->f32 {
     var fade=1.;
     if(cam.box.w>0. && cam.extent.w>0.) {fade=rim(p);}
     let q=billow(p*cam.dust.z,cam.dust.w);
-    let f=dot(vec3f(.59,.275,.135),.5+vec3f(relief(q).w,relief(2.71*q).w,relief(6.31*q).w));
+    // One call site: the driver inlines the noise wherever it is named.
+    var f=.5;var wave=1.;var share=.59;
+    for(var o=0u;o<3u;o++) {
+        f+=share*relief(wave*q).w;
+        wave=select(6.31,2.71,o==0u);share=select(.135,.275,o==0u);
+    }
     let smoke=.20+1.40*smoothstep(.26,.73,f)+.42*exp(-abs(f-.49)*24.);
     return fade*mix(1.,smoke,cam.dust.y);
 }
@@ -50,15 +55,24 @@ fn comb(p:vec3f,d:vec3f,depth:f32,seed:u32,taps:u32,stellar:bool)->f32 {
     // Endpoint control for each stratified estimate. Apply the stochastic
     // Taylor remainder on selected paths, not a clamped optical depth.
     let order=hash32(seed^0x392c814bu);
-    let ends=volumeDensity(p+d,stellar)-volumeDensity(p,stellar);
-    let survival=clamp(depth*.15,1./64.,.1);
+    // A single step needs no ends, and its remainder is as small as depth squared.
+    let single=taps==1u;
+    let survival=select(clamp(depth*.15,1./64.,.1),clamp(sq(depth)*.15,1./256.,.1),single);
+    var ends=0.;
     var pivot=vec3f(0);
     var product=vec3f(0);
     var series=vec3f(0);
     for(var k=0u;;k++) {
         let shift=random01(seed+0x9e3779b9u*(k+1u));
-        var sum=(.5-shift)*ends;
-        for(var j=0u;j<taps;j++) {sum+=volumeDensity(p+d*((f32(j)+shift)/f32(taps)),stellar);}
+        // The first round also takes the two ends, in the same loop for one call site.
+        let lead=select(0u,2u,k==0u && !single);
+        var sum=0.;
+        for(var j=0u;j<taps+lead;j++) {
+            let at=select((f32(j-lead)+shift)/f32(taps),f32(j),j<lead);
+            let v=volumeDensity(p+d*at,stellar);
+            if(j<lead) {ends+=select(-v,v,j==1u);} else {sum+=v;}
+        }
+        sum+=(.5-shift)*ends;
         let y=-depth*(sum/f32(taps));
         if(random01(order)>=survival) {return exp(y);}
         if(k<2u) {pivot[k]=y;continue;}
@@ -91,7 +105,10 @@ fn chord(p:vec3f,d:vec3f,dist:f32,thermal:bool)->vec2f {
     }
     return vec2f(start,end-start);
 }
-fn attenuation(p:vec3f,d:vec3f,dist:f32,seed:u32)->f32 {
+fn attenuation(p:vec3f,d:vec3f,dist:f32,seed:u32)->f32 {return dimming(p,d,dist,seed,true);}
+// `seen` is for rays from the eye. Others, also those behind glass or a mirror,
+// take fewer steps, with the same mean and slightly more noise.
+fn dimming(p:vec3f,d:vec3f,dist:f32,seed:u32,seen:bool)->f32 {
     if(!hasAir || cam.air.x+cam.air.y<=0.) {return 1.;}
     let h=chord(p,d,dist,false);
     let start=h.x;let span=h.y;
@@ -101,7 +118,11 @@ fn attenuation(p:vec3f,d:vec3f,dist:f32,seed:u32)->f32 {
         if(cam.box.w>0. && cam.extent.w!=0.) {return exp(-depth*featherIntegral(p+d*start,d*span));}
         return exp(-depth);
     }
-    let n=u32(clamp(ceil(min(span*cam.dust.z,22.*depth*max(cam.dust.y,cam.extent.w))),2.,8.));
+    // One step is enough only while little light is lost on the way.
+    var steps=22.*depth*max(cam.dust.y,cam.extent.w);
+    if(!seen) {steps/=11.;}
+    let least=select(2.,1.,!seen && steps<=1.);
+    let n=u32(clamp(ceil(min(span*cam.dust.z,steps)),least,8.));
     return comb(p+d*start,d*span,depth,seed,n,false);
 }
 

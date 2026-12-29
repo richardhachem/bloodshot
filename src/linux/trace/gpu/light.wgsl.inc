@@ -265,7 +265,7 @@ fn connect(pick:Candidate,scale:f32,time:f32,key:u32,s:Surface,l:Closure)->Split
             flux=diff+spec;
         }
     }
-    vis*=attenuation(pick.p,pick.d,pick.distance,key);
+    vis*=dimming(pick.p,pick.d,pick.distance,key,false);
     if(hasFire) {vis*=soot(ray,pick.distance,time,random01(key+47u));}
     return Split(vis*flux*scale,vis*diff*scale);
 }

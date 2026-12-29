@@ -584,7 +584,7 @@ V pt_connect(const World *w,Candidate pick,float scale,float time,unsigned seed,
       pick.flux=pick.diff+spec;
     }
   }
-  if (haze(w->c) && peak(v)>0) v*=pt_air(w->c,pick.origin,pick.dir,pick.distance,seed);
+  if (haze(w->c) && peak(v)>0) v*=pt_dimming(w->c,pick.origin,pick.dir,pick.distance,seed,false);
   if (w->fire && peak(v)>0) v*=pt_soot(w,pick.origin,pick.dir,pick.distance,time,uniform(seed+47));
   if (diff_out) *diff_out=v*pick.diff*scale;
   return v*pick.flux*scale;
