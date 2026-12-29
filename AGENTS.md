@@ -82,7 +82,9 @@ Bloodshot follows [Blood's normative style guide](https://github.com/anomalyco/b
 3. Inspect `./scripts/bloodshot beats <film>` or `strip <film>` beside your reference before rendering.
    To render selected shuttered frames in one bake, run `./target/<film> --stills <dir> --at f0,f12,...`
    (writes `<dir>/fN.png`; optional `--json`, `--views`, `--negative`).
-4. Run `./scripts/bloodshot render <film>` for 1080p60 only once stills match; check motion and sound.
+4. Before a long render or when a film is slow, run `./scripts/bloodshot cost <film> --json`: seconds per
+   picture, for the film and for each effect, with the setting to change (`cost --help` explains the answer).
+5. Run `./scripts/bloodshot render <film>` for 1080p60 only once stills match; check motion and sound.
 
 ## Cinema craft
 

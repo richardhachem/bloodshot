@@ -34,9 +34,34 @@ pub fn TraceEffect.name(e: TraceEffect) -> str {
 /// What the picture shows in place of the effect.
 pub fn TraceEffect.instead(e: TraceEffect) -> str {
     match e {
-        .Mist => "clear air", .MistPattern => "even mist", .Fog => "clear distance", .Glass => "solid color"
+        .Mist => "clear air", .MistPattern => "even mist", .Fog => "clear distance", .Glass => "solid surfaces, often grey"
         .Wax => "solid surface", .Fur => "no fur", .Fire => "no fire", .Fabric => "plain matte cloth"
         .Lacquer => "no top coat", .Caustics => "plain shadows", .FocusBlur => "everything sharp"
+    }
+}
+
+/// A fixed key for programs that read the answer.
+pub fn TraceEffect.key(e: TraceEffect) -> str {
+    match e {
+        .Mist => "mist", .MistPattern => "mist_pattern", .Fog => "fog", .Glass => "glass", .Wax => "wax", .Fur => "fur"
+        .Fire => "fire", .Fabric => "fabric", .Lacquer => "lacquer", .Caustics => "caustics", .FocusBlur => "focus_blur"
+    }
+}
+
+/// Where a film sets the effect, and the value that turns it off.
+pub fn TraceEffect.setting(e: TraceEffect) -> str {
+    match e {
+        .Mist => "Trace3D.air: Air3D.sigma_s = 0 and sigma_a = 0"
+        .MistPattern => "Trace3D.air: Air3D.variation = 0"
+        .Fog => "Trace3D.fog: Fog.density = 0"
+        .Glass => "Material3D.ior = 0, with base_color for the look"
+        .Wax => "Material3D.subsurface = 0 and sigma_s = 0"
+        .Fur => "leave out the instances with Material3D.fiber = true"
+        .Fire => "leave out the Plume3D"
+        .Fabric => "Material3D.fuzz_weight = 0 and grain = .Standard"
+        .Lacquer => "Material3D.clearcoat = 0"
+        .Caustics => "Trace3D.photons = 0"
+        .FocusBlur => "Camera3D.lens_radius = 0"
     }
 }
 

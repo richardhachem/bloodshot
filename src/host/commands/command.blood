@@ -54,7 +54,7 @@ pub struct FilmCli {
     pub beats: Option<str>
     @cli.Command(long: "warm", help: "Prepare the GPU shaders of every beat, or of the frames in --at, and write no picture")
     pub warm: bool
-    @cli.Command(long: "cost", help: "Measure one picture of each shot, or of the frames in --at, and print what the film and its effects cost")
+    @cli.Command(long: "cost", help: "Render-time budget: draw one picture of each shot (or the frames in --at) with and without each effect, and print seconds per picture, for the film and per effect; --json adds the setting behind each effect")
     pub cost: bool
     @cli.Command(long: "cost-samples", require: "cost", help: "With --cost, count on N light samples per pixel instead of the film's own")
     pub cost_samples: Option<u32>

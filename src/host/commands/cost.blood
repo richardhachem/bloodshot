@@ -1,8 +1,8 @@
 /// `--cost`: what a film costs on this graphics card and what each effect adds, before it is
 /// rendered. One picture of each shot is drawn at few samples and again with one effect at a
 /// time taken out (`TraceTrial`). Time follows the sample count along a straight line, so two
-/// short drawings give the time of the full picture. A shot whose pixels stop early
-/// (`adaptive_error`) has no such line and is drawn in full.
+/// short drawings give the time of a heavy picture. Light pictures, and shots whose pixels
+/// stop early (`adaptive_error`), are drawn in full.
 namespace bloodshot
 
 priv const COST_SHOTS_MAX: u64 = 12
@@ -17,8 +17,16 @@ priv struct CostShot {
 
 @derive(std.Json)
 priv struct EffectCost {
+    /// Fixed key (`TraceEffect.key`).
+    priv key: str
     priv effect: str
+    /// What the picture shows without it.
     priv instead: str
+    /// Where the film sets it, and the value that turns it off.
+    priv setting: str
+    /// False when the saving is too small to tell from chance.
+    priv matters: bool
+    priv saves_percent: f64
     /// Seconds that a picture of this shot saves without the effect.
     priv saves_s: f64
 }
@@ -28,12 +36,17 @@ priv struct ShotCost {
     priv frame: u64
     priv frames: f64
     priv samples: u32
+    /// `fixed_s + sample_s * samples`; `.None` for a shot whose pixels stop early.
+    priv fixed_s: Option<f64>
+    priv sample_s: Option<f64>
     priv picture_s: f64
+    priv shot_s: f64
     priv effects: Vec<EffectCost>
 }
 
 @derive(std.Json)
 priv struct FilmCost {
+    priv ok: bool = true
     priv card: str
     priv width_px: u32
     priv height_px: u32
@@ -41,6 +54,43 @@ priv struct FilmCost {
     /// Drawing time of the whole film, without preparation, sound or video encoding.
     priv film_s: f64
     priv shots: Vec<ShotCost>
+    /// How to read and use the numbers, for a reader that has only this answer.
+    priv notes: Vec<str>
+}
+
+/// Milliseconds of a picture: `fixed + each * samples`, or only `fixed` when time does not
+/// follow the sample count.
+@derive(Copy)
+priv struct CostLine {
+    priv fixed: f64
+    priv each: f64 = 0.0
+}
+
+priv fn CostLine.at(line: CostLine, samples: Option<u32>) -> f64 {
+    line.fixed + line.each * (samples ?? 0u32).to_f64()
+}
+
+/// Below 5 % two drawings differ by chance.
+priv const COST_CHANCE_PERCENT: f64 = 5.0
+
+priv fn effect_cost(e: TraceEffect, all_ms: f64, less_ms: f64) -> EffectCost {
+    let saved = std.num.max<f64>(all_ms - less_ms, 0.0)
+    let percent = if all_ms > 0.0 { 100.0 * saved / all_ms } else { 0.0 }
+    EffectCost {
+        key: e.key(), effect: e.name(), instead: e.instead(), setting: e.setting()
+        matters: percent >= COST_CHANCE_PERCENT, saves_percent: percent, saves_s: saved / 1000.0
+    }
+}
+
+priv fn cost_notes() -> Vec<str> {
+    [
+        "Times are seconds of drawing on this card with nothing else running on it.",
+        "Each effect was taken out alone. Savings overlap, so do not add them up; measure again after a change.",
+        "For other sample counts use picture_s = fixed_s + sample_s * samples (Trace3D.spp). Fewer samples give more grain.",
+        "Not counted: shader preparation (once for each film and card), saving pictures, sound and video encoding.",
+        "Not priced alone: Medium3D clouds and panes. They are in picture_s.",
+        "matters = false means the saving is too small to tell from chance."
+    ]
 }
 
 /// The shots of the film: between its cuts, or between its beats when it declares no cut.
@@ -80,23 +130,38 @@ priv fn cost_read<Rig: Painter>(
     (std.sys.Clock.now() - started).to_f64() / 1.0e6
 }
 
-/// Milliseconds of a full-quality picture without `without`. The first drawing prepares the
+/// The better of two drawings: other work on the computer only ever adds time.
+priv fn cost_best<Rig: Painter>(
+    mut reader: SceneReader, scene: Scene<Rig>, frame: u64, next: u64, blur: BlurConfig, trial: TraceTrial, mut dst: [u8],
+) -> f64 needs { ui.WindowHost, Host, std.sys.Clock } fails { Error } {
+    let a = cost_read(mut reader, scene, next, blur, trial, mut dst)?
+    let b = cost_read(mut reader, scene, frame, blur, trial, mut dst)?
+    std.num.min<f64>(a, b)
+}
+
+/// A picture that takes less than this is drawn in full: its short drawings are lost in chance.
+priv const COST_LIGHT_MS: f64 = 4000.0
+
+/// The cost line of a picture without `without`. The first drawing prepares the
 /// shader and is not counted. Neighbouring frames alternate, so no result can be reused.
 priv fn cost_picture<Rig: Painter>(
     mut reader: SceneReader, scene: Scene<Rig>, frame: u64, next: u64, blur: BlurConfig,
     without: Option<TraceEffect>, full: Option<u32>, mut dst: [u8],
-) -> f64 needs { ui.WindowHost, Host, std.sys.Clock } fails { Error } {
+) -> CostLine needs { ui.WindowHost, Host, std.sys.Clock } fails { Error } {
     let .Some(samples) = full else {
         let _ = cost_read(mut reader, scene, frame, blur, TraceTrial { without }, mut dst)?
-        return cost_read(mut reader, scene, next, blur, TraceTrial { without }, mut dst)?
+        return CostLine { fixed: cost_best(mut reader, scene, frame, next, blur, TraceTrial { without }, mut dst)? }
     }
     let many = std.num.max<u32>(samples / 4u32, 2u32)
     let few = std.num.max<u32>(many / 4u32, 1u32)
     let _ = cost_read(mut reader, scene, frame, blur, TraceTrial { without, samples: .Some(1u32) }, mut dst)?
-    let low = cost_read(mut reader, scene, next, blur, TraceTrial { without, samples: .Some(few) }, mut dst)?
+    let low = cost_best(mut reader, scene, frame, next, blur, TraceTrial { without, samples: .Some(few) }, mut dst)?
     let high = cost_read(mut reader, scene, frame, blur, TraceTrial { without, samples: .Some(many) }, mut dst)?
     let each = std.num.max<f64>((high - low) / (many - few).to_f64(), 0.0)
-    high + each * (samples - many).to_f64()
+    if high + each * (samples - many).to_f64() > COST_LIGHT_MS { return CostLine { fixed: high - each * many.to_f64(), each } }
+    let all = cost_best(mut reader, scene, frame, next, blur, TraceTrial { without, samples: .Some(samples) }, mut dst)?
+    let slope = std.num.max<f64>((all - low) / (samples - few).to_f64(), 0.0)
+    CostLine { fixed: all - slope * samples.to_f64(), each: slope }
 }
 
 priv fn cost_shot<Rig: Painter>(
@@ -111,15 +176,22 @@ priv fn cost_shot<Rig: Painter>(
     let own = plan.stage.scene3d.samples()
     let samples = if own is .Some(_) && asked is .Some(_) { asked } else { own }
     let full: Option<u32> = if plan.stage.scene3d.adapts() || (samples ?? 0u32) < 8u32 { .None } else { samples }
-    let all = cost_picture(mut reader, scene, frame, next, blur, .None, full, mut dst)?
+    let line = cost_picture(mut reader, scene, frame, next, blur, .None, full, mut dst)?
+    let all = line.at(full)
     let effects: Vec<EffectCost> = []
     for e in TRACE_EFFECTS {
         if !plan.stage.scene3d.holds(e) { continue }
         let less = cost_picture(mut reader, scene, frame, next, blur, .Some(e), full, mut dst)?
-        effects.push(EffectCost { effect: e.name(), instead: e.instead(), saves_s: (all - less) / 1000.0 })
+        effects.push(effect_cost(e, all, less.at(full)))
     }
     effects.sort_by_key { e: EffectCost => (-1.0e6 * e.saves_s).to_i64() }
-    ShotCost { frame, frames: shot.frames, samples: samples ?? 0u32, picture_s: all / 1000.0, effects }
+    let straight = full is .Some(_)
+    ShotCost {
+        frame, frames: shot.frames, samples: samples ?? 0u32
+        fixed_s: if straight { Option.Some(line.fixed / 1000.0) } else { Option.None }
+        sample_s: if straight { Option.Some(line.each / 1000.0) } else { Option.None }
+        picture_s: all / 1000.0, shot_s: all / 1000.0 * shot.frames, effects
+    }
 }
 
 priv fn cost_card() -> str needs { Host } {
@@ -141,19 +213,18 @@ priv fn cost_text(film: FilmCost, fps: Fps) -> str {
     for shot in film.shots {
         out.push("\nShot at ${format_timecode(frame_to_ns(shot.frame, fps))}: ${bloodshot.measure.fmt_f(shot.picture_s, 2u32)} s a picture")
         if shot.samples > 0u32 { out.push(", ${shot.samples} samples") }
-        out.push(", ${cost_time(shot.picture_s * shot.frames)} in all\n")
+        out.push(", ${cost_time(shot.shot_s)} in all\n")
         for e in shot.effects {
-            // Below 2 % the two drawings differ by chance.
-            if e.saves_s < 0.02 * shot.picture_s {
+            if !e.matters {
                 out.push("  ${e.effect}: no real cost here\n")
             } else {
-                let part = bloodshot.measure.fmt_f(100.0 * e.saves_s / shot.picture_s, 0u32)
+                let part = bloodshot.measure.fmt_f(e.saves_percent, 0u32)
                 out.push("  ${e.effect}: ${bloodshot.measure.fmt_f(e.saves_s, 2u32)} s, $part % (instead: ${e.instead})\n")
             }
         }
     }
     out.push("\nEach effect is taken out alone, so the savings do not add up exactly. Shader preparation,\n")
-    out.push("sound and video encoding are not included.")
+    out.push("saving pictures, sound and video encoding are not included. --json adds the setting behind each effect.")
     out
 }
 
@@ -183,9 +254,9 @@ priv fn run_cli_cost<Rig: Painter>(scene: Scene<Rig>, spec: CanvasSpec, blur: Bl
     reader.close()
     if problem is .Some(failure) { fail failure }
     let film_s: f64 = 0.0
-    for shot in found { film_s += shot.picture_s * shot.frames }
+    for shot in found { film_s += shot.shot_s }
     let film = FilmCost {
-        card: cost_card(), width_px: spec.width_px.to_u64().to_u32(), height_px: spec.height_px.to_u64().to_u32(), frames: last + 1, film_s, shots: move found
+        card: cost_card(), width_px: spec.width_px.to_u64().to_u32(), height_px: spec.height_px.to_u64().to_u32(), frames: last + 1, film_s, shots: move found, notes: cost_notes()
     }
     println_out(if opts_cli.json { std.json.encode(film) } else { cost_text(film, spec.fps) })?
 }
@@ -214,15 +285,20 @@ test "bloodshot.runner: --cost says what an effect saves and what replaces it" {
     let film = FilmCost {
         card: "Card", width_px: 1920u32, height_px: 1080u32, frames: 120, film_s: 600.0
         shots: [ShotCost {
-            frame: 60, frames: 120.0, samples: 64u32, picture_s: 5.0
-            effects: [
-                EffectCost { effect: "Mist", instead: "clear air", saves_s: 2.5 }
-                EffectCost { effect: "Focus blur", instead: "everything sharp", saves_s: 0.01 }
-            ]
+            frame: 60, frames: 120.0, samples: 64u32, fixed_s: .Some(0.2), sample_s: .Some(0.075), picture_s: 5.0, shot_s: 600.0
+            effects: [effect_cost(.Mist, 5000.0, 2500.0), effect_cost(.FocusBlur, 5000.0, 4990.0)]
         }]
+        notes: cost_notes()
     }
     let text = cost_text(film, Fps(60u32))
     assert text.contains("about 10 min of drawing") && text.contains("5.00 s a picture, 64 samples")
     assert text.contains("Mist: 2.50 s, 50 % (instead: clear air)")
     assert text.contains("Focus blur: no real cost here")
+    // A drawing that happened to be slower saves nothing.
+    let none = effect_cost(.Glass, 1000.0, 1200.0)
+    assert none.saves_s == 0.0 && !none.matters
+    // The JSON stands alone: what to change, and the time at any sample count.
+    let json = std.json.encode(film)
+    assert json.contains("\"ok\":true") && json.contains("\"key\":\"mist\"") && json.contains("Air3D.sigma_s = 0")
+    assert json.contains("\"matters\":false") && json.contains("\"sample_s\":0.075") && json.contains("Not counted:")
 }

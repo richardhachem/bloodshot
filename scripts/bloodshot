@@ -15,6 +15,7 @@
 #   ./scripts/bloodshot daylight <panorama.hdr>
 #   ./scripts/bloodshot strip <example> [out.png] [extra flags...]
 #   ./scripts/bloodshot beats <example> [dir] [extra flags...]
+#   ./scripts/bloodshot cost <example> [--json] [--at f34,f90] [--cost-samples N]
 #   ./scripts/bloodshot proof <example> <out-stem> --at 260,351 --size 800x734 --samples 1
 #   ./scripts/bloodshot render <example> [out.mp4] [extra flags...]
 #   ./scripts/bloodshot package <example> [dir] [--asset PATH]
@@ -343,6 +344,9 @@ case "$cmd" in
   beats)
     run_beats "$@"
     ;;
+  cost)
+    run_cost "$@"
+    ;;
   golden)
     run_golden "$@"
     ;;
@@ -399,6 +403,7 @@ Films (<example> is a short name, whichever folder of src/examples/ holds it)
   ./scripts/bloodshot flow <gauge|strip> [flags]     Read flow PNG plates (JSONL) or movie lines (space-time PNG)
   ./scripts/bloodshot strip <example> [out.png] [--from f34 --to f154]  Labeled contact sheet
   ./scripts/bloodshot beats <example> [dir]       Build if needed + render beat and midpoint 1080p stills
+  ./scripts/bloodshot cost <example> [--json]     Render time budget: seconds per picture, for the film and for each effect
   ./scripts/bloodshot proof <example> <out-stem>  Contact sheet + timings, frame hashes and optional replay
   ./scripts/bloodshot inspect <example> f34       Inspect the frame's layout as JSON
   ./scripts/bloodshot state-diff a.json b.json    Compare two inspection results by track, text and layer
