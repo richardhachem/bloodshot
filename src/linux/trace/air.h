@@ -42,5 +42,6 @@ static inline void pt_fog_miss(const World *w,Ray r,bool hazy,bool terminal,bool
 V pt_mist_trans(const World *w,Ray r,float end,float time,float phase);
 void pt_mist(const World *w,Ray r,float end,float time,Net n,unsigned turn,
              float fog_dist,float fog_op,V *weight,V *sum);
-const char *pt_shafts(Exposure *e);
+const char *pt_shafts(Scene *s,Exposure *e);
+bool pt_shafts_gpu(Scene *s,Exposure *e);
 #pragma GCC visibility pop

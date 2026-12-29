@@ -141,6 +141,8 @@ blood run tools/linux_proof.blood
   (`ior: 1.0`) unless it is in one of up to 8 plain boxes, in a scene without
   panes, mist or `Air3D`. Explicit
   `BLOODSHOT_TRACE=wgpu` fails with an error instead of dropping them.
+  Light shafts (`Air3D` with lamps) follow on the GPU that traced the frame; a
+  render of only a part of the frame computes them on the CPU.
 * `project preview` serves BGRA, PNG and JPEG over JSONL, and with
   `--engine metal` (macOS only) short silent pieces of video:
   `{"at":120,"frames":30,"out":"piece.mp4"}` writes fragmented 10-bit HEVC that

@@ -702,7 +702,7 @@ const char *pt_render(Scene *s,unsigned w,unsigned h,const float *backdrop,float
   if (e.caught && (error=pt_catch_film(&e,filter_here ? (unsigned)c[BS_CAM_DENOISE_PASSES] : 0u))) goto done;
   if ((error=pt_photons(&e))) goto done;
   bs_stage(BsStageFilter);
-  if ((error=pt_shafts(&e))) goto done;
+  if ((error=pt_shafts(s,&e))) goto done;
   bs_stage(BsStageShafts);
   if ((aov.mask&(PtAovMedia|PtAovMatte|PtAovLightGroups)) && (error=pt_aov_write(&aov,PtAovMedia|PtAovMatte|PtAovLightGroups,&e,tick))) goto done;
   if (s->reveal.mode) pt_reveal_apply(&e,&s->reveal);

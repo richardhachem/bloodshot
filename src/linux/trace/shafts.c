@@ -143,6 +143,8 @@ static void shoot(void *ptr,unsigned row_idx) {
   Fog *f=ptr;
   unsigned y=f->vy0+row_idx;
   const World *w=f->e->world;
+  // Soft cutouts draw from the bits of each ray, and not from the last path here.
+  if (w->alpha) pt_set_coverage_key(0);
   for (unsigned x=f->vx0;x<f->vx1;x++) {
     unsigned i=y*f->w+x;
     Ray r={f->lens.eye,unit(axis_ray(f->lens,x*2+.5f,y*2+.5f,f->e->width,f->e->height))};
@@ -159,6 +161,7 @@ static void composite(void *ptr,unsigned row_idx) {
   Exposure *e=f->e;
   unsigned y=e->roi_y+row_idx;
   const float *c=e->world->c;
+  if (e->world->alpha) pt_set_coverage_key(0);
   for (unsigned x=e->roi_x;x<e->roi_x+e->roi_w;x++) {
     V sum=rgb(0);
     float mass=0;
@@ -187,13 +190,16 @@ static void composite(void *ptr,unsigned row_idx) {
     if (e->media) e->media[y*e->width+x].volume+=add;
   }
 }
-const char *pt_shafts(Exposure *e) {
-  const World *w=e->world;
-  if (!w->c[BS_CAM_AIR_SIGMA_S]) return NULL;
+bool pt_has_shafts(const World *w) {
   bool active=false;
-  for (unsigned j=0;j<w->light_count;j++)
-    active|=w->objects[w->lights[j]].m.lamp.x>0;
-  if (!active) return NULL;
+  if (w->c[BS_CAM_AIR_SIGMA_S])
+    for (unsigned j=0;j<w->light_count;j++)
+      active|=w->objects[w->lights[j]].m.lamp.x>0;
+  return active;
+}
+const char *pt_shafts(Scene *s,Exposure *e) {
+  const World *w=e->world;
+  if (!pt_has_shafts(w) || pt_shafts_gpu(s,e)) return NULL;
   Fog fog={.e=e,.lens=pt_lens(w->c,.5f),.w=(e->width+1)/2,.h=(e->height+1)/2};
   fog.vx0=e->roi_x/2; fog.vy0=e->roi_y/2;
   fog.vx1=(e->roi_x+e->roi_w+1)/2; if (fog.vx1>fog.w) fog.vx1=fog.w;

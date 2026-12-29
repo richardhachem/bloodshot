@@ -209,6 +209,8 @@ V pt_visibility(const World *w,V p,V d,float length,float time);
 V pt_direct(const World *w,const Surface *s,const Lobes *l,float time,Net n,unsigned depth,bool last,
             V *diff_out,unsigned *group_out);
 const char *pt_photons(Exposure *exp);
+// Whether any lamp lights the air.
+bool pt_has_shafts(const World *w);
 void pt_filter(const Exposure *exp,V4 *temp);
 void pt_reveal_apply(const Exposure *exp,const PtReveal *rev);
 bool pt_filter_gpu(const Exposure *exp,V4 *temp);
