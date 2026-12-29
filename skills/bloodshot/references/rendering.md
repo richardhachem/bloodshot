@@ -2,6 +2,25 @@
 
 Measure a bright edge, a quiet shadow and the fastest move. Keep one fixed-budget reference. Compare the same frame and a short run of adjacent frames. A clean still can hide crawling noise.
 
+## Ask what the film costs
+
+`--cost` measures a film before you render it. It draws one picture of each shot at few samples, then again with one effect at a time taken out, and works out the time of the full picture.
+
+```sh
+./target/<film> --size 1920x1080 --scale 1 --cost
+./target/<film> --size 1920x1080 --scale 1 --cost --at f120 --cost-samples 64 --json
+```
+
+It prints the drawing time of the film, the time of a picture in each shot, and what the picture saves without each effect, with what you would see instead. A shot lies between two cuts, or between two beats when the film has no cuts; `--at` picks frames instead. `--cost-samples 8..1024` answers "and at this many samples?".
+
+With `--json`, every effect also has a fixed `key`, `matters` (false when the saving is lost in chance) and `setting`, the field to change in the film. The time at another sample count is `fixed_s + sample_s * samples`, so one run answers every count. To meet a budget, change the setting with the largest `saves_s` that the picture can lose, measure again, then compare stills.
+
+- Savings below 5 % are not reported as a cost: two runs differ that much by chance. Films that draw in under a second a picture vary by about 10 %.
+- The answer holds for the card it ran on (`BLOODSHOT_GPU`), with nothing else running on that card.
+- Each effect is taken out alone, so the savings do not add up exactly.
+- Shader preparation, saving pictures, sound and video encoding are not included. Clouds in a bounded volume (`Medium3D`) and panes are counted in the picture but not priced on their own.
+- A shot with `adaptive_error` is drawn at its full sample count, so it takes longer to measure.
+
 ## Change one cost at a time
 
 After [installing Celadon](first-film.md#lesson-2-turn-a-rim-into-a-volume--scene3d), try these MetalRT exposures. Each environment assignment affects just that command.

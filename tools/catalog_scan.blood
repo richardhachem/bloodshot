@@ -503,6 +503,13 @@ priv fn build_catalog(root: str, schema_override: Option<str>) -> Index
         r.commands = .Some(["./scripts/bloodshot frame copper_relay f90 target/still.png"])
         add_recipe(mut idx, move r)
     }
+    if get_idx(idx, "bloodshot cost").is_some() && idx.films.contains_str("copper_relay") {
+        let r = Entry { kind: "recipe", name: "Find what makes a render slow", source: entry_src(idx, "bloodshot cost"),
+            summary: "Measure what each effect costs: seconds of render time per picture for mist, glass, fur, fire, fabric and other effects. Names the setting to change to make a film faster and fit a budget." }
+        r.steps = .Some(["bloodshot cost"])
+        r.commands = .Some(["./scripts/bloodshot cost --help", "./scripts/bloodshot cost copper_relay --json"])
+        add_recipe(mut idx, move r)
+    }
     for (title, sum, keys) in RECIPES {
         let names: Vec<str> = []
         let ok = for k in keys.split_whitespace() {

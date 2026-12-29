@@ -1,0 +1,239 @@
+/// Cost trials: the same exposure with one effect taken out, or with fewer samples, so that
+/// `--cost` can say what each effect adds to a frame. A film never sees a trial: the evaluator
+/// edits the packed `Scene3D` after the film has drawn it.
+namespace bloodshot
+
+/// An effect that a trial can take out of a traced shot.
+@derive(Copy, Eq)
+pub enum TraceEffect {
+    Mist
+    MistPattern
+    Fog
+    Glass
+    Wax
+    Fur
+    Fire
+    Fabric
+    Lacquer
+    Caustics
+    FocusBlur
+}
+
+pub const TRACE_EFFECTS: [TraceEffect; 11] = [
+    .Mist, .MistPattern, .Fog, .Glass, .Wax, .Fur, .Fire, .Fabric, .Lacquer, .Caustics, .FocusBlur
+]
+
+pub fn TraceEffect.name(e: TraceEffect) -> str {
+    match e {
+        .Mist => "Mist", .MistPattern => "Patches in the mist", .Fog => "Distance fog", .Glass => "Glass and liquids"
+        .Wax => "Wax, skin and jelly", .Fur => "Fur and hair", .Fire => "Fire and smoke", .Fabric => "Fabric fuzz and weave"
+        .Lacquer => "Lacquer", .Caustics => "Focused light", .FocusBlur => "Focus blur"
+    }
+}
+
+/// What the picture shows in place of the effect.
+pub fn TraceEffect.instead(e: TraceEffect) -> str {
+    match e {
+        .Mist => "clear air", .MistPattern => "even mist", .Fog => "clear distance", .Glass => "solid surfaces, often grey"
+        .Wax => "solid surface", .Fur => "no fur", .Fire => "no fire", .Fabric => "plain matte cloth"
+        .Lacquer => "no top coat", .Caustics => "plain shadows", .FocusBlur => "everything sharp"
+    }
+}
+
+/// A fixed key for programs that read the answer.
+pub fn TraceEffect.key(e: TraceEffect) -> str {
+    match e {
+        .Mist => "mist", .MistPattern => "mist_pattern", .Fog => "fog", .Glass => "glass", .Wax => "wax", .Fur => "fur"
+        .Fire => "fire", .Fabric => "fabric", .Lacquer => "lacquer", .Caustics => "caustics", .FocusBlur => "focus_blur"
+    }
+}
+
+/// Where a film sets the effect, and the value that turns it off.
+pub fn TraceEffect.setting(e: TraceEffect) -> str {
+    match e {
+        .Mist => "Trace3D.air: Air3D.sigma_s = 0 and sigma_a = 0"
+        .MistPattern => "Trace3D.air: Air3D.variation = 0"
+        .Fog => "Trace3D.fog: Fog.density = 0"
+        .Glass => "Material3D.ior = 0, with base_color for the look"
+        .Wax => "Material3D.subsurface = 0 and sigma_s = 0"
+        .Fur => "leave out the instances with Material3D.fiber = true"
+        .Fire => "leave out the Plume3D"
+        .Fabric => "Material3D.fuzz_weight = 0 and grain = .Standard"
+        .Lacquer => "Material3D.clearcoat = 0"
+        .Caustics => "Trace3D.photons = 0"
+        .FocusBlur => "Camera3D.lens_radius = 0"
+    }
+}
+
+/// Changes the evaluator makes to a traced exposure. The default changes nothing.
+@derive(Copy)
+pub struct TraceTrial {
+    pub without: Option<TraceEffect> = .None
+    /// Light samples per pixel in place of the film's own.
+    pub samples: Option<u32> = .None
+}
+
+priv const CAM_LENS_RADIUS: u64 = 11
+priv const CAM_SPP: u64 = 12
+priv const CAM_OPAQUE_SPP: u64 = 18
+priv const CAM_MIN_SPP: u64 = 19
+priv const CAM_ADAPTIVE_ERROR: u64 = 22
+priv const CAM_AIR_SIGMA_S: u64 = 28
+priv const CAM_AIR_SIGMA_A: u64 = 29
+priv const CAM_AIR_VARIATION: u64 = 33
+priv const CAM_PHOTONS: u64 = 42
+priv const INST_RELIEF: u64 = INST_CTL + 3
+priv const INST_SUBSURFACE: u64 = INST_CLOSE + 11
+priv const RELIEF_FIBER: f32 = 6.0
+
+/// Light samples per pixel of the current exposure; `.None` when nothing is traced.
+pub fn Scene3D.samples(s: Scene3D) -> Option<u32> {
+    if s.params.len() < CAM_WORDS { return .None }
+    .Some(s.params[CAM_SPP].to_u32())
+}
+
+/// True when pixels may stop early, so time does not follow the sample count.
+pub fn Scene3D.adapts(s: Scene3D) -> bool {
+    s.params.len() >= CAM_WORDS && s.params[CAM_ADAPTIVE_ERROR] > 0.0
+}
+
+priv fn is_glass(p: Vec<f32>, at: u64) -> bool {
+    p[at + INST_KIND] == DRAW_KIND_INSTANCE && p[at + INST_IOR] > 1.0
+}
+
+priv fn is_wax(p: Vec<f32>, at: u64) -> bool {
+    p[at + INST_KIND] == DRAW_KIND_INSTANCE && (p[at + INST_SUBSURFACE] > 0.0 || p[at + INST_MEDIA] > 0.0
+        || p[at + INST_MEDIA + 1] > 0.0 || p[at + INST_MEDIA + 2] > 0.0)
+}
+
+priv fn is_fabric(p: Vec<f32>, at: u64) -> bool {
+    // Knit and the four weaves are reliefs 8 to 12.
+    p[at + INST_KIND] == DRAW_KIND_INSTANCE && (p[at + INST_FUZZ + 3] > 0.0 || p[at + INST_RELIEF] >= 8.0)
+}
+
+/// Whether draw record `at` carries effect `e`.
+priv fn draw_holds(p: Vec<f32>, at: u64, e: TraceEffect) -> bool {
+    let kind = p[at + INST_KIND]
+    match e {
+        .Fog => kind == DRAW_KIND_FOG && p[at + INST_CTL] > 0.0
+        .Glass => is_glass(p, at)
+        .Wax => is_wax(p, at)
+        .Fur => kind == DRAW_KIND_INSTANCE && p[at + INST_RELIEF] == RELIEF_FIBER
+        .Fire => kind == DRAW_KIND_PLUME
+        .Fabric => is_fabric(p, at)
+        .Lacquer => kind == DRAW_KIND_INSTANCE && p[at + INST_CLEARCOAT] > 0.0
+        .Mist | .MistPattern | .Caustics | .FocusBlur => false
+    }
+}
+
+/// Whether the current exposure uses `e`, so that a trial without it would differ.
+pub fn Scene3D.holds(s: Scene3D, e: TraceEffect) -> bool {
+    if s.params.len() < CAM_WORDS { return false }
+    let air = s.params[CAM_AIR_SIGMA_S] > 0.0 || s.params[CAM_AIR_SIGMA_A] > 0.0
+    match e {
+        .Mist => air
+        .MistPattern => air && s.params[CAM_AIR_VARIATION] > 0.0
+        .Caustics => s.params[CAM_PHOTONS] > 0.0
+        .FocusBlur => s.params[CAM_LENS_RADIUS] > 0.0
+        _ => {
+            for j in 0..(s.params.len() - CAM_WORDS) / INST_WORDS {
+                if draw_holds(s.params, CAM_WORDS + j * INST_WORDS, e) { return true }
+            }
+            false
+        }
+    }
+}
+
+/// Takes `drop`'s draw records out and keeps each remaining draw's material extension.
+priv fn drop_draws(mut s: Scene3D, drop: TraceEffect) {
+    let count = (s.params.len() - CAM_WORDS) / INST_WORDS
+    let exts = s.mat_exts.ext_of_draw.len()
+    let kept = 0u64
+    for j in 0..count {
+        let from = CAM_WORDS + j * INST_WORDS
+        if draw_holds(s.params, from, drop) { continue }
+        if kept != j {
+            let to = CAM_WORDS + kept * INST_WORDS
+            for k in 0..INST_WORDS { s.params[to + k] = s.params[from + k] }
+            if kept < exts { s.mat_exts.ext_of_draw[kept] = if j < exts { s.mat_exts.ext_of_draw[j] } else { 0u32 } }
+        }
+        kept += 1
+    }
+    // Sphere clouds park their extensions after the draws.
+    let out = kept
+    for j in count..exts {
+        s.mat_exts.ext_of_draw[out] = s.mat_exts.ext_of_draw[j]
+        out += 1
+    }
+    if out < exts { s.mat_exts.ext_of_draw.truncate(out) }
+    s.params.truncate(CAM_WORDS + kept * INST_WORDS)
+    s.name_spans.clear()
+    s.name_bytes.clear()
+}
+
+priv fn plain_draw(mut p: Vec<f32>, at: u64, e: TraceEffect) {
+    match e {
+        .Fog => { p[at + INST_CTL] = 0.0 }
+        .Glass => {
+            p[at + INST_IOR] = 1.0
+            for k in 0..3 { p[at + INST_SIGMA_A + k] = 0.0; p[at + INST_SCATTER + k] = 0.0 }
+            p[at + INST_CTL + 5] = 0.0
+            p[at + INST_THIN_THICKNESS] = 0.0
+            // Dispersion, and the scattering peak unless an alpha cutoff lies there.
+            p[at + INST_ALPHA_CUTOFF - 1] = 0.0
+            if std.f32.abs(p[at + INST_NORMAL_Y_SIGN]) == 1.0 { p[at + INST_ALPHA_CUTOFF] = 0.0 }
+            let tag = p[at + INST_ORIGIN + 3].to_u32()
+            let bit = INST_TRANSPARENT_SHADOWS_BIT.to_u32()
+            if tag / bit % 2u32 == 1u32 { p[at + INST_ORIGIN + 3] = (tag - bit).to_f32() }
+        }
+        .Wax => {
+            p[at + INST_SUBSURFACE] = 0.0
+            for k in 0..3 { p[at + INST_MEDIA + k] = 0.0 }
+            if p[at + INST_DIFFUSE_TRANSMISSION] < 0.0 { p[at + INST_DIFFUSE_TRANSMISSION] = 0.0 }
+        }
+        .Fabric => {
+            p[at + INST_FUZZ + 3] = 0.0
+            if p[at + INST_RELIEF] >= 8.0 { p[at + INST_RELIEF] = 0.0 }
+        }
+        .Lacquer => { p[at + INST_CLEARCOAT] = 0.0 }
+        _ => {}
+    }
+}
+
+/// Takes effect `e` out of the packed exposure.
+priv fn Scene3D.strip(mut s: Scene3D, e: TraceEffect) {
+    match e {
+        .Mist => {
+            s.params[CAM_AIR_SIGMA_S] = 0.0
+            s.params[CAM_AIR_SIGMA_A] = 0.0
+            s.params[CAM_AIR_VARIATION] = 0.0
+        }
+        .MistPattern => { s.params[CAM_AIR_VARIATION] = 0.0 }
+        .Caustics => { s.params[CAM_PHOTONS] = 0.0; s.sun_caustics = false }
+        .FocusBlur => {
+            s.params[CAM_LENS_RADIUS] = 0.0
+            s.params[CAM_CLOSE_LENS_RADIUS] = 0.0
+        }
+        .Fur | .Fire => drop_draws(mut s, e)
+        _ => {
+            for j in 0..(s.params.len() - CAM_WORDS) / INST_WORDS {
+                let at = CAM_WORDS + j * INST_WORDS
+                if draw_holds(s.params, at, e) { plain_draw(mut s.params, at, e) }
+            }
+        }
+    }
+}
+
+/// Applies `s.trial` to the exposure the film has just drawn.
+pub fn Scene3D.apply_trial(mut s: Scene3D) {
+    if s.params.len() < CAM_WORDS { return }
+    let trial = s.trial
+    if trial.without is .Some(e) { s.strip(e) }
+    if trial.samples is .Some(n) {
+        let cap = n.to_f32()
+        s.params[CAM_SPP] = cap
+        for slot in [CAM_OPAQUE_SPP, CAM_MIN_SPP] {
+            if s.params[slot] > cap { s.params[slot] = cap }
+        }
+    }
+}

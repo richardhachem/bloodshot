@@ -1,0 +1,60 @@
+/// `TraceTrial`: each effect can be found in a packed exposure and taken out of it, and what
+/// else the exposure holds stays as the film wrote it.
+namespace bloodshot
+
+priv fn trial_scene(trial: TraceTrial) -> Scene3D {
+    let s = Scene3D { trial }
+    s.begin(Camera3D { eye: v3(0.0, 1.0, 5.0), target: v3(0.0, 0.0, 0.0), fov_y_deg: 40.0, focus_distance: 5.0, lens_radius: 0.1 }, Trace3D {
+        spp: 64u32, opaque_spp: 32u32, photons: 1000u32
+        air: Air3D { sigma_s: 0.1, variation: 0.5, ..Air3D {} }, fog: Fog { density: 0.02, ..Fog {} }
+    })
+    let ball = MeshId { index: 0u32 }
+    s.instance(ball, Transform3D {}, Material3D { fiber: true })
+    s.instance(ball, Transform3D {}, Material3D { ior: 1.5, transmission: 1.0, sigma_a: v3(0.1, 0.2, 0.3), transparent_shadows: true })
+    s.instance(ball, Transform3D {}, Material3D { subsurface: 0.5, clearcoat: 0.4, matte_group: 3u8 })
+    s.instance(ball, Transform3D {}, Material3D { fuzz_weight: 0.6, grain: .Knit })
+    s
+}
+
+test "bloodshot.scene3d: a trial takes out the one effect it names" {
+    let full = trial_scene(TraceTrial {})
+    for e in TRACE_EFFECTS {
+        if e == .Fire { continue }
+        assert full.holds(e)
+        let s = trial_scene(TraceTrial { without: .Some(e) })
+        s.apply_trial()
+        assert !s.holds(e)
+        for other in TRACE_EFFECTS {
+            // The pattern is a part of the mist.
+            if other == e || other == .Fire || (e == .Mist && other == .MistPattern) { continue }
+            assert s.holds(other)
+        }
+    }
+}
+
+test "bloodshot.scene3d: a dropped draw leaves the others and their extensions in step" {
+    let full = trial_scene(TraceTrial {})
+    let s = trial_scene(TraceTrial { without: .Some(.Fur) })
+    s.apply_trial()
+    assert s.params.len() + INST_WORDS == full.params.len()
+    assert full.mat_exts.ext_of_draw.len() == 4u64 && full.mat_exts.ext_of_draw[3] == 1u32
+    assert s.mat_exts.ext_of_draw[2] == 1u32
+    for j in 3..s.mat_exts.ext_of_draw.len() { assert s.mat_exts.ext_of_draw[j] == 0u32 }
+    // Record 0 is the fog, record 1 was the fur.
+    for k in 0..INST_WORDS { assert s.params[CAM_WORDS + k] == full.params[CAM_WORDS + k] }
+    for k in CAM_WORDS + INST_WORDS..s.params.len() { assert s.params[k] == full.params[k + INST_WORDS] }
+}
+
+test "bloodshot.scene3d: a trial sets the sample count, and the default trial changes nothing" {
+    let few = trial_scene(TraceTrial { samples: .Some(4u32) })
+    few.apply_trial()
+    assert few.samples() is .Some(4u32) && few.params[CAM_OPAQUE_SPP] == 4.0
+    let same = trial_scene(TraceTrial {})
+    same.apply_trial()
+    let full = trial_scene(TraceTrial {})
+    assert same.params.len() == full.params.len()
+    for k in 0..same.params.len() { assert same.params[k] == full.params[k] }
+    let flat = Scene3D { trial: TraceTrial { without: .Some(.Glass), samples: .Some(4u32) } }
+    flat.apply_trial()
+    assert flat.params.is_empty() && flat.samples() is .None && !flat.holds(.Glass)
+}

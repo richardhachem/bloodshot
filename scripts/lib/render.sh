@@ -221,6 +221,40 @@ run_beats() {
   run_film --beats "$dir" "$@"
 }
 
+run_cost() {
+  case "${1:-}" in
+    ""|--help|-h)
+      cat <<'USAGE'
+usage: bloodshot cost <film> [--json] [--at f34,f90] [--cost-samples 8..1024] [--size WxH] [--set NAME=VALUE]
+
+Says what a film will cost to render on this graphics card, before rendering it.
+Draws one picture of each shot at few samples, then again without each effect.
+Writes no files. Takes 1 to 2 minutes a shot at 1080p; --at f60 measures one picture.
+
+Prints   the drawing time of the film, seconds per picture in each shot, and what each
+         effect adds: mist, fog, glass, wax, fur, fire, fabric, lacquer, focused light, focus blur.
+--json   One object: film_s, shots[].picture_s, .fixed_s, .sample_s, .effects[] (key, saves_s,
+         saves_percent, matters, instead, setting), notes[]. "setting" names the field to change in
+         the film. Time at N samples = fixed_s + sample_s * N.
+Default  1920x1080. BLOODSHOT_GPU picks the card (bloodshot gpus lists them).
+
+Working to a budget: measure, change the setting with the largest saves_s that the picture can
+lose, measure again (savings overlap), then compare stills with: bloodshot beats <film>
+USAGE
+      [[ -n "${1:-}" ]] && exit 0
+      exit 2
+      ;;
+  esac
+  ex="$1"
+  shift
+  build_if_needed "$ex"
+  sized=(--size 1920x1080 --scale 1)
+  for arg in "$@"; do
+    case "$arg" in --size|--size=*|--scale|--scale=*) sized=() ;; esac
+  done
+  run_film --cost ${sized[@]+"${sized[@]}"} "$@"
+}
+
 cleanup_golden() {
   if [[ -d "$scratch/pkg" ]]; then
     chmod -R u+w "$scratch/pkg"
