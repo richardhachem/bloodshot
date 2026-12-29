@@ -300,8 +300,8 @@ priv fn probe_env_json() -> str {
             desc: "Subset of albedo,normal,roughness,depth,diffuse,specular,id,volume,sky,transmittance,matte,group0..group7 (or light_groups shorthand; MetalRT).",
         }),
         probe_env_item(ProbeEnvItem {
-            name: "BLOODSHOT_DENOISE", values: "oidn", def_val: "unset", scope: "pathtrace",
-            desc: "Enables opt-in GPU OpenImageDenoise 2.x Metal backend when set to oidn.",
+            name: "BLOODSHOT_DENOISE", values: "oidn|auto", def_val: "unset", scope: "pathtrace",
+            desc: "oidn cleans plates with Open Image Denoise 2.x on the GPU and fails without it; auto (Linux, Windows) then keeps the built-in filter.",
         }),
         probe_env_item(ProbeEnvItem {
             name: "BLOODSHOT_TRACE_DETAIL", values: "1|2", def_val: "1", scope: "pathtrace",
@@ -317,7 +317,7 @@ priv fn probe_env_json() -> str {
         }),
         probe_env_item(ProbeEnvItem {
             name: "BLOODSHOT_DENOISE_AUX", values: "auto|clean|prefilter|noisy", def_val: "auto", scope: "pathtrace",
-            desc: "OIDN albedo/normal auxiliary guide mode; auto prefilters while a lit Medium3D is in the scene.",
+            desc: "OIDN albedo/normal auxiliary guide mode; auto prefilters on Linux and Windows, and on macOS while a lit Medium3D is in the scene.",
         }),
         probe_env_item(ProbeEnvItem {
             name: "BLOODSHOT_DENOISE_F32", values: "1", def_val: "0", scope: "pathtrace",
@@ -325,7 +325,15 @@ priv fn probe_env_json() -> str {
         }),
         probe_env_item(ProbeEnvItem {
             name: "BLOODSHOT_OIDN_LIB", values: "file path", def_val: "auto-search", scope: "pathtrace",
-            desc: "Explicit path to libOpenImageDenoise.dylib.",
+            desc: "Explicit path to libOpenImageDenoise.dylib, libOpenImageDenoise.so or OpenImageDenoise.dll.",
+        }),
+        probe_env_item(ProbeEnvItem {
+            name: "BLOODSHOT_OIDN_DEVICE", values: "auto|cuda|cpu", def_val: "auto", scope: "linux,windows",
+            desc: "Where Open Image Denoise runs: the NVIDIA card that traces, else the CPU (auto), or only one of them.",
+        }),
+        probe_env_item(ProbeEnvItem {
+            name: "BLOODSHOT_OIDN_THREADS", values: "count", def_val: "unset", scope: "linux,windows",
+            desc: "CPU threads for Open Image Denoise on its CPU device.",
         }),
         probe_env_item(ProbeEnvItem {
             name: "BLOODSHOT_NO_CACHE", values: "non-empty != 0", def_val: "0", scope: "cache",
