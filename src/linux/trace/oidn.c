@@ -134,7 +134,8 @@ static void pack(void *ptr,unsigned y) {
     put(c->plane[Normal]+to,g->normal,-1,1);
   }
 }
-// The film's alpha stays what the samples measured, and a pixel that no sample hit stays empty.
+// The film's alpha stays what the samples measured. Where it lets light through, the light stays too:
+// the two are noisy together, and clean light over a noisy alpha looks worse than neither cleaned.
 static void unpack(void *ptr,unsigned y) {
   const Copy *c=ptr;
   const Exposure *e=c->e;
@@ -142,7 +143,7 @@ static void unpack(void *ptr,unsigned y) {
   for (unsigned x=0;x<e->roi_w;x++,at++,from+=3) {
     V4 out=e->output[at];
     if (e->has_glossy) out+=e->glossy[at];
-    if (!e->film || e->film[at].hit>0) put((float *)&out,load3(c->plane[Color]+from),0,65000);
+    if (!e->film || !(e->film[at].clear>0)) put((float *)&out,load3(c->plane[Color]+from),0,65000);
     e->output[at]=out;
   }
 }
