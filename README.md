@@ -1,7 +1,7 @@
 # Bloodshot: unofficial Windows RTX fork
 
 > [!IMPORTANT]
-> **This is not the official Bloodshot.** It is a personal fork by Richard Hachem. It is not made, supported or
+> **This is not the official Bloodshot.** It is a personal fork by [Richard Hachem](https://github.com/richardhachem). It is not made, supported or
 > endorsed by Anomaly, who make Bloodshot and deserve the credit for it.
 >
 > - **Looking for the official version?** Go to [anomalyco/bloodshot](https://github.com/anomalyco/bloodshot).

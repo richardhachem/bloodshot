@@ -28,12 +28,13 @@ extern uint64_t blood_linux_image(uint64_t, uint64_t, const uint8_t *, uint64_t,
 #endif
 #include "../gpu/color_transfer_abi.h"
 #include "../take_ipc.h"
+#include "video_color.h"
 extern uint64_t bloodshot_canvas_4x_image(uint64_t, uint32_t,
                                              const uint8_t *, uint64_t,
                                              uint32_t, uint32_t);
 enum { SLOTS = 32, MAX_PICTURES = 1 << 24 };
 typedef struct {
-  int64_t pts;
+  int64_t pts, seek_ts;
   uint64_t ns;
 } Stamp;
 typedef struct {
@@ -48,7 +49,7 @@ typedef struct {
   AVFrame *frame;
   AVPacket *packet;
   struct SwsContext *convert;
-  bool drain, inter, reversing;
+  bool drain, inter, reversing, bad_trc;
   Stamp *index;
   uint8_t *pixels;
   int64_t last, seen;
@@ -139,7 +140,7 @@ static bool open_take(Movie *m, const char *path, uint64_t *meta) {
   m->index = calloc(m->count, sizeof(*m->index));
   if (!m->index) return false;
   for (unsigned i=0;i<m->count;i++)
-    m->index[i] = (Stamp){i, i*UINT64_C(1000000000)/meta[2]};
+    m->index[i] = (Stamp){.pts = i, .seek_ts = i, .ns = i*UINT64_C(1000000000)/meta[2]};
   return true;
 }
 
@@ -185,16 +186,24 @@ static int64_t rate_step_ticks(AVRational rate, AVRational tb) {
 }
 
 // FFmpeg's MOV demuxer derives s->duration from DTS (stts), which can lag the
-// final PTS when a VFR stream with B-frames ends on a wide step. Keep
-// s->duration verbatim whenever it already clears the last visible frame;
-// otherwise derive the presentation end from the last frame's packet duration
-// (falling back to single-stream container duration, previous step, or stream
-// frame rate only when the packet duration is unknown).
+// final PTS when a VFR stream with B-frames ends on a wide step. On fragmented
+// files with sidx, it also sets s->duration to earliest_presentation_time plus
+// subsegment durations, leaving a positive initial PTS in the duration after
+// open_movie rebases timestamps to index[0].pts. Keep s->duration verbatim when
+// it clears the last visible frame (and, for fragmented streams starting above
+// PTS 0, does not exceed the rebased packet presentation end); otherwise derive
+// the presentation end from the last frame's packet duration (falling back to
+// single-stream container duration, previous step, or stream frame rate only
+// when the packet duration is unknown).
 static bool resolve_duration(const Movie *m, const AVStream *s,
-                             int64_t last_pkt_dur, int64_t *dur_ticks,
-                             uint64_t *dur_ns) {
+                             int64_t last_pkt_dur, bool fragmented,
+                             int64_t *dur_ticks, uint64_t *dur_ns) {
   uint64_t last_ns = m->index[m->count - 1].ns;
-  if (s->duration > 0) {
+  int64_t last_span = m->index[m->count - 1].pts - m->index[0].pts;
+  bool sidx_shifted = fragmented && m->index[0].pts > 0 && last_pkt_dur > 0 &&
+                      last_pkt_dur <= INT64_MAX - last_span &&
+                      s->duration > last_span + last_pkt_dur;
+  if (s->duration > 0 && !sidx_shifted) {
     uint64_t ns = 0;
     if (!ticks_to_ns(s->duration, s->time_base, &ns))
       return false;
@@ -204,7 +213,6 @@ static bool resolve_duration(const Movie *m, const AVStream *s,
       return true;
     }
   }
-  int64_t last_span = m->index[m->count - 1].pts - m->index[0].pts;
   int64_t tail = last_pkt_dur > 0 ? last_pkt_dur : 0;
   if (tail <= 0 && m->input->nb_streams == 1 && m->input->duration > 0) {
     int64_t fmt_ticks = 0;
@@ -277,17 +285,20 @@ static bool open_movie(Movie *m, const char *path, uint64_t *meta) {
       m->w * m->h > 8192 * 4320 || s->time_base.num <= 0 ||
       s->time_base.den <= 0 ||
       (s->duration < 0 && s->duration != AV_NOPTS_VALUE) ||
-      s->nb_frames <= 0 || s->nb_frames > MAX_PICTURES)
+      s->nb_frames < 0 || s->nb_frames > MAX_PICTURES)
     return false;
   // After mov_fix_index applies an edit list (elst), the stream index holds the
   // exact packets av_read_frame emits (including AV_PKT_FLAG_DISCARD pre-roll
   // and post-roll, excluding whole trimmed GOPs), while s->nb_frames keeps the
-  // raw stsz count. Fall back to s->nb_frames only when no index was built.
+  // raw stsz count. Fragmented MP4/MOV files (empty_moov / moof+trun) leave
+  // s->nb_frames at 0 (or at only the initial moov count) and may append index
+  // entries lazily as av_read_frame parses later fragments (e.g. with sidx).
   int nidx = avformat_index_get_entries_count(s);
-  uint64_t expected = nidx > 0 ? (uint64_t)nidx : (uint64_t)s->nb_frames;
-  if (expected > MAX_PICTURES)
+  uint64_t initial = nidx > 0 ? (uint64_t)nidx : (uint64_t)s->nb_frames;
+  if (initial > MAX_PICTURES)
     return false;
-  m->index = calloc(expected, sizeof(Stamp));
+  uint64_t cap = initial > 0 ? initial : 64;
+  m->index = calloc(cap, sizeof(Stamp));
   m->packet = av_packet_alloc();
   m->frame = av_frame_alloc();
   m->decoder = avcodec_alloc_context3(codec);
@@ -306,9 +317,9 @@ static bool open_movie(Movie *m, const char *path, uint64_t *meta) {
   while ((result = av_read_frame(m->input, m->packet)) >= 0) {
     AVPacket *pkt = m->packet;
     if (pkt->stream_index == m->stream) {
-      if (read >= expected || pkt->pts == AV_NOPTS_VALUE ||
+      if (read >= MAX_PICTURES || pkt->pts == AV_NOPTS_VALUE ||
           pkt->flags & AV_PKT_FLAG_CORRUPT || pkt->pos < 0 ||
-          (uint64_t)pkt->size > file_size ||
+          pkt->size < 0 || (uint64_t)pkt->size > file_size ||
           (uint64_t)pkt->pos > file_size - (uint64_t)pkt->size)
         return false;
       read++;
@@ -319,16 +330,31 @@ static bool open_movie(Movie *m, const char *path, uint64_t *meta) {
       // and feeds any preceding sync sample.
       if (!(pkt->flags & AV_PKT_FLAG_DISCARD)) {
         if (!has_key) return false;
+        if (m->count == cap) {
+          if (cap >= MAX_PICTURES) return false;
+          uint64_t next = cap <= MAX_PICTURES / 2 ? cap * 2 : MAX_PICTURES;
+          Stamp *grown = realloc(m->index, next * sizeof(Stamp));
+          if (!grown) return false;
+          m->index = grown;
+          cap = next;
+        }
         if (!m->count || pkt->pts > max_pts) {
           max_pts = pkt->pts;
           max_pts_dur = pkt->duration;
         }
-        m->index[m->count++].pts = pkt->pts;
+        int64_t seek_ts = pkt->dts != AV_NOPTS_VALUE && pkt->dts < pkt->pts
+                              ? pkt->dts
+                              : pkt->pts;
+        m->index[m->count++] =
+            (Stamp){.pts = pkt->pts, .seek_ts = seek_ts, .ns = 0};
       }
     }
     av_packet_unref(pkt);
   }
-  if (result != AVERROR_EOF || read != expected || !m->count)
+  int final_nidx = avformat_index_get_entries_count(s);
+  uint64_t expected =
+      final_nidx > 0 ? (uint64_t)final_nidx : (uint64_t)s->nb_frames;
+  if (result != AVERROR_EOF || !m->count || read != expected)
     return false;
   qsort(m->index, m->count, sizeof(Stamp), order);
   bool variable = false;
@@ -343,7 +369,9 @@ static bool open_movie(Movie *m, const char *path, uint64_t *meta) {
       variable = true;
   }
   int64_t dur_ticks = 0;
-  if (!resolve_duration(m, s, max_pts_dur, &dur_ticks, &m->duration))
+  bool fragmented = read > (uint64_t)s->nb_frames;
+  if (!resolve_duration(m, s, max_pts_dur, fragmented, &dur_ticks,
+                        &m->duration))
     return false;
   int num, den;
   int64_t ticks = variable || m->count == 1 ? dur_ticks
@@ -434,7 +462,11 @@ static bool decode(Movie *m, unsigned i) {
     return true;
   int64_t pts = m->index[i].pts;
   if (m->last < 0 || m->last > i || i > m->last + 16) {
-    if (av_seek_frame(m->input, m->stream, pts, AVSEEK_FLAG_BACKWARD) < 0)
+    // libavformat's MOV demuxer searches its seek index by DTS. Fragmented
+    // B-frame MP4s without an edit list keep positive CTTS offsets (PTS > DTS),
+    // so seeking by PTS can overshoot onto the next GOP's keyframe.
+    if (av_seek_frame(m->input, m->stream, m->index[i].seek_ts,
+                      AVSEEK_FLAG_BACKWARD) < 0)
       return false;
     // Finish an in-progress EOF drain before flushing (and drop any lingering
     // output after) so a stale buffered HEVC frame cannot outlive a seek.
@@ -532,10 +564,20 @@ static bool convert(Movie *m,uint8_t *pixels) {
                            1, 0, 65536, 65536);
   uint8_t *dst[4] = {pixels};
   int stride[4] = {m->w * 4};
+  enum AVColorTransferCharacteristic trc = f->color_trc;
+  if (trc == AVCOL_TRC_UNSPECIFIED && par)
+    trc = par->color_trc;
+  enum AVColorPrimaries prim = f->color_primaries;
+  if (prim == AVCOL_PRI_UNSPECIFIED && par)
+    prim = par->color_primaries;
+  m->bad_trc = !bs_video_trc_supported(trc);
+  if (m->bad_trc)
+    return false;
   if (sws_scale(m->convert, (const uint8_t *const *)f->data, f->linesize, 0,
                 m->h, dst, stride) != (int)m->h)
     return false;
-  return true;
+  return bs_video_bgra_to_bt709(pixels, (size_t)m->w * m->h, trc, prim,
+                                associated(m));
 }
 // m->last belongs to the forward decoder, not the most recent display.
 // A ring hit must not move its cursor or change its current AVFrame.
@@ -564,7 +606,9 @@ uint64_t bloodshot_video_frame_bgra_slice(uint64_t id, uint64_t ns,
   unsigned i = ordinal(m, ns);
   Picture pic=present(m,i);
   if (!pic.pixels)
-    return bs_linux_error("failed decoding movie picture");
+    return bs_linux_error(m->bad_trc
+        ? "unsupported video color transfer; convert or tone-map to BT.709 first"
+        : "failed decoding movie picture");
   memcpy(dst, pic.pixels, m->w * m->h * 4);
   return 1 + i;
 }
@@ -577,7 +621,9 @@ uint64_t bloodshot_video_bind(uint64_t id, uint64_t ns, uint64_t host,
     return bs_linux_error("invalid movie texture or orientation");
   Picture pic=present(m,ordinal(m,ns));
   if (!pic.pixels)
-    return bs_linux_error("failed decoding movie picture");
+    return bs_linux_error(m->bad_trc
+        ? "unsupported video color transfer; convert or tone-map to BT.709 first"
+        : "failed decoding movie picture");
   unsigned w = turn & 1 ? m->h : m->w, h = turn & 1 ? m->w : m->h;
   uint8_t *rgba = malloc(w * h * 4);
   if (!rgba)

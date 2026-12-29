@@ -254,15 +254,13 @@ priv fn colorspace_primaries(raw: str) -> str {
     }
 }
 
-/// Build an FFmpeg `colorspace` filter converting supported non-BT.709 SDR transfers
-/// to BT.709 after `scale_bt709_suffix` normalizes matrix and range to limited BT.709.
-/// BT.709-curve and untagged inputs stay untouched; unsupported HDR/log transfers fail
-/// instead of being silently relabeled as BT.709.
-priv fn bt709_transfer_filter(item: ProjMediaMetadata) -> str fails { ProjError } {
-    if item.still { return "" }
-    let itrc = match item.color_transfer {
+/// Normalize a video source's `color_transfer` tag for BT.709 SDR rendering, rejecting
+/// unsupported HDR/log transfers instead of silently relabeling them as BT.709.
+priv fn bt709_input_transfer(item: ProjMediaMetadata) -> str fails { ProjError } {
+    if item.still || !item.video { return "bt709" }
+    match item.color_transfer {
         "" | "unknown" | "unspecified" | "bt709" | "smpte170m"
-        | "bt2020-10" | "bt2020-12" => return "",
+        | "bt2020-10" | "bt2020-12" => "bt709",
         "iec61966-2-1" | "srgb" => "iec61966-2-1",
         "gamma22" | "bt470m" => "gamma22",
         "gamma28" | "bt470bg" => "gamma28",
@@ -272,10 +270,19 @@ priv fn bt709_transfer_filter(item: ProjMediaMetadata) -> str fails { ProjError 
         _ => fail proj_problem(
             "unsupported_color_transfer",
             item.id,
-            "unsupported color_transfer '${item.color_transfer}' for BT.709 FFmpeg render; convert or tone-map to BT.709 first",
+            "unsupported color_transfer '${item.color_transfer}' for BT.709 render; convert or tone-map to BT.709 first",
         ),
     }
+}
+
+/// Build an FFmpeg `colorspace` filter converting supported non-BT.709 SDR transfers
+/// and primaries to BT.709 after `scale_bt709_suffix` normalizes matrix and range.
+/// Returns `""` only when both transfer and primaries are already BT.709-compatible.
+priv fn bt709_transfer_filter(item: ProjMediaMetadata) -> str fails { ProjError } {
+    if item.still { return "" }
+    let itrc = bt709_input_transfer(item)?
     let iprim = colorspace_primaries(item.color_primaries)
+    if itrc == "bt709" && iprim == "bt709" { return "" }
     "colorspace=all=bt709:range=tv:ispace=bt709:irange=tv:iprimaries=${iprim}:itrc=${itrc}"
 }
 
@@ -436,6 +443,29 @@ priv fn proj_rf_video(clip: PJson, spec: ProjRfVideoSpec, chroma: str,
     (proj_rf_join(filters.view_of(), ","), .Some(overlay))
 }
 
+/// Active input count at which FFmpeg caps per-input decoders and the filtergraph to one thread.
+priv const FFMPEG_SINGLE_THREAD_INPUTS: u64 = 16u64
+
+/// Append one clip's FFmpeg input flags, optionally capping decoder threads to 1 and keeping
+/// `-c:v <decoder>` immediately before `-i`.
+priv fn push_input_args(mut inputs: Vec<str>, args: [str], decoder: Option<str>,
+    single_thread: bool) {
+    if (decoder.is_some() || single_thread) && args.len() >= 2 && args[args.len() - 2] == "-i" {
+        let split = args.len() - 2
+        let i: u64 = 0
+        while i < split {
+            if single_thread && args[i] == "-threads:v" && i + 1 < split { i += 2; continue }
+            inputs.push(args[i].clone())
+            i += 1
+        }
+        if single_thread { proj_rf_push_strs(mut inputs, ["-threads", "1"]) }
+        if decoder is .Some(dec) { proj_rf_push_strs(mut inputs, ["-c:v", dec.clone()]) }
+        proj_rf_push_strs(mut inputs, ["-i", args[split + 1].clone()])
+        return
+    }
+    proj_rf_push_strs(mut inputs, args)
+}
+
 /// Exact `render._graph`: assemble one FFmpeg input and filter_complex command tail.
 priv fn proj_rf_graph(project: PJson, media: [ProjMediaMetadata], start: i64, end: i64,
     audio: bool, direct_base: bool) -> Vec<str>
@@ -453,6 +483,18 @@ priv fn proj_rf_graph(project: PJson, media: [ProjMediaMetadata], start: i64, en
     let index: i64 = 0
     let zero: Option<str> = .None
     let planned = proj_rf_plan_clips(project, media, audio)
+    let active_inputs: u64 = 0
+    for ci in 0..planned.len() {
+        let clip = planned[ci]
+        let at = pjson_get_i64(clip, "at") ?? 0
+        if at + (pjson_get_i64(clip, "duration") ?? 0) <= start || at >= end { continue }
+        let item = media[proj_media_index(media, pjson_get_str(clip, "src") ?? "") ?? 0]
+        let pic = item.video && pjson_truthy(pjson_get(clip, "video") ?? PJson.Bool(true))
+            && pjson_truthy(pjson_get(clip, "opacity") ?? PJson.Int(1))
+        let snd = audio && item.audio && pjson_truthy(pjson_get(clip, "audio") ?? PJson.Bool(true))
+        if pic || snd { active_inputs += 1 }
+    }
+    let single_thread = active_inputs >= FFMPEG_SINGLE_THREAD_INPUTS
     for ci in 0..planned.len() {
         let clip = planned[ci]
         let at = pjson_get_i64(clip, "at") ?? 0
@@ -492,14 +534,16 @@ priv fn proj_rf_graph(project: PJson, media: [ProjMediaMetadata], start: i64, en
         if sync_picture || has_video_start {
             if zero is .None {
                 zero = .Some("${index}")
-                proj_rf_push_strs(mut inputs, ["-f", "lavfi", "-i", "nullsrc=s=16x16:r=1:d=1"])
+                push_input_args(mut inputs, ["-f", "lavfi", "-i", "nullsrc=s=16x16:r=1:d=1"],
+                    .None, single_thread)
                 index += 1
             }
             if zero is .Some(z) {
                 proj_rf_push_strs(mut inputs, ["-seek_timestamp", "1", "-isync", z.clone()])
             }
         }
-        proj_rf_push_strs(mut inputs, args.view_of())
+        let decoder: Option<str> = if picture { vp_alpha_decoder(item) } else { .None }
+        push_input_args(mut inputs, args.view_of(), decoder, single_thread)
         if picture {
             let rounding = "up"
             if rat_eq(speed, rat_one()) && (pjson_get_str(item.json, "video_codec") ?? "") == "ffv1" {
@@ -510,6 +554,7 @@ priv fn proj_rf_graph(project: PJson, media: [ProjMediaMetadata], start: i64, en
                 if quantized.lookup(vpath.clone()) ?? false { rounding = "near" }
             }
             let has_alpha = proj_pm_alpha_pix(pjson_get_str(item.json, "pixel_format") ?? "")
+                || pjson_truthy(pjson_get(item.json, "alpha_capable") ?? PJson.Null)
             let direct = direct_base && video == "[base]" && begin == start && finish == end
                 && !has_alpha
                 && (pjson_get_str(item.json, "video_codec") ?? "") == "h264"
@@ -548,7 +593,7 @@ priv fn proj_rf_graph(project: PJson, media: [ProjMediaMetadata], start: i64, en
                     }
                 }
                 let extra = proj_rf_input(item, audio_seek)
-                proj_rf_push_strs(mut inputs, extra.view_of())
+                push_input_args(mut inputs, extra.view_of(), .None, single_thread)
             }
             let afilters = proj_rf_audio(clip, rate, speed, start, begin, finish, audio_seek, video_start)?
             graph.push("[${index}:a:0]${afilters}[a${index}]")
@@ -572,6 +617,7 @@ priv fn proj_rf_graph(project: PJson, media: [ProjMediaMetadata], start: i64, en
     }
     let out: Vec<str> = []
     proj_rf_push_strs(mut out, inputs.view_of())
+    if single_thread { proj_rf_push_strs(mut out, ["-filter_complex_threads", "1"]) }
     out.push("-filter_complex")
     let parts: Vec<str> = [canvas.clone()]
     for i in 0..graph.len() { parts.push(graph[i].clone()) }
@@ -637,11 +683,11 @@ priv fn proj_rf_render(project: PJson, media: [ProjMediaMetadata], out: str, sta
     let stage_parent = proj_sv_parent(out)
     let args = proj_rf_render_args(project, media, out, start, end, codec,
         audio, quality, keyframes, true)?
-    let first = run_ffmpeg_with_spilled_graph(args.view_of(), total, stage_parent)?
+    let first = run_ffmpeg_with_spilled_graph(args.view_of(), total, stage_parent, progress)?
     if !first.spawn_failed && first.status != 0 && first.needs_canvas && first.frames == 0 {
         let args2 = proj_rf_render_args(project, media, out, start, end, codec,
             audio, quality, keyframes, false)?
-        let second = run_ffmpeg_with_spilled_graph(args2.view_of(), total, stage_parent)?
+        let second = run_ffmpeg_with_spilled_graph(args2.view_of(), total, stage_parent, progress)?
         proj_rf_finish_run(second, total, progress)?
     } else {
         proj_rf_finish_run(first, total, progress)?
