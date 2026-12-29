@@ -308,6 +308,9 @@ function Copy-File([string]$from, [string]$to) {
     if (Test-Path -LiteralPath $to) {
         $t = (Resolve-Path -LiteralPath $to).Path
         if ($f -ieq $t) { return }
+        # A running build holds blood.exe open. The same file again needs no copy.
+        if ((Get-Item -LiteralPath $f).Length -eq (Get-Item -LiteralPath $t).Length -and
+            (Get-Sha256Hex $f) -eq (Get-Sha256Hex $t)) { return }
     }
     Copy-Item -LiteralPath $from -Destination $to -Force
 }
