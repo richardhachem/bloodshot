@@ -198,6 +198,15 @@ priv fn native_text_face(face: u8) -> u8 {
     if face == ui.FACE_TABULAR_MONO && std.os.target_os() == 2u8 { ui.FACE_REGULAR } else { face }
 }
 
+/// Queues the text node just declared (nothing if the declaration count is still `before`) for a
+/// height fit after layout, together with the mask box at `mask` it is clipped to. Its width stays.
+priv fn fit_last_text_height(mut stage: Stage, v: ui.View<PreviewMsg>, before: u64, mask: u32) {
+    let after = v.decl.len()
+    if after > before {
+        stage.auto_text.push(AutoTextFit { node: (after - 1).to_u32(), mask, fit_w: false })
+    }
+}
+
 /// Pure slice-level core of `stage_apply_auto_text` so layout-width fitting is also testable
 /// directly without a `ui.engine.Frame`.
 @budget(max_heap_allocs: 0)
