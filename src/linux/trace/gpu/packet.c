@@ -376,7 +376,7 @@ const char *pt_pack(Compute *gpu,TraceBuffers *b,const World *w,const Layout *pl
   return ok ? NULL : "cannot upload Scene3D draws";
 }
 
-// What Material3D.weave, the fuzz masks specular_aa, triplanar_scale and weather hold, see cloth.wgsl.inc.
+// What Material3D.weave, the fuzz masks, specular_aa, triplanar_scale and weather hold. See cloth.wgsl.inc.
 bool pt_cloth_on(const BsMatExt *ext) {
   return ext && (ext->weave_warp || ext->sheer || (ext->fiber_tt&0x00ff00ffu) || (ext->present_bits&nap_bits) || ext->specular_aa!=0.f ||
                  ext->triplanar_scale>0.f || ext->weather_flags);
@@ -388,10 +388,10 @@ bool pt_cloth_planes(const BsMatExt *ext) {
   return ext->triplanar_scale>0.f || (refs&BS_MASK_TRIPLANAR_BIT) || (ext->weather_flags&BS_WEATHER_WETNESS_MESH_UV);
 }
 static V4 four(const float *a) { return (V4){a[0],a[1],a[2],a[3]}; }
-void pt_cloth(Compute *g,TraceBuffers *b,const World *w,const Batch *batch) {
-  if (batch->cloth==batch->di_base) return;
+const char *pt_cloth(Compute *g,TraceBuffers *b,const World *w,const Batch *batch) {
+  if (batch->cloth==batch->di_base) return NULL;
   V4 *rows=calloc((size_t)ClothRows*w->count,sizeof(V4));
-  if (!rows) return;
+  if (!rows) return "cannot allocate Scene3D cloth";
   for (unsigned j=0;j<w->count;j++) {
     const Object *o=w->objects+j;
     if (o->m.finish.w!=0 || !pt_cloth_on(o->ext)) continue;
@@ -415,6 +415,7 @@ void pt_cloth(Compute *g,TraceBuffers *b,const World *w,const Batch *batch) {
   }
   wgpuQueueWriteBuffer(g->queue,b->aux.handle,(size_t)batch->cloth*sizeof(V4),rows,(size_t)ClothRows*w->count*sizeof(V4));
   free(rows);
+  return NULL;
 }
 // Read-only within the path kernel. Keep the whole (ping-ponged) probe
 // lattice across strips, but only the usable rows of reservoir/backdrop.

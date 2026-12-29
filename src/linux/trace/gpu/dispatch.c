@@ -420,8 +420,8 @@ static const char *trace(Compute *g,TraceBuffers *b,unsigned key,Exposure *e,con
   Extras extra={0};
   err=pt_volume(g,b,w,&packet,&extra);
   if (!err && key&QueryOn) err=pt_query(g,b,w,&extra);
+  if (!err) err=pt_cloth(g,b,w,&packet);
   if (err) return err;
-  pt_cloth(g,b,w,&packet);
   // Keep Pixel at 96 bytes: store the optional glossy lobe plane right after
   // the diffuse strip, and the optional eye-media AOV plane right after that.
   bool split=c[BS_CAM_DENOISE_PASSES]!=0;

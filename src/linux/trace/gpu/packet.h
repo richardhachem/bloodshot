@@ -84,7 +84,7 @@ const char *pt_media_refusal(const World *w);
 size_t pt_media_words(const World *w,Batch *batch);
 const char *pt_media(Compute *g,TraceBuffers *b,const World *w,Batch *packet,Extras *extra);
 size_t pt_tile(const Exposure *e,Batch *batch);
-void pt_cloth(Compute *g,TraceBuffers *b,const World *w,const Batch *batch);
+const char *pt_cloth(Compute *g,TraceBuffers *b,const World *w,const Batch *batch);
 bool pt_cloth_on(const BsMatExt *ext);
 bool pt_cloth_planes(const BsMatExt *ext);
 // Without a plan, checks only what the scene uses: that needs no device.
