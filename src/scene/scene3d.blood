@@ -210,6 +210,11 @@ pub struct Trace3D {
     /// Deterministically split the front specular and transmitted branches on `Scene3D.pane`
     /// and `optical_shell` (eliminates stochastic roulette speckles on clear glass windows).
     pub split_glass: bool = false
+    /// Least chance, 0 to 0.9, that a path reflects inside smooth clear glass instead of leaving it.
+    /// The picture's mean stays the same. Physics sends about 4% there, so a small lamp mirrored
+    /// inside a glass ball is a few very bright samples, which crawl from frame to frame. 0.25
+    /// calms them, for a little more grain in the view through the glass. Linux and Windows only.
+    pub min_inner_reflection: f32 = 0.0
     /// Soft knee for isolated path outliers only. Zero disables suppression.
     pub firefly_limit: f32 = 18.0
     /// Path-space roughness regularization in `[0, 10]` (Cycles-style). Zero keeps
@@ -299,7 +304,8 @@ pub fn Scene3D.begin(mut s: Scene3D, lens: Camera3D, q: Trace3D) {
     let air_ext = !(q.air.lobe_weight == 0.0) || !(q.air.lobe_g == 0.0)
         || !(q.air.height_falloff == 0.0) || !(q.air.base_y == 0.0)
         || !(q.air.loop_hz == 0.0) || q.air.firefly_limit is .Some(_)
-    if !(q.fog.density == 0.0) || air_ext || q.film_transparent {
+    let inner = if std.os.target_os() == 1u8 { 0.0f32 } else { q.min_inner_reflection }
+    if !(q.fog.density == 0.0) || air_ext || q.film_transparent || !(inner == 0.0) {
         s.place_mesh(MeshId { index: 0u32 }, Transform3D {}, Material3D {
             emission: q.fog.color, phase_g: q.fog.anisotropy, transmission: q.fog.max_opacity
         }, DRAW_KIND_FOG)
@@ -316,6 +322,7 @@ pub fn Scene3D.begin(mut s: Scene3D, lens: Camera3D, q: Trace3D) {
         s.params[base + FOG_FREQUENCY] = q.fog.frequency
         s.params[base + FOG_TIME_S] = q.fog.time_s
         s.params[base + FOG_LOOP_HZ] = q.fog.loop_hz
+        s.params[base + FOG_INNER_REFLECTION] = inner
         s.params[base + FOG_AIR_LOBE_G] = q.air.lobe_g
         s.params[base + FOG_AIR_LOBE_WEIGHT] = q.air.lobe_weight
         s.params[base + FOG_AIR_HEIGHT_FALLOFF] = q.air.height_falloff

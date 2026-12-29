@@ -1,0 +1,83 @@
+/// `Trace3D.min_inner_reflection`: a lamp mirrored inside a glass ball keeps its brightness and
+/// loses most of its noise, on both tracers.
+namespace bloodshot
+
+priv const INNER_SIZE: u32 = 64u32
+
+/// A clear ball in a dark room, a grey floor behind it and a small bright lamp.
+priv fn inner_reflection_plate(least: f32, spp: u32, key: u64) -> Vec<f32> needs { Host } fails { Error } {
+    let g = Geometry3D {}
+    let ball = g.add(Mesh3D.icosphere(1.0, 5))
+    let panel = g.add(Mesh3D.panel())
+    let s = Scene3D {}
+    s.begin(Camera3D { eye: v3(0.0, 1.2, 5.0), target: v3(0.0, 1.0, 0.0), focus_distance: 5.0, fov_y_deg: 26.0 },
+        Trace3D {
+            sample_key: .Some(key), spp, bounces: 6u32, firefly_limit: 0.0, environment: v3(0.02, 0.02, 0.03)
+            min_inner_reflection: least
+        })
+    s.instance(panel, Transform3D {}.pitch(-std.f32.PI * 0.5).scaled(12.0, 12.0, 1.0),
+        Material3D { albedo: v3(0.4, 0.4, 0.4), roughness: 0.9 })
+    s.instance(ball, Transform3D.at(v3(0.0, 1.0, 0.0)),
+        Material3D { albedo: v3(1.0, 1.0, 1.0), ior: 1.5, transparent_shadows: true })
+    s.area_light(panel, v3(-3.0, 4.5, 2.5), v3(0.0, 0.5, 0.0), v3(0.0, 1.0, 0.0), 1.2, 1.2, v3(90.0, 80.0, 65.0))
+    trace_size(g, s, INNER_SIZE, INNER_SIZE)?
+}
+
+priv fn inner_reflection_mean(px: [f32], from: u64, to: u64) -> f64 {
+    let sum = 0.0f64
+    for i in from..to { for c in 0..3 { sum += px[4 * i + c].to_f64() } }
+    sum / (3 * (to - from)).to_f64()
+}
+
+priv fn inner_reflection_gap(a: [f32], a0: u64, b: [f32], b0: u64, count: u64) -> f64 {
+    let sum = 0.0f64
+    for i in 0..count {
+        for c in 0..3 {
+            let d = (a[4 * (a0 + i) + c] - b[4 * (b0 + i) + c]).to_f64()
+            sum += d * d
+        }
+    }
+    std.f64.sqrt(sum / (3 * count).to_f64())
+}
+
+test "bloodshot.gpu: min_inner_reflection calms a lamp inside glass and keeps its brightness" {
+    if std.os.target_os() == 1u8 { return }
+    provide { Host, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio } {
+        let role = std.sys.Env.var("BLOODSHOT_LINUX_GPU_OUT") ?? ""
+        let count = INNER_SIZE.to_u64() * INNER_SIZE.to_u64()
+        if role.len() > 0 {
+            let out: Vec<u8> = []
+            // Truth from both ways of sampling, then 32 samples of each.
+            for (least, spp, key) in [(0.0f32, 1024u32, 1u64), (0.25, 1024, 2), (0.0, 32, 3), (0.25, 32, 3)] {
+                linux_gpu_push(mut out, inner_reflection_plate(least, spp, key)?, INNER_SIZE, 0u32, INNER_SIZE)
+            }
+            std.sys.Fs.write(role, out)?
+            return
+        }
+        for least in [-0.1f32, 0.95] {
+            let refused = try {
+                let _ = inner_reflection_plate(least, 1u32, 1u64)?
+                false
+            } catch { Error { detail, .. } => detail.contains("min_inner_reflection") }
+            assert refused
+        }
+        std.sys.Fs.make_dir_all("target") ?? ()
+        let _ = linux_gpu_spawn("", "", "target/inner_reflection_gpu.bin")?
+        let _ = linux_gpu_spawn("BLOODSHOT_TRACE", "cpu", "target/inner_reflection_cpu.bin")?
+        let gpu = linux_gpu_read("target/inner_reflection_gpu.bin")?
+        let cpu = linux_gpu_read("target/inner_reflection_cpu.bin")?
+        assert gpu.len() == 16 * count && cpu.len() == gpu.len()
+        for px in [gpu.view_of(), cpu.view_of()] {
+            let plain = inner_reflection_mean(px, 0u64, count)
+            let calm = inner_reflection_mean(px, count, 2 * count)
+            // The upper half: below, the caustic on the floor is noisier than the lamp in the ball.
+            let before = inner_reflection_gap(px, 2 * count, px, count, count / 2)
+            let after = inner_reflection_gap(px, 3 * count, px, count, count / 2)
+            std.sys.Stdio.eprintln("inner reflection: mean $plain and $calm, noise $before to $after")
+            assert (calm / plain - 1.0).abs() < 0.01 && after < 0.8 * before
+        }
+        let apart = inner_reflection_gap(gpu.view_of(), 3 * count, cpu.view_of(), 3 * count, count)
+        std.sys.Stdio.eprintln("inner reflection: GPU to CPU $apart")
+        assert apart < 0.5 * inner_reflection_gap(gpu.view_of(), 3 * count, gpu.view_of(), count, count)
+    }
+}

@@ -55,7 +55,7 @@ typedef struct {
   float contact_range,contact_loss;
   float fog_sun_inscatter,fog_anisotropy;
   uint32_t cloth; // where pt_cloth's rows start in aux
-  V4 fog0,fog1;
+  V4 fog0,fog1,glass;
 } Batch;
 // Above the ray mask in DrawPacket.mask: the 1-based Medium3D, a tagged solid of
 // index 1, and the dielectric_priority in the top byte.
@@ -71,7 +71,7 @@ typedef struct {
   float second,third;
   V4 worst,next;
 } Pixel;
-static_assert(sizeof(Batch)==512 && offsetof(Batch,sw)==360 && offsetof(Batch,backdrop)==376 && offsetof(Batch,domain)==432 && offsetof(Batch,fog0)==480);
+static_assert(sizeof(Batch)==528 && offsetof(Batch,sw)==360 && offsetof(Batch,backdrop)==376 && offsetof(Batch,domain)==432 && offsetof(Batch,fog0)==480);
 static_assert(sizeof(DrawPacket)==4*DrawWords+64 && sizeof(DrawPacket)==480 && sizeof(Pixel)==96);
 // A scene as its shader binds it, for a pass that follows the tracer.
 typedef struct {

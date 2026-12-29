@@ -227,6 +227,8 @@ const char *pt_prepare(Scene *s,Input in,const Patch *pose,unsigned control) {
           return "invalid Scene3D air settings";
         if (!integer(q[BS_FOG_FILM_TRANSPARENT],0,1)) return "invalid Scene3D transparent film";
         transparent|=q[BS_FOG_FILM_TRANSPARENT]!=0;
+        float inner=q[BS_FOG_INNER_REFLECTION];
+        if (!(inner>=0 && inner<=.9f)) return "Scene3D min_inner_reflection must be 0 to 0.9";
         fog=true;
       }
       star|=m.finish.w==BS_DRAW_STAR;
@@ -346,6 +348,7 @@ const char *pt_world(World *w,Scene *s,const float *c) {
       w->fog_anisotropy=m->detail.z;
       w->fog3=m->media;
       w->fog4=(V4){m->scatter.x,m->scatter.y,0.f,0.f};
+      w->inner_reflection=m->scatter.z;
       w->air0=m->fuzz;
       w->air1=(V4){m->surface.x,m->surface.y,0.f,0.f};
     }

@@ -192,6 +192,8 @@ static inline bool pt_step_glass(
         *sum+=*weight*rho*light;
         chance=0;
       }
+      // Inside, no probe finds a lamp: let more paths look for it, each worth less.
+      if (*inside && depth<4) chance=hi(chance,w->inner_reflection);
       if (draw(n,key+7)<chance) *weight*=rho/chance;
       else {
         transmit=true;

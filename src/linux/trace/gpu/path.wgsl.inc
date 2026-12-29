@@ -445,7 +445,9 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
             } else {
                 d=refl;
                 tir=!(ct>0.);
-                let chance=select((rho.x+rho.y+rho.z)/3.,0.,found);
+                var chance=select((rho.x+rho.y+rho.z)/3.,0.,found);
+                // Inside, no probe finds a lamp: let more paths look for it, each worth less.
+                if(inside!=none && depth<4u) {chance=max(chance,cam.glass.x);}
                 transmit=ct>0. && draw(n,key+7u)>=chance;
                 if(transmit) {
                     weight*=(1.-rho)/(1.-chance);
