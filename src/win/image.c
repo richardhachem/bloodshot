@@ -30,6 +30,7 @@
 #include <wchar.h>
 
 #include "media_shared.h"
+#include "jpeg_check.h"
 #include "png_check.h"
 #include "../linux/linear_seq.h"
 
@@ -325,6 +326,9 @@ uint64_t bloodshot_image_open_slice(const uint8_t *path, uint64_t len,
       free(file);
       return bs_media_error("invalid, truncated or oversized PNG");
     }
+  } else if (bs_is_jpeg(file, size) && !bs_jpeg_whole(file, size)) {
+    free(file);
+    return bs_media_error("invalid or truncated JPEG");
   }
   IWICImagingFactory *f = bs_wic();
   if (!f) {

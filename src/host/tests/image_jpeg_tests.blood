@@ -185,6 +185,23 @@ test "media: decode_image_rgba decodes grayscale, progressive, and EXIF-oriented
             std.sys.Fs.write(bad_orient_path, bad_orient)?
             assert_decode_rejected(bad_orient_path)
         }
+        if std.os.target_os() == 2u8 {
+            // Phones append data after the picture: a whole JPEG with a tail still opens.
+            let tail = prog_bytes.clone()
+            tail.push_bytes([0x4Du8, 0x50u8, 0x46u8, 0x00u8])
+            let tail_path = "$root/tail.jpg"
+            std.sys.Fs.write(tail_path, tail)?
+            assert decode_image_rgba(tail_path)?.width == 16u32
+
+            // The end marker of a thumbnail inside a segment must not pass for the picture's own.
+            let thumb = splice_jpeg_exif_orientation(prog_bytes.view_of(), 1u8)
+            thumb[36] = 0xFFu8
+            thumb[37] = 0xD9u8
+            thumb.truncate(thumb.len() - 2u64)
+            let thumb_path = "$root/thumb.jpg"
+            std.sys.Fs.write(thumb_path, thumb)?
+            assert_decode_rejected(thumb_path)
+        }
     }
 }
 
