@@ -136,8 +136,8 @@ blood run tools/linux_proof.blood
 * For `Scene3D`, `BLOODSHOT_TRACE=auto` (default, or unset) automatically falls
   back from `wgpu` to the CPU path tracer (all `60/60` `BsMatExt` words,
   `Medium3D`/`Vol3D` and analytic `SphereCloud3D`) whenever a scene uses
-  `SphereCloud3D`, active `Medium3D` or a `MatExt` feature other than `weave`
-  and the fuzz masks. Explicit `BLOODSHOT_TRACE=wgpu` fails with an error instead of
+  `SphereCloud3D`, active `Medium3D`, `matte_group`, `dielectric_priority`
+  or `Material3D.masks` other than fuzz. Explicit `BLOODSHOT_TRACE=wgpu` fails with an error instead of
   dropping them.
 * `project preview` serves BGRA, PNG and JPEG over JSONL, and with
   `--engine metal` (macOS only) short silent pieces of video:

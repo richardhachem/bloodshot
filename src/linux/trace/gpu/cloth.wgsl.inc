@@ -1,6 +1,6 @@
 // Woven cloth, as in surface.c, bsdf.c and cloth_microcyl.h: two crossing yarns,
 // microcylinder sheen, a forward lobe and gaps between the threads.
-// dispatch.c leaves this file out of every scene without a Weave.
+// dispatch.c leaves this file out of every scene without them.
 const hasCloth=true;
 struct Cloth {
     on:bool, fiber:bool, share:f32, tail:vec3f, tailDiel:vec3f, fwd:vec2f, weft:bool,
@@ -10,9 +10,13 @@ struct Cloth {
 // packet.c writes these rows per draw:
 // 0 weft tint, weft roughness   1 warp and weft cover, forward g and weight
 // 2 TT weight, TT roughness, R weight, weft anisotropy   3 fiber tint
-// 4 MaskRefs of the warp and of fuzz weight, roughness and color   5 any set
-fn clothRow(id:u32,k:u32)->vec4f {return aux[cam.cloth+6u*id+k];}
+// 4 MaskRefs of the warp and of fuzz weight, roughness and color   5 any set, specular_aa, triplanar scale,
+// wetness on mesh UVs   6 to 11 see weather.wgsl.inc
+fn clothRow(id:u32,k:u32)->vec4f {return aux[cam.cloth+12u*id+k];}
 fn clothOn(id:u32)->bool {return clothRow(id,5u).x!=0.;}
+fn clothAa(id:u32)->f32 {return clothRow(id,5u).y;}
+fn triScale(id:u32)->f32 {return clothRow(id,5u).z;}
+fn wetMesh(id:u32)->bool {return clothRow(id,5u).w!=0.;}
 fn clothMasks(id:u32)->vec4u {return vec4u(clothRow(id,4u));}
 fn clothForward(id:u32)->vec2f {return min(clothRow(id,1u).zw,vec2f(.9,1));}
 fn weftRough(id:u32)->f32 {return clothRow(id,0u).w;}

@@ -142,15 +142,15 @@ test "bloodshot.verify: Scene3D CPU lint mirrors MatExt side-table range checks"
     }
 }
 
-test "bloodshot.verify: scene3d_metal_only_bits flags word-26 triplanar_scale and DRAW_KIND_LENS" {
+test "bloodshot.verify: scene3d_metal_only_bits flags word-25 matte_group and DRAW_KIND_LENS" {
     let cam = Camera3D { eye: v3(0.0, 0.0, 2.0), target: v3(0.0, 0.0, 0.0), fov_y_deg: 32.0, focus_distance: 2.0 }
     let s = Scene3D {}
     s.begin(cam, Trace3D { spp: 1u32, bounces: 1u32, denoise_passes: 0u32 })
-    // Raw MatExt record with weather_flags == 0 and only word 26 (triplanar_scale) set.
+    // Every tracer has words 26 (triplanar_scale), 27 (weather_flags) and 55 (specular_aa).
     s.mat_exts.data = Vec.filled<u32>(MAT_EXT_WORDS, 0u32)
-    s.mat_exts.data[26] = 0x8000_0000u32 // -0.0 stays quiet
+    for word in [26u64, 27u64, 55u64] { s.mat_exts.data[word] = std.f32.to_bits(1.5f32) }
     assert scene3d_metal_only_bits(s) == 0u32
-    s.mat_exts.data[26] = std.f32.to_bits(1.5f32)
+    s.mat_exts.data[25] = 1u32
     assert scene3d_metal_only_bits(s) == SKIP_MAT_EXT_OTHER
 
     // DRAW_KIND_LENS draw record triggers SKIP_LENS advisory on non-macOS only.
@@ -164,15 +164,12 @@ test "bloodshot.verify: scene3d_metal_only_bits flags word-26 triplanar_scale an
     assert lw.len() == 1 && lw[0].contains("Linux") && lw[0].contains("DRAW_KIND_LENS") && lw[0].contains("cats_eye")
 
     // Every tracer has the weave (words 52 to 54 and 56 to 58) and the fuzz masks, so they
-    // stay quiet unless a mask is triplanar.
-    s.mat_exts.data[26] = 0u32
+    // stay quiet.
+    s.mat_exts.data[25] = 0u32
     s.mat_exts.data[0] = 1u32 << 9u32
     s.mat_exts.data[10] = 1u32
     for word in [52u64, 53u64, 54u64, 56u64, 57u64, 58u64] { s.mat_exts.data[word] = 0x0000_00FFu32 }
     assert scene3d_metal_only_bits(s) == 0u32
-    s.mat_exts.data[10] = 1u32 | MASK_TRIPLANAR_BIT
-    assert scene3d_metal_only_bits(s) == SKIP_MAT_MASKS
-    s.mat_exts.data[10] = 1u32
     s.mat_exts.data[0] = 1u32
     assert scene3d_metal_only_bits(s) == SKIP_MAT_MASKS
 

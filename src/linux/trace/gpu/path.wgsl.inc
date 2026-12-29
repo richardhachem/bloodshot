@@ -288,6 +288,9 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
         var residual=draw(n,key+11u);
         let clear=select(0.,m.lamp.w,hasGlass && m.medium.w>1.);
         let glass=hasGlass && m.medium.w>1. && (clear>=1. || (!s.front && inside!=none) || mediumHas(&media,hit.id) || residual<clear);
+        if(hasWeather && depth<2u && !glass && !(hasFiber && s.strand.y!=0.)) {
+            corners(&s,hit.id,time,n.seed+key+0x9e3779b9u*n.sample,depth);
+        }
         if(first) {
             sample.normalZ=vec4f(s.axes[2],sample.normalZ.w);
             var ga=s.base;

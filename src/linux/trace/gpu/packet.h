@@ -76,6 +76,7 @@ const char *pt_volume(Compute *g,TraceBuffers *b,const World *w,Batch *packet,Ex
 size_t pt_tile(const Exposure *e,Batch *batch);
 void pt_cloth(Compute *g,TraceBuffers *b,const World *w,const Batch *batch);
 bool pt_cloth_on(const BsMatExt *ext);
+bool pt_cloth_planes(const BsMatExt *ext);
 // Without a plan, checks only what the scene uses: that needs no device.
 const char *pt_layout(const Exposure *e,size_t storage,bool triangles,Layout *plan);
 bool pt_split(World *w);

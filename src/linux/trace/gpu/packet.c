@@ -7,7 +7,7 @@
 #include "../probes.h"
 #include "../mat_ext.h"
 
-enum { ClothRows=6 };
+enum { ClothRows=12 };
 static const uint32_t nap_bits=1u<<BS_MAT_EXT_FUZZ_WEIGHT|1u<<BS_MAT_EXT_FUZZ_ROUGHNESS|1u<<BS_MAT_EXT_FUZZ_COLOR;
 
 // Reserve data[0..FuzzWords) for the 32x32x3 LTC sheen LUT so fuzz.wgsl.inc
@@ -94,18 +94,11 @@ static const Mips *bound_role(const Maps *m,unsigned j) {
 static const char *mat_ext_refusal(const BsMatExt *ext,bool visible) {
   if (!ext) return NULL;
   if (ext->present_bits&~nap_bits) return "Scene3D Material3D.masks other than fuzz are unsupported on wgpu";
-  uint32_t refs=ext->weave_warp;
-  for (unsigned k=BS_MAT_EXT_FUZZ_WEIGHT;k<=BS_MAT_EXT_FUZZ_COLOR;k++)
-    if (ext->present_bits&(1u<<k)) refs|=ext->slots[k];
-  if (refs&BS_MASK_TRIPLANAR_BIT) return "Scene3D triplanar masks are unsupported on wgpu";
   if (ext->matte_group) return "Scene3D matte_group is unsupported on wgpu";
-  if (ext->weather_flags&BS_WEATHER_SURFACE_MASK) return "Scene3D Weathering is unsupported on wgpu";
-  if (ext->triplanar_scale!=0.f || ext->weather_flags) return "Scene3D triplanar_scale is unsupported on wgpu";
   // pt_mediums_attach clears mask on optically inactive ior==1 null-medium boxes
   // so they can stay on wgpu; guard any still-visible medium_id defensively.
   if (visible && ext->medium_id) return "Scene3D Medium3D is unsupported on wgpu";
   if (ext->dielectric_priority) return "Scene3D dielectric_priority is unsupported on wgpu";
-  if (ext->specular_aa!=0.f) return "Scene3D specular_aa is unsupported on wgpu";
   return NULL;
 }
 const char *pt_layout(const Exposure *e,size_t storage,bool triangles,Layout *p) {
@@ -380,10 +373,18 @@ const char *pt_pack(Compute *gpu,TraceBuffers *b,const World *w,const Layout *pl
   return ok ? NULL : "cannot upload Scene3D draws";
 }
 
-// What Material3D.weave holds, see cloth.wgsl.inc.
+// What Material3D.weave, the fuzz masks specular_aa, triplanar_scale and weather hold, see cloth.wgsl.inc.
 bool pt_cloth_on(const BsMatExt *ext) {
-  return ext && (ext->weave_warp || ext->sheer || (ext->fiber_tt&0x00ff00ffu) || (ext->present_bits&nap_bits));
+  return ext && (ext->weave_warp || ext->sheer || (ext->fiber_tt&0x00ff00ffu) || (ext->present_bits&nap_bits) || ext->specular_aa!=0.f ||
+                 ext->triplanar_scale>0.f || ext->weather_flags);
 }
+bool pt_cloth_planes(const BsMatExt *ext) {
+  uint32_t refs=ext->weave_warp;
+  for (unsigned k=BS_MAT_EXT_FUZZ_WEIGHT;k<=BS_MAT_EXT_FUZZ_COLOR;k++)
+    if (ext->present_bits&(1u<<k)) refs|=ext->slots[k];
+  return ext->triplanar_scale>0.f || (refs&BS_MASK_TRIPLANAR_BIT) || (ext->weather_flags&BS_WEATHER_WETNESS_MESH_UV);
+}
+static V4 four(const float *a) { return (V4){a[0],a[1],a[2],a[3]}; }
 void pt_cloth(Compute *g,TraceBuffers *b,const World *w,const Batch *batch) {
   if (batch->cloth==batch->di_base) return;
   V4 *rows=calloc((size_t)ClothRows*w->count,sizeof(V4));
@@ -397,11 +398,17 @@ void pt_cloth(Compute *g,TraceBuffers *b,const World *w,const Batch *batch) {
     row[2]=pt_unpack_unorm4x8(o->ext->fiber_tt);
     row[2].w=o->ext->weft_anisotropy;
     row[3]=pt_unpack_unorm4x8(o->ext->fiber_tint);
+    row[6]=four(o->ext->ao);
+    row[7]=four(o->ext->mottle);
+    row[8]=four(o->ext->top);
+    row[9]=four(o->ext->grime);
+    row[10]=four(o->ext->weather_params);
+    row[11]=(V4){o->ext->grime_base_y,o->ext->top_threshold,o->ext->streak_scale,(float)(o->ext->weather_flags&BS_WEATHER_SURFACE_MASK)};
     // A MaskRef has 23 bits, which a float holds exactly.
     row[4].x=(float)o->ext->weave_warp;
     for (unsigned k=0;k<3;k++)
       if (o->ext->present_bits&(1u<<(BS_MAT_EXT_FUZZ_WEIGHT+k))) row[4][k+1]=(float)o->ext->slots[BS_MAT_EXT_FUZZ_WEIGHT+k];
-    row[5].x=1;
+    row[5]=(V4){1,o->ext->specular_aa,o->ext->triplanar_scale,(o->ext->weather_flags&BS_WEATHER_WETNESS_MESH_UV)!=0};
   }
   wgpuQueueWriteBuffer(g->queue,b->aux.handle,(size_t)batch->cloth*sizeof(V4),rows,(size_t)ClothRows*w->count*sizeof(V4));
   free(rows);

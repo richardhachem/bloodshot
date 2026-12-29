@@ -38,13 +38,16 @@ static const char query[]={
 static const char cloth[]={
 #embed "cloth.wgsl.inc"
 ,0};
-// The same names for a scene without a Weave.
+// The same names for a scene without a Weave, fuzz masks or specular_aa.
 static const char bare[]=
   "const hasCloth=false;struct Cloth {on:bool, fiber:bool, fwd:vec2f,}\n"
   "struct Tint {specular:vec3f, tail:f32, d0:f32, wet:f32, coat:f32,}\n"
   "struct ClothGloss {pdf:f32, gloss:vec3f, scale:vec3f,}\n"
   "fn clothOn(id:u32)->bool {return false;}\n"
   "fn clothForward(id:u32)->vec2f {return vec2f(0);}\n"
+  "fn clothAa(id:u32)->f32 {return 0.;}\n"
+  "fn triScale(id:u32)->f32 {return 0.;}\n"
+  "fn wetMesh(id:u32)->bool {return false;}\n"
   "fn clothMasks(id:u32)->vec4u {return vec4u(0);}\n"
   "fn weftRough(id:u32)->f32 {return 0.;}\n"
   "fn maskUv(ref0:u32,uv:UV,scale:f32)->UV {return uv;}\n"
@@ -55,6 +58,23 @@ static const char bare[]=
   "fn forwardPdf(v:vec3f,d:vec3f,g:f32)->f32 {return 0.;}\n"
   "fn forwardSample(v:vec3f,g:f32,a:f32,b:f32)->vec3f {return vec3f(0);}\n"
   "fn sheerGap(h:Hit,d:vec3f,time:f32)->f32 {return 0.;}\n";
+static const char triplanar[]={
+#embed "triplanar.wgsl.inc"
+,0};
+// The same names for a scene that maps everything by mesh UVs.
+static const char unwrapped[]=
+  "const hasTri=false;struct Planes {on:bool, w:vec3f,}\n"
+  "fn planes(p:vec3f,n:vec3f,scale:f32,pitch:f32,mirrored:bool)->Planes {return Planes();}\n"
+  "fn planeUv(t:Planes,k:u32,index:f32,color:bool,mirrored:bool)->UV {return UV();}\n"
+  "fn planeBend(t:Planes,k:u32,slope:vec2f)->vec3f {return vec3f(0);}\n";
+static const char weather[]={
+#embed "weather.wgsl.inc"
+,0};
+static const char fresh[]=
+  "const hasWeather=false;\n"
+  "fn weathered(id:u32)->bool {return false;}\n"
+  "fn weather(s:ptr<function,Surface>,bump:ptr<function,vec3f>,id:u32,p:vec3f,n:vec3f,pitch:f32) {}\n"
+  "fn corners(s:ptr<function,Surface>,id:u32,time:f32,seed:u32,depth:u32) {}\n";
 static const char kernels[]={
 #embed "film.wgsl.inc"
 ,
@@ -98,7 +118,7 @@ static const char kernels[]={
 enum { MapsOn=1, GlossOn=2, GlassOn=4, DetailOn=8, CoatOn=16, AirOn=32, DiOn=64, GridOn=128,
        PaneOn=256, StarOn=512, PaintOn=1024, LocalOn=2048, SkinOn=4096, FiberOn=8192, FuzzOn=16384, PomOn=32768, Paged=65536,
            FireOn=131072, MediaOn=262144, QueryOn=524288, MotionOn=1048576,
-       AlphaOn=1<<24, ClothOn=1<<25, SheerOn=1<<26, Cache=12, HeadBytes=768 };
+       AlphaOn=1<<24, ClothOn=1<<25, SheerOn=1<<26, TriOn=1<<27, WeatherOn=1<<28, Cache=12, HeadBytes=768 };
 typedef struct {
   uint64_t used;
   unsigned key;
@@ -160,6 +180,8 @@ static unsigned capability(const Exposure *e) {
     if (pt_cloth_on(ext)) {
       key|=ClothOn|GlossOn;
       if (ext->weave_warp || ext->present_bits) key|=MapsOn;
+      if (pt_cloth_planes(ext)) key|=TriOn;
+      if (ext->weather_flags&BS_WEATHER_SURFACE_MASK) key|=WeatherOn;
       if (ext->present_bits&(1u<<BS_MAT_EXT_FUZZ_WEIGHT)) key|=FuzzOn;
       if (ext->sheer&BS_MAT_EXT_SHEER_COVER_MASK) key|=SheerOn;
     }
@@ -238,14 +260,14 @@ static Kernels *compile(Compute *g,SharedCache *sc,unsigned key,bool seed,bool b
     static const char *const flags[]={"Maps","Gloss","Glass","Detail","Coat","Air","DI","Grid","Pane","Star","Paint","Local",
         "Skin","Fiber","Fuzz","Pom"};
     const char *thermal=key&FireOn ? hearth : "const hasFire=false;fn sampleVolume(p:vec3f)->vec4f {return vec4f(0); }\n";
-    const char *yarns=key&ClothOn ? cloth : bare;
+    const char *yarns=key&ClothOn ? cloth : bare,*axes=key&TriOn ? triplanar : unwrapped,*air=key&WeatherOn ? weather : fresh;
     const char *media_hdr=key&MediaOn ? "const hasMedia=true;\n" : "const hasMedia=false;\n";
     const char *header=key&Paged ? pages : tables;
     // WGSL wants its enable directives before any declaration.
     const char *walk=key&QueryOn ? query :
       "fn hardware(r:Ray,mask:u32,start:f32,end:f32,cover:u32)->Hit {return Hit(end,vec2f(0),none,none);}\n";
-    size_t tlen=strlen(thermal),clen=strlen(yarns),mlen=strlen(media_hdr),hlen=strlen(header),wlen=strlen(walk);
-    char *source=malloc(HeadBytes+tlen+clen+mlen+hlen+wlen+sizeof kernels);
+    size_t tlen=strlen(thermal),clen=strlen(yarns),alen=strlen(axes),olen=strlen(air),mlen=strlen(media_hdr),hlen=strlen(header),wlen=strlen(walk);
+    char *source=malloc(HeadBytes+tlen+clen+alen+olen+mlen+hlen+wlen+sizeof kernels);
     if (!source) return NULL;
     int n=snprintf(source,HeadBytes,"%sconst hasQuery=%s;\nconst hasMotion=%s;\nconst hasAlpha=%s;\nconst hasSheer=%s;\n",
                    key&QueryOn ? "enable wgpu_ray_query;\n" : "",key&QueryOn ? "true" : "false",
@@ -260,6 +282,10 @@ static Kernels *compile(Compute *g,SharedCache *sc,unsigned key,bool seed,bool b
     pos+=tlen;
     memcpy(source+pos,yarns,clen);
     pos+=clen;
+    memcpy(source+pos,axes,alen);
+    pos+=alen;
+    memcpy(source+pos,air,olen);
+    pos+=olen;
     memcpy(source+pos,media_hdr,mlen);
     pos+=mlen;
     memcpy(source+pos,header,hlen);

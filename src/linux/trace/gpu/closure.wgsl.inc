@@ -84,7 +84,9 @@ fn finish(id:u32,s:Surface,view:vec3f)->Closure {
             }
             let q=n/m.coat.w;
             f0=mix(f0,sq((1.-q)/(1.+q)),l.coat);
-            alpha=sqrt(min(1.,sq(alpha)+2.*l.coat*sq(sq(coatRough))));
+            var glaze=sq(sq(coatRough));
+            if(hasCloth) {glaze=max(0.,glaze-s.coatWiden);}
+            alpha=sqrt(min(1.,sq(alpha)+2.*l.coat*glaze));
             rough=sqrt(alpha);
         }
         let sw=select(1.,max(0.,m.surface.z),inst);
@@ -115,7 +117,7 @@ fn finish(id:u32,s:Surface,view:vec3f)->Closure {
                 l.remaining=min(l.remaining,saturate((1.-albedo)/(1.-s.metal)));
             }
             if(hasCloth && l.cloth.on) {
-                let glaze=select(0.,2.*l.coat*sq(sq(coatRough)),l.coat>0.);
+                let glaze=select(0.,2.*l.coat*max(0.,sq(sq(coatRough))-s.coatWiden),l.coat>0.);
                 albedo=clothFinish(&l,s,alpha,aniso,Tint(st,l.tailDiel,dielectric*wetScale,wetScale,glaze));
             }
             var coatR=vec3f(0);
