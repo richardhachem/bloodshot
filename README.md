@@ -54,6 +54,7 @@ There are no ready-made downloads yet, and the installers below give you the off
 
 ```powershell
 .\scripts\windows-setup.ps1 -RayQuery -Oidn
+. .\target\win\env.ps1    # in every new PowerShell window, so films find their libraries
 .\scripts\bloodshot.cmd build celadon
 .\target\celadon.exe --still target\cup.png --at f57
 ```
