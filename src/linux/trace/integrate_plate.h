@@ -109,6 +109,7 @@ static inline void plate_resolve_roi(Exposure *e,const World *world,const float 
     halo=ah;
   }
   if (c[BS_CAM_AIR_SIGMA_S]>0.f && c[BS_CAM_AIR_BILATERAL]>0.f && halo<8u) halo=8u;
+  if (e->mean_guides && halo<16u) halo=16u; // Open Image Denoise, as on macOS
   uint32_t x0=cx>halo ? cx-halo : 0u;
   uint32_t y0=cy>halo ? cy-halo : 0u;
   uint64_t x1=(uint64_t)cx+cw+halo,y1=(uint64_t)cy+ch+halo;

@@ -208,6 +208,11 @@ Options and overrides:
   and a temporary private Rust. It needs Git Bash and LLVM's `libclang.dll`.
   `-WgpuRoot <prefix>` installs a copy that was built before. To go back, run setup
   without either option.
+- `-Oidn` (or `bloodshot setup --oidn`) puts the official
+  [Open Image Denoise 2.5.1](https://github.com/RenderKit/oidn/releases/tag/v2.5.1) build,
+  checked by SHA-256, in `target\oidn`. `BLOODSHOT_DENOISE=oidn` then
+  [cleans `Scene3D` plates](../skills/bloodshot/references/rendering.md#open-image-denoise-on-windows)
+  on an NVIDIA card, and `bloodshot package` copies it with its licences.
 - If you override `BLOOD_CACHE_DIR`, point it at a native Windows path outside
   the checkout.
 

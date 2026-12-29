@@ -275,6 +275,21 @@ static const GpuCard *usual(void) {
     if (!best || list->card[i].kind>best->kind) best=&list->card[i];
   return best;
 }
+bool bs_gpu_current(GpuCard *out,char *err,size_t cap) {
+  pthread_once(&once,find_cards);
+  const GpuCard *c=NULL,*first=NULL;
+  if (asked()) {
+    if (!choose(&c,err,cap)) return false;
+  } else if ((first=usual()))
+    // The merged entry can know the PCI address that one API alone doesn't.
+    for (unsigned i=0;i<cards.count && !c;i++) if (same(first,&cards.card[i])) c=&cards.card[i];
+  if (!c) {
+    snprintf(err,cap,"no graphics card with a driver");
+    return false;
+  }
+  *out=*c;
+  return true;
+}
 // One card per call: numbers = memory in bytes, 1 for the default card, 1 for the asked card;
 // text = name, PCI address, driver and UUID, one per line. Returns how many cards there are.
 uint64_t bloodshot_gpu_card(uint32_t index,uint64_t *numbers,uint64_t n,uint8_t *text,uint64_t cap) {

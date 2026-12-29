@@ -1,0 +1,143 @@
+/// `BLOODSHOT_DENOISE` on Linux and Windows: opt-in, an error when the library is missing, closer
+/// to the truth than the raw plate, the same from both tracers, a film alpha left as traced, and a
+/// caught shadow that stays black.
+/// What needs the library is passed over where it isn't installed.
+namespace bloodshot
+
+/// One plate without the built-in filter, one that asks for it, and one on a shadow catcher. The
+/// path "temporal" asks for an exposure with history instead.
+priv fn linux_oidn_render(path: str) needs { Host, std.sys.Fs } fails { Error, std.sys.IoError } {
+    if path == "temporal" {
+        let g = Geometry3D {}
+        let panel = g.add(Mesh3D.panel())
+        let s = Scene3D {}
+        s.begin(Camera3D { eye: v3(0.0, 0.0, 4.0), target: v3(0.0, 0.0, 0.0), focus_distance: 4.0, fov_y_deg: 30.0 },
+            Trace3D { temporal: .Some(Temporal3D { frame: 0u64, history: 1u32 }) })
+        s.instance(panel, Transform3D {}, Material3D {})
+        let _ = trace_size(g, s, 8u32, 8u32)?
+        return
+    }
+    let out: Vec<u8> = []
+    for passes in [0u32, 2u32] {
+        let (g, s) = film_alpha_scene(true, passes, 0.0)
+        linux_gpu_push(mut out, trace_size(g, s, FILM_ALPHA_W, FILM_ALPHA_H)?, FILM_ALPHA_W, 0u32, FILM_ALPHA_H)
+    }
+    let caught = catcher_plate(CatcherCase { floor: .Shadow, ball_color: v3(0.7, 0.2, 0.1) })?
+    linux_gpu_push(mut out, caught, CATCHER_W, 0u32, CATCHER_H)
+    std.sys.Fs.write(path, out)?
+}
+
+priv fn linux_oidn_child(path: str, env: [(str, str)]) -> std.sys.Output
+    needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let set: Vec<(str, str)> = [("BLOODSHOT_LINUX_GPU_OUT", path.clone()), ("BLOODSHOT_GPU_INFO", "1")]
+    for (k, v) in env { set.push((k.clone(), v.clone())) }
+    reexec_self_with_env(
+        ["BLOODSHOT_DENOISE", "BLOODSHOT_DENOISE_AUX", "BLOODSHOT_DENOISE_QUALITY", "BLOODSHOT_OIDN_DEVICE", "BLOODSHOT_SPP"
+            "BLOODSHOT_BOUNCES"],
+        set.view_of(),
+    )?
+}
+
+priv fn linux_oidn_plate(path: str, env: [(str, str)]) -> Vec<f32>
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs } fails { Error, std.sys.IoError } {
+    let out = linux_oidn_child(path, env)?
+    if !(out.status is std.sys.Exit.Code { code: 0u8 }) { fail err(ErrorKind.Host, "OIDN child failed: ${out.stdout} ${out.stderr}") }
+    linux_gpu_read(path)?
+}
+
+/// Root mean square difference of the light in two plates where `a` is opaque, highlights held to 1.
+priv fn linux_oidn_gap(a: Vec<f32>, b: Vec<f32>, plate: u64) -> f64 {
+    let count = FILM_ALPHA_W.to_u64() * FILM_ALPHA_H.to_u64()
+    let sum = 0.0f64
+    let solid = 0u64
+    for i in (plate * count)..((plate + 1) * count) {
+        if a[4 * i + 3] < 1.0 { continue }
+        solid += 1
+        for c in 0..3 {
+            let d = std.f32.min(a[4 * i + c], 1.0) - std.f32.min(b[4 * i + c], 1.0)
+            sum += (d * d).to_f64()
+        }
+    }
+    std.f64.sqrt(sum / (3 * solid).to_f64())
+}
+
+priv fn linux_oidn_same(a: Vec<f32>, b: Vec<f32>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+test "bloodshot.gpu: Open Image Denoise is opt-in on Linux and Windows and keeps the film's alpha" {
+    if std.os.target_os() == 1u8 { return }
+    provide { Host, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio } {
+        let role = std.sys.Env.var("BLOODSHOT_LINUX_GPU_OUT") ?? ""
+        if role.len() > 0 {
+            try { linux_oidn_render(role)? } catch {
+                Error { kind, detail } => {
+                    std.sys.Stdio.eprintln(detail)
+                    fail err(kind, detail)
+                }
+                _ => ?
+            }
+            return
+        }
+        std.sys.Fs.make_dir_all("target") ?? ()
+        let raw = linux_oidn_plate("target/oidn_raw.bin", [("BLOODSHOT_SPP", "8")])?
+        let other = linux_oidn_plate("target/oidn_other.bin", [("BLOODSHOT_SPP", "8"), ("BLOODSHOT_DENOISE", "atrous")])?
+        assert linux_oidn_same(raw, other)
+
+        // A library that isn't there: an error when it was asked for, the usual picture for auto.
+        let gone = "target/no-such-library"
+        let missing = linux_oidn_child("target/oidn_missing.bin", [("BLOODSHOT_SPP", "8"), ("BLOODSHOT_DENOISE", "oidn"), ("BLOODSHOT_OIDN_LIB", gone.clone())])?
+        assert !(missing.status is std.sys.Exit.Code { code: 0u8 })
+        assert "${missing.stdout}${missing.stderr}".contains("no-such-library")
+        let auto = linux_oidn_plate("target/oidn_auto.bin", [("BLOODSHOT_SPP", "8"), ("BLOODSHOT_DENOISE", "auto"), ("BLOODSHOT_OIDN_LIB", gone.clone())])?
+        assert linux_oidn_same(raw, auto)
+
+        let first = linux_oidn_child("target/oidn_clean.bin", [("BLOODSHOT_SPP", "8"), ("BLOODSHOT_DENOISE", "oidn")])?
+        if !(first.status is std.sys.Exit.Code { code: 0u8 }) {
+            let said: str = "${first.stdout}${first.stderr}"
+            std.sys.Stdio.eprintln("oidn: passed over, $said")
+            assert said.contains("BLOODSHOT_DENOISE=oidn: ")
+            return
+        }
+        assert first.stderr.contains("trace: oidn ")
+        let clean = linux_gpu_read("target/oidn_clean.bin")?
+        let truth = linux_oidn_plate("target/oidn_truth.bin", [("BLOODSHOT_SPP", "1024")])?
+        let cpu = linux_oidn_plate("target/oidn_cpu.bin", [("BLOODSHOT_SPP", "8"), ("BLOODSHOT_DENOISE", "oidn"), ("BLOODSHOT_TRACE", "cpu")])?
+        for plate in 0u64..3u64 {
+            let before = linux_oidn_gap(raw, truth, if plate == 1u64 { 0u64 } else { plate })
+            let after = linux_oidn_gap(clean, truth, plate)
+            let apart = linux_oidn_gap(clean, cpu, plate)
+            std.sys.Stdio.eprintln("oidn plate $plate: raw=$before clean=$after CPU tracer=$apart")
+            // The ball on the catcher has little noise and is small, so its outermost ring of pixels, which
+            // gets a little softer than traced, weighs more.
+            assert after < (if plate == 2u64 { 0.9 } else { 0.7 }) * before && apart < 0.01
+        }
+        // The first raw plate has its alpha as traced; the filter smooths the second one's.
+        let count = FILM_ALPHA_W.to_u64() * FILM_ALPHA_H.to_u64()
+        for i in 0..(2 * count) {
+            let a = raw[4 * (i % count) + 3]
+            assert clean[4 * i + 3] == a
+            // Light and alpha are noisy together, so a pixel that lets light through keeps both.
+            if a < 1.0 { for c in 0..3 { assert (clean[4 * i + c] - raw[4 * (i % count) + c]).abs() < 0.0001 } }
+        }
+        // Floor alone: only a shadow, black, and smoothed by the catcher's own filter.
+        let gap = [0.0f64, 0.0]
+        let shaded = 0u64
+        for i in (2 * count)..(3 * count) {
+            if truth[4 * i] != 0.0 || truth[4 * i + 3] < 0.05 { continue }
+            shaded += 1
+            for c in 0..3 { assert clean[4 * i + c] == 0.0 }
+            gap[0] += (raw[4 * i + 3] - truth[4 * i + 3]).abs().to_f64()
+            gap[1] += (clean[4 * i + 3] - truth[4 * i + 3]).abs().to_f64()
+        }
+        std.sys.Stdio.eprintln("oidn caught shadow: pixels=$shaded raw=${gap[0] / shaded.to_f64()} clean=${gap[1] / shaded.to_f64()}")
+        assert shaded > 200 && gap[1] < 0.8 * gap[0]
+
+        let refused = linux_oidn_child("temporal", [("BLOODSHOT_DENOISE", "oidn")])?
+        std.sys.Stdio.eprintln("oidn temporal: ${refused.stderr}")
+        assert !(refused.status is std.sys.Exit.Code { code: 0u8 })
+        assert refused.stderr.contains("cannot clean Temporal3D exposures")
+    }
+}

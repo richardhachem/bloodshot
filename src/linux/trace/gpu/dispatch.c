@@ -139,7 +139,7 @@ enum { MapsOn=1, GlossOn=2, GlassOn=4, DetailOn=8, CoatOn=16, AirOn=32, DiOn=64,
        PaneOn=256, StarOn=512, PaintOn=1024, LocalOn=2048, SkinOn=4096, FiberOn=8192, FuzzOn=16384, PomOn=32768, Paged=65536,
            FireOn=131072, MediaOn=262144, QueryOn=524288, FilmOn=1048576, PrioOn=2097152, VolumeOn=4194304,
            MotionOn=8388608, CatcherOn=16777216,
-       AlphaOn=1<<25, ClothOn=1<<26, SheerOn=1<<27, TriOn=1<<28, WeatherOn=1<<29, Cache=12, HeadBytes=1024 };
+       AlphaOn=1<<25, ClothOn=1<<26, SheerOn=1<<27, TriOn=1<<28, WeatherOn=1<<29, MeanOn=1<<30, Cache=12, HeadBytes=1024 };
 typedef struct {
   uint64_t used;
   unsigned key;
@@ -240,6 +240,7 @@ static unsigned capability(const Exposure *e) {
   if (e->media) key|=MediaOn;
   if (w->mediums) key|=VolumeOn;
   if (e->film) key|=FilmOn;
+  if (e->mean_guides) key|=MeanOn;
   if (e->caught) key|=CatcherOn;
   return key;
 }
@@ -303,10 +304,11 @@ static Kernels *compile(Compute *g,SharedCache *sc,unsigned key,bool seed,bool b
     char *source=malloc(size);
     if (!source) return NULL;
     int n=snprintf(source,HeadBytes,"%s%sconst hasQuery=%s;\nconst hasMotion=%s;\nconst hasPrio=%s;\n"
-                   "const hasAlpha=%s;\nconst hasSheer=%s;\n",
+                   "const hasAlpha=%s;\nconst hasSheer=%s;\nconst meanGuides=%s;\n",
                    key&QueryOn ? "enable wgpu_ray_query;\n" : "",film_hdr,key&QueryOn ? "true" : "false",
                    key&MotionOn ? "true" : "false",key&PrioOn ? "true" : "false",
-                   key&AlphaOn ? "true" : "false",key&SheerOn ? "true" : "false");
+                   key&AlphaOn ? "true" : "false",key&SheerOn ? "true" : "false",
+                   key&MeanOn ? "true" : "false");
     for (unsigned i=0;i<sizeof flags/sizeof flags[0];i++) {
       int written=snprintf(source+n,HeadBytes-n,"const has%s=%s;\n",flags[i],key&(1u<<i) ? "true" : "false");
       if (written<0 || n+written>=HeadBytes) { free(source); return NULL; }
