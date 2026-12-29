@@ -143,6 +143,8 @@ static void shoot(void *ptr,unsigned row_idx) {
   Fog *f=ptr;
   unsigned y=f->vy0+row_idx;
   const World *w=f->e->world;
+  // Soft cutouts draw from the bits of each ray, and not from the last path here.
+  if (w->alpha) pt_set_coverage_key(0);
   for (unsigned x=f->vx0;x<f->vx1;x++) {
     unsigned i=y*f->w+x;
     Ray r={f->lens.eye,unit(axis_ray(f->lens,x*2+.5f,y*2+.5f,f->e->width,f->e->height))};
@@ -159,6 +161,7 @@ static void composite(void *ptr,unsigned row_idx) {
   Exposure *e=f->e;
   unsigned y=e->roi_y+row_idx;
   const float *c=e->world->c;
+  if (e->world->alpha) pt_set_coverage_key(0);
   for (unsigned x=e->roi_x;x<e->roi_x+e->roi_w;x++) {
     V sum=rgb(0);
     float mass=0;

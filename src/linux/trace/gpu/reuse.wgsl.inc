@@ -20,6 +20,7 @@ fn seed(@builtin(global_invocation_id) id:vec3u) {
     let pixel=p.y*cam.size.x+p.x;
     let l=lens(.5);
     let r=pinhole(l,p);
+    if(hasAlpha) {covKey=hash32(pixel+u32(cam.history.x)*0x9e3779b9u);}
     let hit=intersect(r,.5,1u,far);
     // Empty slots must not retain a previous frame's candidate.
     for(var i=0u;i<cam.diFields;i++) {aux[fieldIndex(p,i)]=vec4f(0);}

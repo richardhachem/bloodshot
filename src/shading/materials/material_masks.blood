@@ -112,7 +112,7 @@ pub struct MaterialMasks3D {
     pub medium_id: u32 = 0u32
 }
 
-/// Woven cloth as two crossing yarn systems (MetalRT). The material's own `albedo`,
+/// Woven cloth as two crossing yarn systems. The material's own `albedo`,
 /// `roughness` and positive `anisotropy` describe the warp, which runs along mesh V; the
 /// fields here describe the weft, which runs along U. Each ray picks one yarn by the
 /// filtered `warp` coverage, so the two highlights cross and stay energy conserving at

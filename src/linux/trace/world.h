@@ -26,6 +26,10 @@ static inline uint32_t scrim_bit(const Material *m) { return Indirect<<(uint32_t
 static inline uint32_t reflection_mask(const Material *m) { return Indirect|scrim_bit(m); }
 // The sign of pbr.w flips normal Y; its magnitude packs alpha_map and holdout.
 static inline bool pt_is_holdout(const Material *m) { return fabsf(m->pbr.w)>(float)BS_DRAW_HOLDOUT_BIT; }
+// Material3D.shadow_catcher, see catcher.h.
+static inline bool pt_is_catcher(const Material *m) {
+  return m->finish.w==BS_DRAW_INSTANCE && ((uint32_t)m->origin.w&BS_DRAW_SHADOW_CATCHER_BIT)!=0u;
+}
 static inline float pt_alpha_binding(const Material *m) {
   float tag=fabsf(m->pbr.w)-1.f;
   return tag>=(float)BS_DRAW_HOLDOUT_BIT ? tag-(float)BS_DRAW_HOLDOUT_BIT : tag;
@@ -123,7 +127,7 @@ typedef struct {
   V4 fog0,fog1,fog3,fog4,air0,air1;
   float fog_sun_inscatter,fog_anisotropy;
   Tree tree;
-  bool panes,glass,dispersion,stellar,softboxes,nested_prio,med_analytic,med_tlas_nulls,alpha,holdout,reveal,transparent;
+  bool panes,glass,dispersion,stellar,softboxes,nested_prio,med_analytic,med_tlas_nulls,alpha,holdout,reveal,transparent,catcher;
   unsigned pilots;
   const Object *orbit;
   const Material *pilot;

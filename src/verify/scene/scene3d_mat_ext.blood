@@ -310,18 +310,10 @@ priv fn scene3d_metal_only_bits(scene: Scene3D) -> u32 {
     let count = scene.mat_exts.data.len() / MAT_EXT_WORDS
     for i in 0..count {
         let base = i * MAT_EXT_WORDS
-        if scene.mat_exts.data[base] != 0u32 { bits = bits | SKIP_MAT_MASKS }
+        // wgpu has the three fuzz masks (slots 9 to 11).
+        if (scene.mat_exts.data[base] & ~0xE00u32) != 0u32 { bits = bits | SKIP_MAT_MASKS }
         if scene.mat_exts.data[base + 24] != 0u32 { bits = bits | SKIP_MEDIUM3D }
-        // Ignore the sign bit on float words 26 (triplanar_scale), 54 (weft_anisotropy), and 55 (specular_aa) so -0.0 stays quiet.
-        let triplanar_nz = (scene.mat_exts.data[base + 26] & 0x7FFF_FFFFu32) != 0u32
-        let weft_aniso_nz = (scene.mat_exts.data[base + 54] & 0x7FFF_FFFFu32) != 0u32
-        let spec_aa_nz = (scene.mat_exts.data[base + 55] & 0x7FFF_FFFFu32) != 0u32
-        if scene.mat_exts.data[base + 25] != 0u32 || triplanar_nz ||
-            scene.mat_exts.data[base + 27] != 0u32 ||
-            scene.mat_exts.data[base + 52] != 0u32 || scene.mat_exts.data[base + 53] != 0u32 ||
-            weft_aniso_nz || spec_aa_nz ||
-            scene.mat_exts.data[base + 56] != 0u32 || scene.mat_exts.data[base + 57] != 0u32 ||
-            scene.mat_exts.data[base + 58] != 0u32 {
+        if scene.mat_exts.data[base + 25] != 0u32 {
             bits = bits | SKIP_MAT_EXT_OTHER
         }
     }
@@ -375,7 +367,7 @@ priv fn scene3d_metal_only_bits(scene: Scene3D) -> u32 {
                 }
             }
             if (kind >= DRAW_KIND_INSTANCE || kind == DRAW_KIND_BOUNCE_CARD) &&
-                scene.params[base + INST_ORIGIN + 3] >= INST_LIGHT_GROUP_UNIT {
+                scene.params[base + INST_ORIGIN + 3] % INST_SHADOW_CATCHER_BIT >= INST_LIGHT_GROUP_UNIT {
                 bits = bits | SKIP_LIGHT_GROUP
             }
             if (bits & SKIP_DRAW_METAL_ONLY) == SKIP_DRAW_METAL_ONLY { break }
@@ -397,10 +389,10 @@ priv fn scene3d_skipped_warnings(bits: u32, os: u8) -> Vec<str> {
         out.push("$platform: Medium3D is supported on the CPU tracer, and on wgpu/WGSL except beside a plume or in open air outside 8 plain boxes or with panes, mist or Air3D (the rest requires MetalRT on macOS)")
     }
     if (bits & SKIP_MAT_MASKS) != 0u32 {
-        out.push("$platform: Material3D.masks are supported on the CPU tracer and skipped on wgpu/WGSL (GPU support requires MetalRT on macOS)")
+        out.push("$platform: Material3D.masks other than fuzz are supported on the CPU tracer and skipped on wgpu/WGSL (GPU support requires MetalRT on macOS)")
     }
     if (bits & SKIP_MAT_EXT_OTHER) != 0u32 {
-        out.push("$platform: Material3D.weather, triplanar_scale, matte_group, weave (including sheer, fiber_tt, and fiber_tint), and specular_aa are supported on the CPU tracer and skipped on wgpu/WGSL (GPU support requires MetalRT on macOS)")
+        out.push("$platform: Material3D.matte_group is supported on the CPU tracer and skipped on wgpu/WGSL (GPU support requires MetalRT on macOS)")
     }
     if (bits & SKIP_LENS) != 0u32 {
         out.push("$platform: Camera3D/Trace3D lens controls (DRAW_KIND_LENS: cats_eye, anamorphic_squeeze, tilt, shift) are skipped (requires MetalRT on macOS)")

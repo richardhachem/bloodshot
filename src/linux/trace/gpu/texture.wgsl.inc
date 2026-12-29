@@ -8,6 +8,13 @@ fn wrap(j:i32,n:i32,mode:u32)->i32 {
     if(k<0){k+=period;}
     return select(k,period-1-k,k>=n);
 }
+// Set while a mask reads its alpha channel.
+var<private> alphaTap:bool=false;
+fn texelRgb(i:u32)->vec3f {
+    let t=bitcast<vec4f>(texelAt(i));
+    if(hasCloth && alphaTap) {return t.www;}
+    return t.xyz;
+}
 fn bilinear(base:u32,size:vec2u,uv:vec2f,mode:u32)->vec3f {
     let p=uv*vec2f(size)-.5;
     let i=vec2i(floor(p));let k=fract(p);
@@ -16,8 +23,8 @@ fn bilinear(base:u32,size:vec2u,uv:vec2f,mode:u32)->vec3f {
     let y=base+size.x*u32(wrap(i.y,i32(size.y),mode/3u));
     let b=base+size.x*u32(wrap(i.y+1,i32(size.y),mode/3u));
     return mix(
-        mix(bitcast<vec4f>(texelAt(y+x)).xyz,bitcast<vec4f>(texelAt(y+a)).xyz,k.x),
-        mix(bitcast<vec4f>(texelAt(b+x)).xyz,bitcast<vec4f>(texelAt(b+a)).xyz,k.x),
+        mix(texelRgb(y+x),texelRgb(y+a),k.x),
+        mix(texelRgb(b+x),texelRgb(b+a),k.x),
         k.y);
 }
 struct UV { st:vec2f, dx:vec2f, dy:vec2f, }
@@ -27,7 +34,7 @@ fn textureMap(index:f32,color:bool,uv:UV)->vec3f {
     let mode=id>>12u;
     var size=info.xy;
     var base=info.z;
-    if(info.w==1u) {return bitcast<vec4f>(texelAt(base)).xyz;}
+    if(info.w==1u) {return texelRgb(base);}
     // Bring very long repeating axes back into the integer sample range.
     let clamped=vec2<bool>(mode%3u==1u,mode/3u==1u);
     let st=select(uv.st,select(2.*fract(.5*uv.st),saturate(uv.st),clamped),abs(uv.st)>vec2f(16000));
@@ -52,9 +59,10 @@ fn textureMap(index:f32,color:bool,uv:UV)->vec3f {
         base+=size.x*size.y;
         size=(size+1u)/2u;
     }
-    if(!ok || (!near && all(size==vec2u(1)))) {return bitcast<vec4f>(texelAt(base)).xyz;}
+    if(!ok || (!near && all(size==vec2u(1)))) {return texelRgb(base);}
     let dir=select(vec2f(xy,mean+halfD-diag.x),vec2f(mean+halfD-diag.y,xy),diag.x>diag.y);
-    let axis=select(dir*(major/(max(1.e-15,length(dir))*vec2f(size))),vec2f(0),near);
+    // The axis is in texels of level 0, so divide by that size, as the CPU does.
+    let axis=select(dir*(major/(max(1.e-15,length(dir))*vec2f(info.xy))),vec2f(0),near);
     let steps=select(u32(clamp(ceil(major/minor-.05),1.,16.)),1u,near);
     var sum=vec3f(0);
     for(var j=0u;j<steps;j++) {
@@ -148,7 +156,16 @@ fn pomUv(index:f32,heightScale:f32,uvIn:UV,ab:vec3f,ac:vec3f,du:vec2f,dv:vec2f,
 struct Surface {
     point:vec3f, axes:mat3x3f, coatAxes:mat3x3f, geometric:vec3f, base:vec3f, emission:vec3f,
     rough:f32, coatRough:f32, metal:f32, front:bool, water:f32, ao:f32, footprint:f32, level:vec3f, tissue:vec2f, strand:vec2f,
+    yarn:vec3f, // cloth: weft anisotropy (0 = warp only), weft share, weft roughness
+    nap:vec4f, napRough:f32, // fuzz color, weight and roughness after their masks
+    coatWiden:f32, // what specular_aa added to coatRough^4
 }
+// What specular_aa adds to alpha^2: GGX slopes have variance alpha^2/2 per axis, so averaging
+// away a slope variance s2 leaves alpha^2 + 2*s2. The last term is 16-bit rounding of a unit normal.
+fn normalWiden(len:f32,strength:f32,aa:f32)->f32 {
+    return 2.*aa*sq(strength)*max(0.,(1.-len)/max(len,.05)-3.e-5);
+}
+fn widenRough(rough:f32,widen:f32)->f32 {return sqrt(sqrt(min(1.,sq(rough*rough)+widen)));}
 fn tangent(n:vec3f,t:vec3f,b:vec3f)->mat3x3f {
     let v=t-n*dot(n,t);
     let x=select(unit(v),basis(n)[0],dot(v,v)<1.e-16);
@@ -212,7 +229,7 @@ fn surface(h:Hit,r:Ray,time:f32,width:f32,frame:mat3x3f,raster:bool,allowPom:boo
     let g=select(surf.g,-surf.g,dot(surf.g,r.d)>0.);
     let f=faceAxes(surf,n);
     let lp=(1.-q.x-q.y)*p+q.x*position(b,delta,time)+q.y*position(c,delta,time);
-    var s=Surface(pose0.origin+pose0.axis*lp,f,f,g,m.base.xyz,m.emit.xyz,m.base.w,m.optic.y,m.emit.w,front,0.,1.,width,n,vec2f(1,0),vec2f(0));
+    var s=Surface(pose0.origin+pose0.axis*lp,f,f,g,m.base.xyz,m.emit.xyz,m.base.w,m.optic.y,m.emit.w,front,0.,1.,width,n,vec2f(1,0),vec2f(0),vec3f(0),vec4f(saturate(m.fuzz.xyz),m.fuzz.w),m.surface.x,0.);
     let painted=hasPaint && (m.span&BS_SPAN_PAINT)!=0u;
     var domain:Domain;
     var source:vec3f;
@@ -240,6 +257,11 @@ fn surface(h:Hit,r:Ray,time:f32,width:f32,frame:mat3x3f,raster:bool,allowPom:boo
     var hasRoughVar=false;
     var coatRoughVar=0.;
     var hasCoatRoughVar=false;
+    var kept=vec2f(1); // length of the filtered normals, for specular_aa
+    var masks=vec4u(0);
+    if(hasCloth) {masks=clothMasks(h.id);s.yarn.z=weftRough(h.id);}
+    var solid:Planes; // the projection of Material3D.triplanar_scale
+    if(hasTri && triScale(h.id)>0.) {solid=planes(s.point,n,triScale(h.id),width,true);}
     if(hasMaps) {
         var pitch=width;
         if(raster) {pitch*=min(1.,cam.mapPitch*max(0.,dot(r.d,frame[2])));}
@@ -248,8 +270,8 @@ fn surface(h:Hit,r:Ray,time:f32,width:f32,frame:mat3x3f,raster:bool,allowPom:boo
         let inst=m.finish.w==0.;
         let hasOther=m.maps.x!=0. || m.maps.y!=0. || m.maps.z!=0. ||
             m.pbr.x!=0. || m.pbr.y!=0. || m.pbr.z!=0. ||
-            m.y.w!=0. || m.scatter.w!=0. || m.aux_maps.x!=0. || m.aux_maps.y!=0.;
-        if(hasPom && allowPom && inst && hasOther && m.aux_maps.z>0. && m.aux_maps.w>0. && !(hasFiber && m.cone.w==6.)) {
+            m.y.w!=0. || m.scatter.w!=0. || m.aux_maps.x!=0. || m.aux_maps.y!=0. || any(masks!=vec4u(0));
+        if(hasPom && allowPom && inst && hasOther && !(hasTri && solid.on) && m.aux_maps.z>0. && m.aux_maps.w>0. && !(hasFiber && m.cone.w==6.)) {
             uv=pomUv(m.aux_maps.z,m.aux_maps.w,uv,edge,other,u,v,m.maps.w,f,-r.d);
         }
         // Thin glaze (clearcoat <= 0.3) follows substrate POM; thick lacquer stays flush.
@@ -258,9 +280,10 @@ fn surface(h:Hit,r:Ray,time:f32,width:f32,frame:mat3x3f,raster:bool,allowPom:boo
         // One gather site for all image roles. The registered RG16 slope
         // sheet covers only its surveyed window, not the entire albedo.
         let slope=select(0.,m.lamp.y,m.finish.w==-2.);
-        let refs=array<f32,11>(m.maps.x,m.maps.y,m.maps.z,m.pbr.x,m.pbr.y,m.pbr.z,m.y.w,slope,m.scatter.w,
-                               select(0.,m.aux_maps.x,inst),select(0.,m.aux_maps.y,inst));
-        for(var j=0u;j<11u;j++) {
+        let refs=array<f32,15>(m.maps.x,m.maps.y,m.maps.z,m.pbr.x,m.pbr.y,m.pbr.z,m.y.w,slope,m.scatter.w,
+                               select(0.,m.aux_maps.x,inst),select(0.,m.aux_maps.y,inst),
+                               f32(masks.x&65535u),f32(masks.y&65535u),f32(masks.z&65535u),f32(masks.w&65535u));
+        for(var j=0u;j<select(11u,15u,hasCloth);j++) {
             if(refs[j]==0.) {continue;}
             var region=uv;
             if(j==8u || j==9u) {region=coatUv;}
@@ -272,14 +295,53 @@ fn surface(h:Hit,r:Ray,time:f32,width:f32,frame:mat3x3f,raster:bool,allowPom:boo
                 blend=smoothstep(0.,.03,min(border.x,border.y));
                 if(blend==0.) {continue;}
             }
-            let sample=textureMap(refs[j],j==0u || j==4u,region);
+            var srgb=j==0u || j==4u;
+            var tri=solid;
+            if(hasCloth && j>=11u) {
+                let mask=masks[j-11u];
+                region=maskUv(mask,uv,m.maps.w);
+                srgb=(mask&0x100000u)!=0u;
+                alphaTap=((mask>>16u)&3u)==3u && j<14u;
+                if(hasTri) {
+                    tri.on=false;
+                    if((mask&0x200000u)!=0u) {
+                        let l=(1.-q.x-q.y)*normal(a,delta,time)+q.x*normal(b,delta,time)+q.y*normal(c,delta,time);
+                        let size=max(max(length(pose0.axis[0]),length(pose0.axis[1])),max(length(pose0.axis[2]),1.e-6));
+                        tri=planes(lp,select(vec3f(0,0,1),l,dot(l,l)>1.e-20),m.maps.w,width/size,false);
+                    }
+                }
+            }
+            if(hasTri && j==6u && inst && wetMesh(h.id)) {
+                tri.on=false;
+                if(m.maps.w!=1.) {region=footprint(coord,u,v,edge,other,r.d,1.,pitch,frame);}
+            }
+            var sample=vec3f(0);
+            var bend=vec3f(0);
+            var bent=0.;
+            for(var k=0u;k<select(1u,3u,hasTri && tri.on);k++) {
+                if(hasTri && tri.on) {
+                    if(tri.w[k]==0.) {continue;}
+                    region=planeUv(tri,k,refs[j],srgb,j<11u);
+                }
+                let one=textureMap(refs[j],srgb,region);
+                if(hasTri && tri.on) {
+                    sample+=tri.w[k]*one;
+                    let t=2.*one-1.;
+                    bent+=tri.w[k]*length(t);
+                    bend+=tri.w[k]*planeBend(tri,k,vec2f(t.x,t.y*select(-1.,1.,m.pbr.w>=0.))/max(.1,t.z));
+                } else {sample=one;}
+            }
+            if(hasTri) {bend-=n*dot(n,bend);}
+            if(hasCloth) {alphaTap=false;}
             switch j {
                 case 0u: {s.base*=sample;}
                 case 1u: {
                     let b0=2.*sample-1.;
                     // Toksvig variance-to-roughness from mipmapped (non-renormalized) tangent normals.
                     // RG16 slope maps store Z=1 (length >= 1), so they stay untouched.
-                    let nlen=length(b0);
+                    var nlen=length(b0);
+                    if(hasTri && tri.on) {nlen=bent;}
+                    if(hasCloth) {kept.x=nlen;}
                     if(m.maps.y>0. && nlen>.05 && nlen<.999) {
                         let s2=(1.-nlen)/nlen;
                         let k=min(m.detail.y,1.5);
@@ -291,9 +353,10 @@ fn surface(h:Hit,r:Ray,time:f32,width:f32,frame:mat3x3f,raster:bool,allowPom:boo
                         }
                     }
                     bump=(f[0]*b0.x+f[1]*(b0.y*select(-1.,1.,m.pbr.w>=0.)))*(m.detail.y/max(.1,b0.z));
+                    if(hasTri && tri.on) {bump=bend*m.detail.y;}
                 }
-                case 2u: {s.rough*=sample.x;s.tissue=sample.yz;}
-                case 3u: {s.rough*=sample.y;s.metal*=sample.z;}
+                case 2u: {s.rough*=sample.x;s.yarn.z*=sample.x;s.tissue=sample.yz;}
+                case 3u: {s.rough*=sample.y;s.yarn.z*=sample.y;s.metal*=sample.z;}
                 case 4u: {s.emission*=sample;}
                 case 5u: {s.metal*=sample.x;}
                 case 6u: {s.water=m.x.w*sample.x;}
@@ -304,7 +367,9 @@ fn surface(h:Hit,r:Ray,time:f32,width:f32,frame:mat3x3f,raster:bool,allowPom:boo
                 case 8u: {
                     let coatStr=select(1.,m.surface.w,inst);
                     let c0=2.*sample-1.;
-                    let cnlen=length(c0);
+                    var cnlen=length(c0);
+                    if(hasTri && tri.on) {cnlen=bent;}
+                    if(hasCloth) {kept.y=cnlen;}
                     if(m.scatter.w>0. && cnlen>.05 && cnlen<.999) {
                         let cs2=(1.-cnlen)/cnlen;
                         let ck=min(coatStr,1.5);
@@ -312,29 +377,50 @@ fn surface(h:Hit,r:Ray,time:f32,width:f32,frame:mat3x3f,raster:bool,allowPom:boo
                         hasCoatRoughVar=true;
                     }
                     coatBump=(f[0]*c0.x+f[1]*(c0.y*select(-1.,1.,m.pbr.w>=0.)))*(coatStr/max(.1,c0.z));
+                    if(hasTri && tri.on) {coatBump=bend*coatStr;}
                 }
                 case 9u: {s.coatRough=saturate(s.coatRough*sample.x);}
                 case 10u: {s.ao=mix(1.,saturate(sample.x),saturate(m.spec_tint.w));}
-                default: {}
+                default: {if(hasCloth) {clothMask(&s,h.id,j-11u,sample);}}
             }
         }
     }
     if(painted && (paintDelta.x!=0. || paintDelta.y!=0.)) {
         s.rough=saturate(s.rough+paintDelta.x);
+        s.yarn.z=saturate(s.yarn.z+paintDelta.x);
         s.metal=saturate(s.metal+paintDelta.y);
     }
     if(hasFiber && m.finish.w==0. && m.cone.w==6.) {return strand(s,surf,-r.d,time);}
     let baseCoatRough=s.coatRough;
+    if(hasCloth && hasMaps) {
+        let aa=clothAa(h.id);
+        if(aa>0.) {
+            hasRoughVar=false;hasCoatRoughVar=false;
+            if(hasTri && solid.on) {kept/=solid.w.x+solid.w.y+solid.w.z;}
+            let widen=normalWiden(kept.x,m.detail.y,aa);
+            s.rough=widenRough(s.rough,widen);
+            s.yarn.z=widenRough(s.yarn.z,widen);
+            if(m.scatter.w>0.) {
+                s.coatRough=widenRough(s.coatRough,normalWiden(kept.y,select(1.,m.surface.w,m.finish.w==0.),aa));
+            } else {
+                s.coatRough=widenRough(s.coatRough,widen);
+                s.coatWiden=sq(sq(s.coatRough))-sq(sq(baseCoatRough));
+            }
+        }
+    }
     if(hasMaps && hasRoughVar) {
         s.rough=sqrt(saturate(s.rough*s.rough+roughVar));
+        s.yarn.z=sqrt(saturate(s.yarn.z*s.yarn.z+roughVar));
     }
     if(hasMaps && hasCoatRoughVar) {
         s.coatRough=sqrt(saturate(s.coatRough*s.coatRough+coatRoughVar));
     }
+    let smoothYarn=s.rough;
     if(hasFire && m.closeX.w>=2.) {
         let spent=mix(st.y,vertexAt(a+delta).b.w,time);
         charSurface(&s,leaf,spent);
     }
+    var aged=!(hasWeather && weathered(h.id));
     if(hasDetail) {
         if(m.finish.y>0. || m.detail.w>0.) {
             var pitch=width;
@@ -366,6 +452,7 @@ fn surface(h:Hit,r:Ray,time:f32,width:f32,frame:mat3x3f,raster:bool,allowPom:boo
             s.base*=mix(vec3f(1),vec3f(.79,.66,.41),stain);
             s.rough=mix(s.rough,.87,stain);
             bump+=stain*(t.x*f[0]+t.y*f[1])*.24;
+            if(hasWeather && !aged) {weather(&s,&bump,h.id,s.point,n,width);aged=true;}
             if(m.y.w==0.) {s.water=m.x.w*(1.-smoothstep(-.15,.28,t.w));}
             let film=saturate(s.water);
             if(film>0.) {
@@ -376,10 +463,12 @@ fn surface(h:Hit,r:Ray,time:f32,width:f32,frame:mat3x3f,raster:bool,allowPom:boo
                 let pool=smoothstep(.45,.95,s.water);
                 bump*=1.-pool;
                 if(!(m.scatter.w>0.)) {s.coatRough=mix(s.coatRough,baseCoatRough,pool);}
+                if(hasCloth) {s.coatWiden=min(s.coatWiden,max(0.,sq(sq(s.coatRough))-sq(sq(baseCoatRough))));}
             }
         }
     }
-    if((hasMaps || hasDetail) && dot(bump,bump)>0.) {
+    if(hasWeather && !aged) {weather(&s,&bump,h.id,s.point,n,width);}
+    if((hasMaps || hasDetail || hasWeather) && dot(bump,bump)>0.) {
         let tilted=unit(n+bump);
         if(dot(tilted,r.d)<-1.e-5) {s.axes=tangent(tilted,f[0],f[1]);}
     }
@@ -389,6 +478,7 @@ fn surface(h:Hit,r:Ray,time:f32,width:f32,frame:mat3x3f,raster:bool,allowPom:boo
         if(cs<0.) {coatBump*=min(1.,.8*dot(n,view)/(-cs));}
         s.coatAxes=tangent(unit(n+coatBump),f[0],f[1]);
     } else {s.coatAxes=s.axes;}
+    if(hasCloth) {s.yarn.z=saturate(s.yarn.z+s.rough-smoothYarn);}
     s.base=saturate(s.base);
     return s;
 }

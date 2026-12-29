@@ -79,7 +79,9 @@ bool pt_material_validate(const Material *m, char *reason, size_t cap) {
   if (m->film.z<0)
     return mat_fail(reason,cap,"film_sigma_nm=%g must be >= 0",m->film.z);
   if (kind==BS_DRAW_INSTANCE) {
-    if (!integer(m->origin.w,0,8191))
+    const bool catcher=isfinite(m->origin.w) && m->origin.w>=BS_DRAW_SHADOW_CATCHER_BIT;
+    if (catcher && pt_is_holdout(m)) return mat_fail(reason,cap,"shadow_catcher cannot combine with holdout");
+    if (!integer(m->origin.w-(catcher ? BS_DRAW_SHADOW_CATCHER_BIT : 0),0,8191))
       return mat_fail(reason,cap,"shadow_group/camera_visible/transparent_shadows/light_group tag=%g out of integer [0, 8191] (light_group must be 0..7)",m->origin.w);
     if (m->lamp.x>1)
       return mat_fail(reason,cap,"print_mix=%g out of [0, 1]",m->lamp.x);

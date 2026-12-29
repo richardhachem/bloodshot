@@ -53,7 +53,8 @@ typedef struct {
   float map_pitch;
   uint32_t pilots,mists;
   float contact_range,contact_loss;
-  float fog_sun_inscatter,fog_anisotropy,fog_pad;
+  float fog_sun_inscatter,fog_anisotropy;
+  uint32_t cloth; // where pt_cloth's rows start in aux
   V4 fog0,fog1;
 } Batch;
 // Above the ray mask in DrawPacket.mask: the 1-based Medium3D, a tagged solid of
@@ -93,6 +94,9 @@ const char *pt_media_refusal(const World *w);
 size_t pt_media_words(const World *w,Batch *batch);
 const char *pt_media(Compute *g,TraceBuffers *b,const World *w,Batch *packet,Extras *extra);
 size_t pt_tile(const Exposure *e,Batch *batch);
+const char *pt_cloth(Compute *g,TraceBuffers *b,const World *w,const Batch *batch);
+bool pt_cloth_on(const BsMatExt *ext);
+bool pt_cloth_planes(const BsMatExt *ext);
 // Without a plan, checks only what the scene uses: that needs no device.
 const char *pt_layout(const Exposure *e,size_t storage,bool triangles,Layout *plan);
 bool pt_split(World *w);

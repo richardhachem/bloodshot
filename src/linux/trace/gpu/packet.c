@@ -5,7 +5,11 @@
 #include "../fuzz.h"
 #include "../reservoir.h"
 #include "../probes.h"
+#include "../mat_ext.h"
 #include "../medium.h"
+
+enum { ClothRows=12 };
+static const uint32_t nap_bits=1u<<BS_MAT_EXT_FUZZ_WEIGHT|1u<<BS_MAT_EXT_FUZZ_ROUGHNESS|1u<<BS_MAT_EXT_FUZZ_COLOR;
 
 // Reserve data[0..FuzzWords) for the 32x32x3 LTC sheen LUT so fuzz.wgsl.inc
 // reads the bound table via indexAt() instead of a 12 KiB WGSL const array.
@@ -88,16 +92,11 @@ static const Mips *bound_role(const Maps *m,unsigned j) {
   const Image *image=m->images+j/2;
   return image->active&(1u<<(j%2)) ? &image->role[j%2] : &empty;
 }
-// The tracer has priorities and media; say which other extension keeps a scene off it.
+// Says which extension that the shader lacks keeps a scene off it.
 static const char *mat_ext_refusal(const BsMatExt *ext) {
   if (!ext) return NULL;
-  if (ext->present_bits) return "Scene3D Material3D.masks are unsupported on wgpu";
+  if (ext->present_bits&~nap_bits) return "Scene3D Material3D.masks other than fuzz are unsupported on wgpu";
   if (ext->matte_group) return "Scene3D matte_group is unsupported on wgpu";
-  if (ext->weather_flags&BS_WEATHER_SURFACE_MASK) return "Scene3D Weathering is unsupported on wgpu";
-  if (ext->triplanar_scale!=0.f || ext->weather_flags) return "Scene3D triplanar_scale is unsupported on wgpu";
-  if (ext->sheer || ext->fiber_tt || ext->fiber_tint) return "Scene3D Weave sheer and fibers are unsupported on wgpu";
-  if (ext->weave_warp || ext->weft_finish || ext->weft_anisotropy!=0.f) return "Scene3D Weave is unsupported on wgpu";
-  if (ext->specular_aa!=0.f) return "Scene3D specular_aa is unsupported on wgpu";
   return NULL;
 }
 const char *pt_layout(const Exposure *e,size_t storage,bool triangles,Layout *p) {
@@ -106,7 +105,6 @@ const char *pt_layout(const Exposure *e,size_t storage,bool triangles,Layout *p)
   if (w->spheres) return "Scene3D SphereCloud3D is unsupported on wgpu";
   const char *media=pt_media_refusal(w);
   if (media) return media;
-  if (w->alpha) return "Scene3D alpha_map is unsupported on wgpu";
   if (w->holdout) return "Scene3D holdout is unsupported on wgpu";
   if (w->reveal) return "Scene3D PassReveal3D is unsupported on wgpu";
   if (w->fog3.x>0.f || w->fog3.y>0.f || w->fog3.z>0.f ||
@@ -313,7 +311,7 @@ static const char *atlas(Compute *g,TraceBuffers *b,const World *w,const Layout 
         if (n>x*y-i) n=x*y-i;
         if (p) {
           for (size_t q=0;q<n;q++)
-            buf[filled+q]=(V4){in[i+q].x,in[i+q].y,in[i+q].z,0};
+            buf[filled+q]=(V4){in[i+q].x,in[i+q].y,in[i+q].z,p->alpha[k] ? p->alpha[k][i+q] : 1};
         } else {
           for (size_t q=0;q<n;q++)
             buf[filled+q]=(V4){in[i+q].x,in[i+q].y,in[i+q].z,sky->cdf[i+q]};
@@ -346,7 +344,6 @@ const char *pt_pack(Compute *gpu,TraceBuffers *b,const World *w,const Layout *pl
   batch->contact_loss=w->contact_loss;
   batch->fog_sun_inscatter=w->fog_sun_inscatter;
   batch->fog_anisotropy=w->fog_anisotropy;
-  batch->fog_pad=0.f;
   batch->fog0=w->fog0;
   batch->fog1=w->fog1;
   batch->lights=w->light_count;
@@ -379,6 +376,47 @@ const char *pt_pack(Compute *gpu,TraceBuffers *b,const World *w,const Layout *pl
   return ok ? NULL : "cannot upload Scene3D draws";
 }
 
+// What Material3D.weave, the fuzz masks, specular_aa, triplanar_scale and weather hold. See cloth.wgsl.inc.
+bool pt_cloth_on(const BsMatExt *ext) {
+  return ext && (ext->weave_warp || ext->sheer || (ext->fiber_tt&0x00ff00ffu) || (ext->present_bits&nap_bits) || ext->specular_aa!=0.f ||
+                 ext->triplanar_scale>0.f || ext->weather_flags);
+}
+bool pt_cloth_planes(const BsMatExt *ext) {
+  uint32_t refs=ext->weave_warp;
+  for (unsigned k=BS_MAT_EXT_FUZZ_WEIGHT;k<=BS_MAT_EXT_FUZZ_COLOR;k++)
+    if (ext->present_bits&(1u<<k)) refs|=ext->slots[k];
+  return ext->triplanar_scale>0.f || (refs&BS_MASK_TRIPLANAR_BIT) || (ext->weather_flags&BS_WEATHER_WETNESS_MESH_UV);
+}
+static V4 four(const float *a) { return (V4){a[0],a[1],a[2],a[3]}; }
+const char *pt_cloth(Compute *g,TraceBuffers *b,const World *w,const Batch *batch) {
+  if (batch->cloth==batch->di_base) return NULL;
+  V4 *rows=calloc((size_t)ClothRows*w->count,sizeof(V4));
+  if (!rows) return "cannot allocate Scene3D cloth";
+  for (unsigned j=0;j<w->count;j++) {
+    const Object *o=w->objects+j;
+    if (o->m.finish.w!=0 || !pt_cloth_on(o->ext)) continue;
+    V4 *row=rows+(size_t)ClothRows*j;
+    row[0]=pt_unpack_unorm4x8(o->ext->weft_finish);
+    row[1]=pt_unpack_unorm4x8(o->ext->sheer);
+    row[2]=pt_unpack_unorm4x8(o->ext->fiber_tt);
+    row[2].w=o->ext->weft_anisotropy;
+    row[3]=pt_unpack_unorm4x8(o->ext->fiber_tint);
+    row[6]=four(o->ext->ao);
+    row[7]=four(o->ext->mottle);
+    row[8]=four(o->ext->top);
+    row[9]=four(o->ext->grime);
+    row[10]=four(o->ext->weather_params);
+    row[11]=(V4){o->ext->grime_base_y,o->ext->top_threshold,o->ext->streak_scale,(float)(o->ext->weather_flags&BS_WEATHER_SURFACE_MASK)};
+    // A MaskRef has 23 bits, which a float holds exactly.
+    row[4].x=(float)o->ext->weave_warp;
+    for (unsigned k=0;k<3;k++)
+      if (o->ext->present_bits&(1u<<(BS_MAT_EXT_FUZZ_WEIGHT+k))) row[4][k+1]=(float)o->ext->slots[BS_MAT_EXT_FUZZ_WEIGHT+k];
+    row[5]=(V4){1,o->ext->specular_aa,o->ext->triplanar_scale,(o->ext->weather_flags&BS_WEATHER_WETNESS_MESH_UV)!=0};
+  }
+  wgpuQueueWriteBuffer(g->queue,b->aux.handle,(size_t)batch->cloth*sizeof(V4),rows,(size_t)ClothRows*w->count*sizeof(V4));
+  free(rows);
+  return NULL;
+}
 // Read-only within the path kernel. Keep the whole (ping-ponged) probe
 // lattice across strips, but only the usable rows of reservoir/backdrop.
 // Explicit halo means an edge pixel has the same neighbours at any tiling.
@@ -390,6 +428,9 @@ size_t pt_tile(const Exposure *e,Batch *t) {
   size_t words=t->cells*2ull*sizeof(Probe)/sizeof(V4);
   t->coal=words;
   words+=pt_clusters(w,t);
+  t->cloth=words;
+  for (unsigned j=0;j<w->count;j++)
+    if (pt_cloth_on(w->objects[j].ext)) { words+=(size_t)ClothRows*w->count; break; }
   t->di_base=words;
   if (c[BS_CAM_DI_CANDIDATES] && (w->light_count || w->dome)) {
     unsigned last=t->origin+t->rows+6;

@@ -368,6 +368,8 @@ V pt_visibility(const World *w,V p,V d,float length,float time) {
 static V visibility_skipped(const World *w,V p,V d,float length,float time,float start,
                             unsigned ignore,uint32_t within,uint32_t seed,bool *skipped) {
   float end=endpoint(length);
+  const bool lamps_pass=(ignore&PtLampsPass)!=0u;
+  ignore&=PtLampsPass-1u;
   bool clear_shadow=w->glass && !w->dispersion && w->c[BS_CAM_DENOISE_PASSES]>0 && w->c[BS_CAM_HISTORY_COUNT]==0 &&
       w->c[BS_CAM_FIREFLY_LIMIT]>0 && w->c[BS_CAM_PHOTONS]==0 && w->c[BS_CAM_BOUNCES]>=4;
   const bool has_med=w->mediums!=NULL;
@@ -384,7 +386,7 @@ static V visibility_skipped(const World *w,V p,V d,float length,float time,float
   V tau=rgb(1);
   unsigned trans_hits=0;
   for (unsigned k=0;k<32;k++) {
-    Hit h=pt_hit(w,(Ray){p,d},time,(ignore || clear_shadow || w->med_tlas_nulls) ? NearestShadow : Shadow,start,end);
+    Hit h=pt_hit(w,(Ray){p,d},time,(ignore || lamps_pass || clear_shadow || w->med_tlas_nulls) ? NearestShadow : Shadow,start,end);
     if (!found(h))
       return has_med ? tau*pt_medium_last_stretch(w,&media,p,d,seg_start,end,time,k,seed) : tau;
     if (w->med_tlas_nulls && !pt_is_sphere_hit(w,h.id) && w->objects[h.id].null_med)
@@ -394,6 +396,8 @@ static V visibility_skipped(const World *w,V p,V d,float length,float time,float
     if (ignore && !m->finish.w && (((unsigned)m->origin.w>>1)&255u)==ignore) {
       // A source inside its own housing still sees every other caster.
       if (skipped) *skipped=true;
+    } else if (lamps_pass && m->finish.w>0) {
+      // A lamp in front of another is no object that casts a shadow.
     } else if (m->finish.w==-6) {
       // Both broad faces share one instance. Pay half the optical
       // depth at each crossing, using the normal at this shutter time.
