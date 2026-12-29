@@ -335,7 +335,9 @@ pub fn TokenStream.draw(
         if raw_a > 0.004 {
             let tg_raw = place(mut v, tok.raw_key, fx + g.padding - slack_raw, ui.nonneg_f32(g.fy + text_top + g.raw_dy), tok.raw_bw, line_h)
             let txt_st = v.style(ui.Style { font: text_font, color: .Some(with_alpha(ink, raw_a)) })
+            let before = v.decl.len()
             v.text_box("t", tok.raw, ui.Sizing.Fixed { pt: tok.raw_bw }, ui.Sizing.Fixed { pt: line_h }, txt_st)
+            grow_last_text(mut stage, v, before, ui.NO_NODE)
             stage.glide_last_at(v, loose)
             stage.mask_last(v, mask_bits)
             v.end(move tg_raw)
@@ -352,10 +354,12 @@ pub fn TokenStream.draw(
                     tok.clean_bw, line_h,
                 )
                 let clean_st = v.style(ui.Style { font: text_font, color: .Some(with_alpha(clean_ink, clean_a)) })
+                let before = v.decl.len()
                 match tok.clean {
                     Option.Some(c) => v.text_box("t", c, ui.Sizing.Fixed { pt: tok.clean_bw }, ui.Sizing.Fixed { pt: line_h }, clean_st)
                     Option.None => v.text_box("t", tok.raw, ui.Sizing.Fixed { pt: tok.clean_bw }, ui.Sizing.Fixed { pt: line_h }, clean_st)
                 }
+                grow_last_text(mut stage, v, before, ui.NO_NODE)
                 stage.glide_last_at(v, loose)
                 stage.mask_last(v, mask_bits)
                 v.end(move tg_clean)

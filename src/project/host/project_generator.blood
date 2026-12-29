@@ -46,6 +46,12 @@ priv fn ProjectGenerator.font(g: ProjectGenerator) -> ui.Font {
     ui.Font.aligned(g.size, face, align)
 }
 
+/// The font the native text host draws `measure_text`'s line in.
+priv fn ProjectGenerator.native_font(g: ProjectGenerator) -> ui.Font {
+    let font = g.font()
+    ui.Font { face: native_text_face(font.face), ..font }
+}
+
 // One LF-delimited run per line. Eight full blocks fit 512 slab nodes and 16 KiB of text.
 // A zero count rejects the whole block before drawing anything.
 priv struct ProjectTextBlock {
@@ -273,7 +279,7 @@ pub fn draw_project_generator(
         }
         let run_h = text_run_box_height(g.size.to_f64()).to_f32()
         let pad = (run_h - h) * 0.5
-        let font = g.font()
+        let font = g.native_font()
         if block.count == 1 && (rect.h <= natural || (g.valign != "top" && g.valign != "bottom")) {
             // A row centered in rect (including rect.h <= natural) clips identically to
             // rect intersected with the widened run box without adding clip-stack nodes.
@@ -285,16 +291,19 @@ pub fn draw_project_generator(
             v.end(move box)
             return
         }
-        let box = stage.place_bleed(mut v, id, rect.x, rect.y, rect.w, rect.h)
-        let clip_st = v.style(ui.Style { clip_children: true })
-        v.stack("block", ui.Box { style: clip_st, w: w, h: ui.Sizing.Fixed { pt: rect.h } }) { mut v =>
+        // The block clips its rows to the rect, but for the ink a letter has outside its advance: the
+        // hook of a j that starts a line.
+        let side = TEXT_SIDE_EM * g.size
+        let box = stage.place_bleed(mut v, id, rect.x - side, rect.y, rect.w + 2.0 * side, rect.h)
+        let block_w = ui.Sizing.Fixed { pt: rect.w + 2.0 * side }
+        v.stack("block", ui.Box { style: v.style(ui.Style { clip_children: true }), w: block_w, h: ui.Sizing.Fixed { pt: rect.h } }) { mut v =>
             let keys = "0123456789abcdef"
             let start: u64 = 0
             for i in 0..block.count {
                 let end = block.ends[i]
                 let y = top + i.to_f32() * block.step - pad
                 if start < end && y < rect.h && y + run_h > 0.0 {
-                    let row = stage.place_signed(mut v, keys[i..i + 1], 0.0, y, rect.w, run_h)
+                    let row = stage.place_signed(mut v, keys[i..i + 1], side, y, rect.w, run_h)
                     let txt_st_2 = v.style(ui.Style { font: font, color: .Some(paint) })
                     v.text_box("line", g.text[start..end], w, ui.Sizing.Fixed { pt: run_h }, txt_st_2)
                     v.end(move row)

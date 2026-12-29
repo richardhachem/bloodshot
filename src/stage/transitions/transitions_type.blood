@@ -38,12 +38,14 @@ pub fn draw_text_intro_rise(
     let e = ease_quint_out(u)
     let a = smoother(ui.clamp01(u * 1.8)) * ink.a
     let dy = travel_pt * (1.0 - e)
-    let mask = if u < 0.995 {
-        fx_mask_box(mut v, "${key}_m", ui.Rect.new(x - 4.0, y - 2.0, w + 16.0, lh + 4.0))
-    } else {
-        0u64
+    let mask = 0u64
+    let mask_node = ui.NO_NODE
+    if u < 0.995 {
+        let side = std.num.max<f32>(4.0, text_side_pad(size_pt))
+        mask = fx_mask_box(mut v, "${key}_m", ui.Rect.new(x - side, y - 2.0, w + 12.0 + side, lh + 4.0))
+        mask_node = (v.decl.len() - 1).to_u32()
     }
-    fx_run(mut v, mut stage, key, text, FxRun { x, y: y + dy, size_pt, face, ink: with_alpha(ink, a), mask })
+    fx_run(mut v, mut stage, key, text, FxRun { x, y: y + dy, size_pt, face, ink: with_alpha(ink, a), mask, mask_node })
     w
 }
 
@@ -95,6 +97,8 @@ priv struct FxFrRun {
     face: u8
     ink: ui.Color
     mask: u64
+    /// Mask box to grow with a face taller than `lh`, or `ui.NO_NODE`.
+    mask_node: u32 = ui.NO_NODE
 }
 
 /// Per-letter stagger of `draw_feathered_rise` for an `n`-letter word: short headlines step
@@ -168,8 +172,10 @@ priv fn fx_fr_add_milli(s: str, span: FxFrSpan, mut milli: f32) {
 priv fn fx_fr_run_w(mut v: ui.View<PreviewMsg>, mut stage: Stage, key: str, s: str, r: FxFrRun) {
     if s.len == 0 || r.ink.a <= 0.002 || r.size_pt <= 0.0 { return }
     let g = place(mut v, key, r.x, r.y, r.w, r.lh)
-    let txt_st = v.style(ui.Style { font: ui.Font.sized(r.size_pt, r.face), color: .Some(r.ink) })
+    let txt_st = v.style(ui.Style { font: ui.Font.sized(r.size_pt, native_text_face(r.face)), color: .Some(r.ink) })
+    let before = v.decl.len()
     v.text_box("t", s, ui.Sizing.Fixed { pt: r.w }, ui.Sizing.Fixed { pt: r.lh }, txt_st)
+    grow_last_text(mut stage, v, before, r.mask_node)
     stage.glide_last(v)
     if r.mask != 0 { stage.mask_last(v, r.mask) }
     v.end(move g)

@@ -1,0 +1,220 @@
+/// Every way the engine draws a line of text puts all of its ink on the picture: the lit pixels
+/// reach exactly as far as `exact_ink` says, with the tails of g, j, p, q and y and the accents of
+/// capitals, in faces taller than the standard `16/13` em line box (Segoe UI is 1.33 em).
+namespace bloodshot
+
+@derive(Copy, Eq)
+priv enum TailsHelper { Text, IntroRise, MaskedRise, SlotRoll, FeatheredRise, CaseRoll, Reveal }
+
+@derive(Copy)
+priv struct TailsRig {
+    helper: TailsHelper
+    size_pt: f32
+    face: u8
+    /// `1.0` is settled; just under it the line is seated but its entrance mask is still on.
+    progress: f32
+    /// Draws `HOOKS`, whose first and last letters reach past the ends of the line.
+    hooks: bool = false
+}
+
+priv const TAILS: str = "Égj ÇŒpqy"
+priv const HOOKS: str = "jour gf"
+priv const TAILS_X: f32 = 40.0
+priv const TAILS_Y: f32 = 110.0
+
+impl Painter for TailsRig {
+    fn draw(rig: TailsRig, _s: Sample, mut stage: Stage, mut v: ui.View<PreviewMsg>) {
+        let bg = v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 1.0)) })
+        let ink = ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
+        let (x, y, size_pt, face) = (TAILS_X, TAILS_Y, rig.size_pt, rig.face)
+        let text = if rig.hooks { HOOKS } else { TAILS }
+        let rise = MaskedRiseSpec { x, y, size_pt, face, ink, progress: rig.progress }
+        v.stack("root", ui.Box { style: bg, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            match rig.helper {
+                .Text => draw_text(mut v, mut stage, "t", text, TextSpec { x, y, size_pt, face, ink })
+                .IntroRise => { let _ = draw_text_intro_rise(mut v, mut stage, "t", text, rise) }
+                .MaskedRise => draw_masked_rise(mut v, mut stage, "t", text, rise)
+                .SlotRoll => draw_slot_roll(mut v, mut stage, "t", SlotRollSpec {
+                    old_text: "a", new_text: text, x, y, size_pt, face, old_ink: ink, new_ink: ink, progress: rig.progress
+                })
+                .FeatheredRise => draw_feathered_rise(mut v, mut stage, "t", text, FeatheredRiseSpec {
+                    x, y, size_pt, face, ink, t_ns: ms(5000)
+                })
+                .CaseRoll => draw_case_roll(mut v, mut stage, "t", CaseRollText { from_ch: "é", to_ch: "É", suffix: "gj ÇŒpqy" },
+                    CaseRollSpec { x, y, size_pt, face, ink, progress: rig.progress })
+                .Reveal => {
+                    let type_box = TypeBox { pt: size_pt, face, lh: line_height(size_pt), cap: 0.7 * size_pt
+                        cap_mid_rel: 0.6 * size_pt, base_rel: size_pt, ink_dy: 0.0, pill_h: size_pt }
+                    draw_text_reveal(mut v, mut stage, "t", TextRevealSpec {
+                        text, align_x: .Left(x), align_y: .Top(y), type_box, ink
+                        reveal: .RollUp { at_ns: 0, sp: spring_snappy(), lift_em: 1.0 }, t_ns: ms(5000)
+                    })
+                }
+            }
+        }
+    }
+}
+
+priv fn tails_scene(rig: TailsRig) -> Scene<TailsRig> {
+    let spec = CanvasSpec { width_px: EvenPx(2400u32), height_px: EvenPx(760u32), scale: .OneX, ..CanvasSpec.hd1080p60() }
+    Scene<TailsRig> {
+        title: "TextTails", spec, duration_ns: NS_PER_S, rig, tl: CompiledTimeline.empty(NS_PER_S), audio: [], cuts: []
+    }
+}
+
+/// Lit bounds `[left, top, right, bottom]` of a picture, the last two exclusive.
+priv fn lit_bounds(img: DecodedImage) -> [f32; 4] {
+    let w = img.width.to_u64()
+    let (l, t, r, b) = (w, img.height.to_u64(), 0u64, 0u64)
+    for i in 0..(w * img.height.to_u64()) {
+        if img.rgba[i * 4] < 40u8 { continue }
+        let (x, y) = (i % w, i / w)
+        l = std.num.min<u64>(l, x)
+        r = std.num.max<u64>(r, x + 1)
+        t = std.num.min<u64>(t, y)
+        b = std.num.max<u64>(b, y + 1)
+    }
+    [l.to_f32(), t.to_f32(), r.to_f32(), b.to_f32()]
+}
+
+/// Prints every edge of `got` further than `slack` from `want`; true when there is none.
+priv fn ink_matches(got: [f32; 4], want: [f32; 4], slack: f32, what: str) -> bool needs { std.sys.Stdio } {
+    let sides: [str; 4] = ["left", "top", "right", "bottom"]
+    let ok = true
+    for k in 0..4 {
+        if (got[k] - want[k]).abs() > slack {
+            std.sys.Stdio.eprintln("$what: ${sides[k]} edge drawn at ${got[k]}, measured at ${want[k]}")
+            ok = false
+        }
+    }
+    ok
+}
+
+/// The scene's picture must have ink exactly where the measured line of `face` puts it.
+priv fn check_tails(rig: TailsRig, fonts: Vec<FontSpec>, out: str) -> bool
+    needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost, Host, TextHost } fails { Error } {
+    let scene = Scene<TailsRig> { fonts: fonts.clone(), ..tails_scene(rig) }
+    render_still(scene, scene.spec, 0, out)?
+    let got = lit_bounds(decode_image_rgba(out)?)
+    let m = exact_font_metrics(rig.size_pt, rig.face)
+    let ink = exact_ink(if rig.hooks { HOOKS } else { TAILS }, rig.size_pt, rig.face)
+    let baseline = TAILS_Y + (line_height(rig.size_pt) + m.ascent - m.descent) * 0.5
+    let left = TAILS_X + ink.x
+    let top = baseline - ink.y_from_base - ink.height
+    let want = [left, top, left + ink.width, top + ink.height]
+    // Hinting and edge coverage move an edge by up to a pixel and a half, enlarged type by its scale.
+    let slack = 1.75 * std.num.max<f32>(rig.size_pt / ATLAS_EM_PX, 1.0)
+    let which = match rig.helper {
+        .Text => "text", .IntroRise => "intro rise", .MaskedRise => "masked rise", .SlotRoll => "slot roll"
+        .FeatheredRise => "feathered rise", .CaseRoll => "case roll", .Reveal => "reveal"
+    }
+    ink_matches(got, want, slack, "$which face ${rig.face} size ${rig.size_pt} at ${rig.progress} hooks ${rig.hooks}")
+}
+
+priv fn tails_dir() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (pid, nonce) = std.sys.Fs.temp_seed("bm-text-tails")
+    let root = "target/bm-text-tails-${pid}-${nonce}"
+    std.sys.Fs.make_dir_all(root)?
+    root
+}
+
+test "bloodshot.text: every line helper draws the whole ink of a tall face, settled and under its entrance mask" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio, ui.WindowHost, Host, TextHost } {
+        let root = tails_dir()?
+        defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
+        let ok = true
+        let all: [TailsHelper; 7] = [.Text, .IntroRise, .MaskedRise, .SlotRoll, .FeatheredRise, .CaseRoll, .Reveal]
+        for helper in all {
+            for size_pt in [12.0f32, 24.0, 64.0, 200.0, 400.0] {
+                ok = check_tails(TailsRig { helper, size_pt, face: ui.FACE_SEMIBOLD, progress: 1.0 }, [], "$root/t.png")? && ok
+                if helper != .CaseRoll {
+                    ok = check_tails(TailsRig { helper, size_pt, face: ui.FACE_REGULAR, progress: 1.0, hooks: true }, [], "$root/t.png")? && ok
+                }
+            }
+        }
+        // `ease_quint_out(0.99)` seats the line to a millionth of its travel while its mask still clips.
+        ok = check_tails(TailsRig { helper: .IntroRise, size_pt: 200.0, face: ui.FACE_REGULAR, progress: 0.99 }, [], "$root/t.png")? && ok
+        ok = check_tails(TailsRig { helper: .IntroRise, size_pt: 200.0, face: ui.FACE_REGULAR, progress: 0.99, hooks: true }, [], "$root/t.png")? && ok
+        assert ok
+    }
+}
+
+test "bloodshot.text: a bundled and an installed font file draw where they are measured" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio, ui.WindowHost, Host, TextHost } {
+        let root = tails_dir()?
+        defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
+        let ok = true
+        let slot = 231u8
+        for path in ["assets/fonts/anton.ttf", "assets/fonts/openmono-kinky-400.ttf", "C:/Windows/Fonts/comic.ttf"] {
+            // The installed one is a Windows font: other systems have only the bundled files.
+            if !std.sys.Fs.exists(path)? { continue }
+            assert register_font_file(path, slot)
+            for size_pt in [24.0f32, 64.0, 200.0, 400.0] {
+                ok = check_tails(TailsRig { helper: .Text, size_pt, face: slot, progress: 1.0 },
+                    [FontSpec { slot, spec: path.clone() }], "$root/t.png")? && ok
+                ok = check_tails(TailsRig { helper: .Text, size_pt, face: slot, progress: 1.0, hooks: true },
+                    [FontSpec { slot, spec: path.clone() }], "$root/t.png")? && ok
+            }
+            slot += 1u8
+        }
+        assert ok
+    }
+}
+
+test "bloodshot.text: the tabular face is drawn in the face it is measured in" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio, ui.WindowHost, Host, TextHost } {
+        let root = tails_dir()?
+        defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
+        let ok = true
+        if std.os.target_os() == 2u8 {
+            for s in ["00:01:23:17", "1111", "Égj 48,50 € (7/9) q"] {
+                assert exact_advance(s, 64.0, ui.FACE_TABULAR_MONO) == exact_advance(s, 64.0, ui.FACE_REGULAR)
+                assert exact_ink(s, 64.0, ui.FACE_TABULAR_MONO).width == exact_ink(s, 64.0, ui.FACE_REGULAR).width
+            }
+            for helper in [TailsHelper.Text, TailsHelper.IntroRise, TailsHelper.Reveal] {
+                ok = check_tails(TailsRig { helper, size_pt: 64.0, face: ui.FACE_TABULAR_MONO, progress: 1.0 }, [], "$root/t.png")? && ok
+            }
+        }
+        assert ok
+    }
+}
+
+priv struct TailsCard { card: ProjectGenerator, rect: ui.Rect }
+
+impl Painter for TailsCard {
+    fn draw(rig: TailsCard, _s: Sample, mut stage: Stage, mut v: ui.View<PreviewMsg>) {
+        let bg = v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 1.0)) })
+        v.stack("root", ui.Box { style: bg, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            draw_project_generator(rig.card, "card", rig.rect, 1.0, mut stage, mut v)
+        }
+    }
+}
+
+test "bloodshot.text: plain project text has its ink where `project measure` reports it, on one line or several" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio, ui.WindowHost, Host, TextHost } {
+        let root = tails_dir()?
+        defer { let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false } }
+        let ok = true
+        let spec = CanvasSpec { width_px: EvenPx(2400u32), height_px: EvenPx(1000u32), scale: .OneX, ..CanvasSpec.hd1080p60() }
+        let rect = ui.Rect.new(40.0, 20.0, 2300.0, 960.0)
+        for face in ["regular", "bold", "mono", "tabular"] {
+            for size in [12.0f32, 24.0, 64.0, 200.0] {
+                for text in [TAILS, "Œuf 17:45 gjpqy", "Égypte\njupe q\nÇa gy"] {
+                    let card = ProjectGenerator { kind: "text", rgb: 0xffffffu32, alpha: 1.0, text: text.clone(), size, face: face.clone(), align: "left" }
+                    let m = proj_typo_measure_one(card, 0)?
+                    let steps = (m.lines ?? 1).to_f32() - 1.0
+                    let baseline = rect.y + (rect.h - steps * m.line_height + m.ascent - m.descent) * 0.5
+                    let want = [rect.x + m.ink[0], baseline + m.ink[1], rect.x + m.ink[0] + m.ink[2], baseline + m.ink[1] + m.ink[3]]
+                    let scene = Scene<TailsCard> {
+                        title: "TextTails", spec, duration_ns: NS_PER_S, rig: TailsCard { card, rect }
+                        tl: CompiledTimeline.empty(NS_PER_S), audio: [], cuts: []
+                    }
+                    render_still(scene, spec, 0, "$root/p.png")?
+                    let got = lit_bounds(decode_image_rgba("$root/p.png")?)
+                    ok = ink_matches(got, want, 1.75, "$face $size '$text'") && ok
+                }
+            }
+        }
+        assert ok
+    }
+}

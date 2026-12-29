@@ -71,6 +71,8 @@ priv fn CaptureShell.flush_pass(mut sh: CaptureShell, spec: CanvasSpec, bytes: [
     // Use `spec` logical points rather than the window size because 4x keeps a 1x1 host window.
     if std.os.target_os() == 2u8 {
         prepend_transparent_clear(mut sh.window.core.fb.quads, spec.logical_w(), spec.logical_h())
+        fit_runs_to_atlas(mut sh.window.core.fb, spec.scale.factor().to_f32())
+        widen_cut_runs(mut sh.window.core.fb, bytes, sh.window.host_handle(), mut sh.side_ink)
     }
     if sh.target_4x == 0 {
         return sh.window.flush_offscreen(bytes, ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Open }, false)

@@ -1,0 +1,115 @@
+/// What the Windows text host would leave out of a line, put back just before the frame is drawn.
+///
+/// Its glyph atlas stores nothing for a glyph over 256 px, so the tall and wide letters of a big line
+/// vanish one by one, without an error. And it clips a line to its box, so a letter whose ink starts
+/// before its pen, such as the j of "jour", loses its hook at the left edge.
+namespace bloodshot
+
+/// Largest type drawn from the atlas at its own size, in canvas pixels per em. It leaves room for an
+/// accented capital or a wide ligature of a tall face, and is where project text turns to outlines.
+priv const ATLAS_EM_PX: f32 = 200.0
+
+/// Rewrites every run of `fb` whose type is larger than `ATLAS_EM_PX` at `scale` pixels per point to
+/// the same line at `ATLAS_EM_PX`, enlarged by the run's presentation scale: the same letters in the
+/// same places, slightly softer than an outline (`DisplayLine` keeps hero titles sharp). Smaller
+/// runs are not touched, and a second call changes nothing.
+priv fn fit_runs_to_atlas(mut fb: ui.engine.FrameBuffers, scale: f32) {
+    let limit = (ATLAS_EM_PX * 16.0 / scale).to_u16()
+    for i in 0..fb.runs.len() {
+        let tr = fb.runs[i]
+        if tr.size_milli <= limit { continue }
+        let raw = std.simd.f32x4.to_array(tr.clip)
+        let banded = (tr.align & ui.engine.RUN_BANDED) != 0u8
+        let slot = raw[0].to_bits()
+        if (tr.align & ui.engine.RUN_CLIP_INDEX) == 0u8 {
+            slot = ui.engine.NO_CLIP
+            if raw[0] != 0.0 || raw[1] != 0.0 || raw[2] != 0.0 || raw[3] != 0.0 {
+                slot = intern_mask_clip(mut fb.clips, ui.engine.clip_rect(ui.Rect.new(raw[0], raw[1], raw[2], raw[3])))
+                // A full clip table would drop the line: leave it as it was.
+                if slot.to_u64() >= ui.engine.MAX_CLIPS { continue }
+            }
+        }
+        // Lane 1 is the draw band and style, lanes 2 and 3 the scale; an unbanded run has none.
+        let band = if banded { raw[1] } else { 0.0 }
+        let grow = tr.size_milli.to_f32() / limit.to_f32()
+        let sx = if banded && raw[2] > 0.0 { raw[2] } else { 1.0 }
+        let sy = if banded && raw[3] > 0.0 { raw[3] } else { sx }
+        fb.runs[i] = ui.engine.TextRun {
+            size_milli: limit
+            align: tr.align | ui.engine.RUN_CLIP_INDEX | ui.engine.RUN_BANDED
+            clip: std.simd.f32x4.from_array([std.f32.from_bits(slot), band, sx * grow, sy * grow])
+            ..tr
+        }
+    }
+}
+
+/// How far a letter's ink reaches past its advance, in ems: before the pen, and after its end.
+@derive(Copy)
+priv struct SideInk { before: f32, after: f32 }
+
+/// `SideInk` of the letter `utf8` in `face`, measured once per capture. Nothing for a face the film
+/// never registered with `register_font_file`: only the `ui` host knows it, and it reports no ink.
+priv fn side_ink(mut known: Map<u32, SideInk>, utf8: [u8], cp: u32, face: u8) -> SideInk needs { Host } {
+    let key = (face.to_u32() << 24) | (cp & 0xFF_FFFFu32)
+    if known.lookup(key) is .Some(k) { return k }
+    let em: f32 = 100.0
+    let ink: [f32; 4] = [0.0; 4]
+    let side = SideInk { before: 0.0, after: 0.0 }
+    if Host.canvas_text_ink(utf8, em, face.to_u32(), mut ink) != 0 && ink[2] > 0.0 {
+        let adv = Host.canvas_text_advance(utf8, em, face.to_u32())
+        side = SideInk {
+            before: ui.nonneg_f32(0.0 - ink[0]) / em
+            after: ui.nonneg_f32(ink[0] + ink[2] - adv) / em
+        }
+    }
+    known.insert(key, side)
+    side
+}
+
+/// Hebrew, Arabic and their presentation forms start at the right: their first letter is the last one drawn.
+@inline
+priv fn is_rtl_cp(cp: u32) -> bool {
+    (cp >= 0x0590u32 && cp <= 0x08FFu32) || (cp >= 0xFB1Du32 && cp <= 0xFEFCu32)
+}
+
+/// Widens the box of every one-line run whose first or last letter reaches out of it, without moving
+/// the line: the new box is centred on it, as `[x - pad, width + 2 * pad]`. Masks and clips still
+/// apply, and all other runs keep their box.
+priv fn widen_cut_runs(mut fb: ui.engine.FrameBuffers, bytes: [u8], host: u64, mut known: Map<u32, SideInk>)
+    needs { ui.WindowHost, Host } {
+    for i in 0..fb.runs.len() {
+        let tr = fb.runs[i]
+        let (at, end) = (tr.byte_off.to_u64(), tr.byte_off.to_u64() + tr.byte_len.to_u64())
+        if tr.byte_len == 0u32 || end > bytes.len || tr.size_milli == 0u16 { continue }
+        let (first, n) = utf8_decode(bytes, at, end)
+        let tail = end - 1
+        while tail > at && (bytes[tail] & 0xC0u8) == 0x80u8 { tail -= 1 }
+        let (last, _) = utf8_decode(bytes, tail, end)
+        if is_rtl_cp(first) || is_rtl_cp(last) { continue }
+        let a = side_ink(mut known, bytes[at..std.num.min<u64>(at + n, end)], first, tr.face)
+        let b = side_ink(mut known, bytes[tail..end], last, tr.face)
+        if a.before == 0.0 && b.after == 0.0 { continue }
+
+        let r = std.simd.f32x4.to_array(tr.rect)
+        let raw = std.simd.f32x4.to_array(tr.clip)
+        let scaled = (tr.align & ui.engine.RUN_BANDED) != 0u8 && raw[2] > 0.0
+        let sx = if scaled { raw[2] } else { 1.0 }
+        let sy = if scaled && raw[3] > 0.0 { raw[3] } else { sx }
+        let pt = tr.size_milli.to_f32() / 16.0
+        // The host wraps a taller box from its left edge, and cuts a longer line with an ellipsis.
+        let wraps = (tr.align & ui.engine.RUN_TRIM_CAP) == 0u8 && r[3] > pt * sy * ui.engine.RUN_WRAP_HEIGHT_RATIO
+        let w = ui.WindowHost.measure_text(host, bytes[at..end], pt, tr.face.to_u64(), []) * sx
+        if wraps || !(w > 0.0) || w > r[2] { continue }
+        let side = match tr.align & 3u8 { 1u8 => (r[2] - w) * 0.5, 2u8 => r[2] - w, _ => 0.0 }
+        let em = pt * sx
+        let left = a.before * em - side
+        let right = b.after * em - (r[2] - w - side)
+        if !(left > 0.0 || right > 0.0) { continue }
+        let pad = std.num.max<f32>(a.before, b.after) * em + 2.0
+        fb.runs[i] = ui.engine.TextRun {
+            rect: std.simd.f32x4.from_array([r[0] + side - pad, r[1], w + 2.0 * pad, r[3]])
+            align: (tr.align & 252u8) | 1u8
+            ..tr
+        }
+    }
+}
