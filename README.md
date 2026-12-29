@@ -1,3 +1,9 @@
+> [!NOTE]
+> **This is an unofficial fork of [Bloodshot](https://github.com/anomalyco/bloodshot), made by Richard Hachem.
+> It is not affiliated with Anomaly.** All the credit for Bloodshot goes to its authors. This fork makes 3D rendering
+> faster and more complete on Windows PCs with an NVIDIA RTX card. Please report problems with it here, and not to the
+> official project.
+
 <div align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/bloodshot-dark.svg">
@@ -9,12 +15,6 @@
 [Install](#install) · [Example films](docs/films.md) · [Make a film](skills/bloodshot/references/first-film.md) · [Docs](docs/)
 
 </div>
-
-> [!NOTE]
-> **This is an unofficial fork of [Bloodshot](https://github.com/anomalyco/bloodshot), made by Richard Hachem.
-> It is not affiliated with Anomaly.** All the credit for Bloodshot goes to its authors. This fork makes 3D rendering
-> faster and more complete on Windows PCs with an NVIDIA RTX card. Please report problems with it here, and not to the
-> official project.
 
 ## What this fork adds
 
@@ -53,6 +53,8 @@ There are no ready-made downloads yet, and the installers below give you the off
 [Windows setup](docs/setup.md#windows-x64-headless), and add the ray tracing cores and AI cleanup:
 
 ```powershell
+git clone https://github.com/richardhachem/bloodshot
+cd bloodshot
 .\scripts\windows-setup.ps1 -RayQuery -Oidn
 . .\target\win\env.ps1    # in every new PowerShell window, so films find their libraries
 .\scripts\bloodshot.cmd build celadon
