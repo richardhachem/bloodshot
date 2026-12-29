@@ -72,6 +72,8 @@ priv const INST_TRANSPARENT_SHADOWS_BIT: f32 = 512.0
 // Packed unmasked so out-of-range u8 values (8..255) stay exact in f32 and fail validation cleanly.
 priv const INST_LIGHT_GROUP_UNIT: f32 = 1024.0
 priv const INST_ORIGIN_TAG_MAX: f32 = 8191.0
+// Bit 18 of origin.w, above any packed light group, matching BS_DRAW_SHADOW_CATCHER_BIT.
+priv const INST_SHADOW_CATCHER_BIT: f32 = 262144.0
 priv const INST_ALPHA_CUTOFF: u64 = 35
 
 // Draw-record tags stored in row 7 `.w` (slot 31), matching `enum BmDrawKind`.
@@ -327,6 +329,7 @@ priv const FOG_AIR_HEIGHT_FALLOFF: u64 = INST_FUZZ + 2
 priv const FOG_AIR_BASE_Y: u64 = INST_FUZZ + 3
 priv const FOG_AIR_LOOP_HZ: u64 = INST_SURFACE
 priv const FOG_AIR_FIREFLY: u64 = INST_SURFACE + 1
+priv const FOG_FILM_TRANSPARENT: u64 = INST_SURFACE + 2
 
 // Reuse the affine bases and map defaults, then clear the control, media
 // and OpenPBR rows before filling the field-specific slots.

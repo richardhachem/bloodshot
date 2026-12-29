@@ -17,12 +17,13 @@ Package {
         symbols: ["bloodshot_*"]
         linux: Link {
             c_sources: ["linux/canvas.c", "linux/layer.c", "linux/stamps.c", "linux/custom.c", "linux/text.c", "linux/outline.c", "linux/image.c", "linux/video.c", "linux/linear.c", "linux/linear_optical.c", "linux/linear_writer.c", "linux/linear_seq.c", "linux/exr.c", "linux/exr_decode.c", "linux/exr_plate.c", "linux/unsupported.c", "linux/plane.c", "linux/surface.c", "linux/cylinder.c", "linux/recovery.c",
-                "linux/fx_banks.c", "linux/negative.c", "linux/grade.c", "linux/aperture.c", "linux/bloom.c", "linux/compute.c", "linux/shader_cache.c", "linux/gpu_cards.c", "linux/rows.c", "linux/receipt.c", "linux/project_os.c", "linux/stamp/compiler.c", "linux/stamp/record.c", "linux/stamp/volume.c",
+                "linux/fx_banks.c", "linux/negative.c", "linux/grade.c", "linux/aperture.c", "linux/bloom.c", "linux/compute.c", "linux/shader_cache.c", "linux/gpu_cards.c", "linux/rows.c", "linux/receipt.c", "linux/stages.c", "linux/project_os.c", "linux/stamp/compiler.c", "linux/stamp/record.c", "linux/stamp/volume.c",
                 "linux/trace/gpu/dispatch.c", "linux/trace/gpu/packet.c", "linux/trace/gpu/pages.c",
-                "linux/trace/gpu/plume.c", "linux/trace/gpu/query.c", "linux/trace/gpu/denoise.c",
+                "linux/trace/gpu/plume.c", "linux/trace/gpu/volume.c", "linux/trace/gpu/query.c", "linux/trace/gpu/denoise.c",
                 "linux/trace/air.c",
                 "linux/trace/aov.c",
                 "linux/trace/bsdf.c",
+                "linux/trace/catcher.c",
                 "linux/trace/chart.c",
                 "linux/trace/bvh.c",
                 "linux/trace/dome.c",
@@ -77,15 +78,16 @@ Package {
         // header nor a library directory: wgpu_native, zlib, FFmpeg and the Windows SDK all
         // resolve through the environment (pkg_link_ok keeps manifest paths inside src/).
         windows: Link {
-            c_sources: ["win/canvas.c", "win/viewer_mouse.c", "linux/layer.c", "linux/bloom.c", "linux/fx_banks.c", "linux/stamps.c", "linux/linear_optical.c", "linux/receipt.c", "win/rows.c", "win/track.c", "win/custom.c", "win/project_os.c",
+            c_sources: ["win/canvas.c", "win/viewer_mouse.c", "linux/layer.c", "linux/bloom.c", "linux/fx_banks.c", "linux/stamps.c", "linux/linear_optical.c", "linux/receipt.c", "linux/stages.c", "win/rows.c", "win/track.c", "win/custom.c", "win/project_os.c",
                         "linux/negative.c", "linux/grade.c", "linux/aperture.c",
                         "linux/custom.c", "linux/compute.c", "linux/shader_cache.c", "linux/gpu_cards.c", "win/gpu_cards.c", "win/package_path.c", "linux/stamp/compiler.c", "linux/stamp/record.c", "linux/stamp/volume.c",
                         "win/text.c", "win/outline.c", "win/image.c", "linux/video.c", "linux/linear.c", "linux/linear_writer.c", "linux/linear_seq.c", "linux/exr.c", "linux/exr_decode.c", "linux/exr_plate.c", "linux/unsupported.c", "linux/plane.c", "linux/surface.c", "linux/cylinder.c", "linux/recovery.c",
                         "linux/trace/gpu/dispatch.c", "linux/trace/gpu/packet.c", "linux/trace/gpu/pages.c",
-                        "linux/trace/gpu/plume.c", "linux/trace/gpu/query.c", "linux/trace/gpu/denoise.c",
+                        "linux/trace/gpu/plume.c", "linux/trace/gpu/volume.c", "linux/trace/gpu/query.c", "linux/trace/gpu/denoise.c",
                         "linux/trace/air.c",
                         "linux/trace/aov.c",
                         "linux/trace/bsdf.c",
+                        "linux/trace/catcher.c",
                         "linux/trace/chart.c",
                         "linux/trace/bvh.c",
                         "linux/trace/dome.c",

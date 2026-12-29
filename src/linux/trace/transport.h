@@ -92,6 +92,19 @@ static inline void pt_lg_add(PtLightGroups *lg,unsigned group,V power) {
 typedef struct {
   V volume,sky,transmittance;
 } PtMedia;
+// Film alpha of a transparent plate, per camera sample or as the pixel's mean: `hit` is the
+// share that met the scene at all, `clear` the light let through from behind it.
+// Opacity is 1-clear; clear glass has hit=1 and a small opacity.
+typedef struct {
+  float hit,clear;
+} PtFilm;
+// A camera ray left the scene without a reflection or a scatter. The background's place
+// in the picture is empty, tinted glass keeps the mean of its tint.
+static inline void pt_film_clear(PtFilm *film,V weight,V sum,float share) {
+  float clear=(weight.x+weight.y+weight.z)/3.f*share;
+  film->hit=clear==1.f && !(peak(vmax(sum,-sum))>0.f) ? 0.f : 1.f;
+  film->clear=isfinite(clear) ? clear : 0.f;
+}
 typedef struct {
   unsigned width,height,roi_x,roi_y,roi_w,roi_h,control;
   bool cropped;
@@ -107,6 +120,8 @@ typedef struct {
   bool has_matte;
   PtLightGroups *groups;
   bool has_groups;
+  PtFilm *film; // transparent film only: a full plane, then the filter's scratch plane
+  struct PtCatch *caught; // with a shadow catcher in the scene only
   const uint32_t *budget;
   struct Reservoir *di;
   unsigned fields;
@@ -187,6 +202,8 @@ V pt_escaped_direct(const World *w,V d,float pdf,PtLightGroups *lg,V lg_scale);
 V pt_escaped(const World *w,V d,float pdf,const float *bg,PtLightGroups *lg,V lg_scale);
 V pt_emitted(const World *w,const Object *o,V p,V outgoing);
 Source pt_propose(const World *w,V p,float a,float b,float select,bool last);
+// `ignore` is a shadow_group, plus PtLampsPass for a ray that lamps never block.
+enum { PtLampsPass=256 };
 V pt_visibility_from(const World *w,V p,V d,float length,float time,float start,unsigned ignore);
 V pt_visibility(const World *w,V p,V d,float length,float time);
 V pt_direct(const World *w,const Surface *s,const Lobes *l,float time,Net n,unsigned depth,bool last,

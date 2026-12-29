@@ -131,8 +131,12 @@ fn grain_rgb_g(q:vec2u,w:f32,sz:f32,ch:f32)->vec3f {
     let wt=mix(vec3f(1.),vec3f(1.06,.92,1.12),ch);
     return mix(vec3f(luma),rgb,ch)*(nrm*wt);
 }
-fn finish_plate(q:vec2u,ink:vec4f,negative:vec3f,i:u32)->u32 {
-    var c=srgb(saturate(ink.rgb+negative*(1.-ink.a)));
+fn finish_plate(q:vec2u,ink:vec4f,negative:vec4f,i:u32)->u32 {
+    // A transparent plate is premultiplied display light. Divide before the transfer:
+    // the texture of the print belongs to the colour, not to the coverage.
+    let a=select(ink.a+negative.a*(1.-ink.a),1.,negative.a>=1.);
+    let light=ink.rgb+negative.rgb*(1.-ink.a);
+    var c=srgb(saturate(select(light/max(a,1.e-6),light,a>=1.)));
     if(p.d.z>.001){
         let uv=(vec2f(q)+.5)*459./f32(textureDimensions(src).y);
         c*=1.-.24*p.d.z*(1.-saturate(4.*tooth(uv,4u)-1.1));
@@ -152,10 +156,15 @@ fn finish_plate(q:vec2u,ink:vec4f,negative:vec3f,i:u32)->u32 {
             c+=p.b.z*grain(q)*mix(w,dye,p.stock.x)*(1.-ink.a*p.stock.x);
         }
     }
-    if((p.flags&16384u)!=0u){sum[i]=vec4f(c,1.);}
+    if((p.flags&16384u)!=0u){sum[i]=vec4f(c,a);}
     let delta=rnd(q,0x51ed270bu)-rnd(q,0xb5297a4du);
     c+=delta*saturate(min(c,1.-c)*255.)/255.;
-    return pack4x8unorm(vec4f(c.bgr,1));
+    // Like finish_display, a translucent 8-bit pixel holds srgb(light * alpha).
+    if(a<1.) {
+        c=saturate(c);
+        c=srgb(a*select(c/12.92,pow((c+.055)/1.055,vec3f(2.4)),c>vec3f(.04045)));
+    }
+    return pack4x8unorm(vec4f(c.bgr,a));
 }
 fn resolve(id:vec3u, warp:bool){
     let size=textureDimensions(src);
@@ -195,7 +204,7 @@ fn resolve(id:vec3u, warp:bool){
     if((p.flags&1u)==0u){color+=sum[i];}
     if((p.flags&2u)==0u){sum[i]=color;return;}
     if((p.flags&128u)!=0u){
-        dst[id.y*p.stride+id.x]=finish_plate(id.xy,color,plate[i].rgb,i);
+        dst[id.y*p.stride+id.x]=finish_plate(id.xy,color,plate[i],i);
         return;
     }
     if((p.flags&16384u)!=0u){sum[i]=color;}

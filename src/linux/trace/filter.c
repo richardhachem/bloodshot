@@ -10,6 +10,8 @@ typedef struct {
   const Exposure *e;
   const V4 *from,*gfrom;
   V4 *to,*gto;
+  const PtFilm *ffrom; // film alpha, or NULL
+  PtFilm *fto;
   unsigned pass;
   bool last;
 } Filter;
@@ -80,6 +82,7 @@ static __attribute__((always_inline)) inline void smooth_pixel(Filter *f,unsigne
       if (f->last) f->to[p]=f->from[p]+f->gfrom[p];
       else { f->to[p]=f->from[p]; f->gto[p]=f->gfrom[p]; }
     } else f->to[p]=f->from[p];
+    if (f->fto) f->fto[p]=f->ffrom[p];
     return;
   }
   bool dual=split && !edge;
@@ -90,6 +93,9 @@ static __attribute__((always_inline)) inline void smooth_pixel(Filter *f,unsigne
   bool ring=edge && x>=3 && x+3<width && y>=3 && (int)y+3<height;
   V sum=rgb(0),gsum=rgb(0);
   float mass=0,variance=0,self=0,gmass=0,gvar=0,gself=0;
+  // The film follows the lobe that carries the pixel's light, with the same taps and mix.
+  bool film_gloss=dual && g.rough<0;
+  PtFilm fsum={0};
   V gt=edge ? rgb(1) : vmax(g.tint,rgb(1.e-4f));
   V ref=edge ? center.xyz : center.xyz/gt;
   float clum=lum(center.xyz),cw=hi(0,center.w);
@@ -189,6 +195,7 @@ static __attribute__((always_inline)) inline void smooth_pixel(Filter *f,unsigne
           if (p==q) self=kd;
           sum+=value*kd;
           mass+=kd;
+          if (f->fto && !film_gloss) { fsum.hit+=kd*f->ffrom[q].hit; fsum.clear+=kd*f->ffrom[q].clear; }
           variance+=tap.w*kd*kd;
         }
       }
@@ -206,6 +213,7 @@ static __attribute__((always_inline)) inline void smooth_pixel(Filter *f,unsigne
             if (p==q) gself=kg;
             gsum+=gtap.xyz*kg;
             gmass+=kg;
+            if (f->fto && film_gloss) { fsum.hit+=kg*f->ffrom[q].hit; fsum.clear+=kg*f->ffrom[q].clear; }
             gvar+=gtap.w*kg*kg;
           }
         }
@@ -218,6 +226,12 @@ static __attribute__((always_inline)) inline void smooth_pixel(Filter *f,unsigne
     if (f->last) f->to[p]=dout+gout;
     else { f->to[p]=dout; f->gto[p]=gout; }
   } else f->to[p]=dout;
+  if (f->fto) {
+    PtFilm was=f->ffrom[p];
+    float m=film_gloss ? gmass : mass,k=0;
+    if (m>0) k=(edge ? coverage : 1)*(1-protect(film_gloss ? gcenter : center,edge,g.rough,budget));
+    f->fto[p]=k>0 ? (PtFilm){lerp(was.hit,fsum.hit/m,k),lerp(was.clear,fsum.clear/m,k)} : was;
+  }
 }
 static void smooth_row(void *ptr,unsigned row_idx) {
   Filter *f=ptr;
@@ -243,16 +257,20 @@ void pt_filter(const Exposure *e,V4 *tmp) {
   size_t n=(size_t)e->width*e->height;
   unsigned passes=(unsigned)e->world->c[BS_CAM_DENOISE_PASSES];
   bool split=e->has_glossy && e->glossy!=NULL;
-  if (split && e->on_gpu && pt_filter_gpu(e,tmp)) return;
+  if (split && e->on_gpu && !e->film && pt_filter_gpu(e,tmp)) return;
   if (e->cropped) memset(tmp,0,(split ? 2u : 1u)*n*sizeof(V4));
   V4 *from=e->output,*to=tmp;
   V4 *gfrom=split ? e->glossy : NULL,*gto=split ? tmp+n : NULL;
+  PtFilm *ffrom=e->film,*fto=e->film ? e->film+n : NULL;
+  if (e->cropped && fto) memcpy(fto,ffrom,n*sizeof *fto);
   for (unsigned j=0;j<passes;j++) {
-    Filter f={e,from,gfrom,to,gto,j,j+1==passes};
+    Filter f={e,from,gfrom,to,gto,ffrom,fto,j,j+1==passes};
     bs_rows(e->roi_h,smooth_row,&f);
     to=from; from=from==tmp ? e->output : tmp;
     if (split) { gto=gfrom; gfrom=gfrom==tmp+n ? e->glossy : tmp+n; }
+    PtFilm *swap=ffrom; ffrom=fto; fto=swap;
   }
   if (from!=e->output) memcpy(e->output,from,n*sizeof(V4));
+  if (ffrom!=e->film) memcpy(e->film,ffrom,n*sizeof *ffrom);
 }
 #include "reveal.h"

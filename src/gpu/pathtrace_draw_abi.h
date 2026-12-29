@@ -24,6 +24,7 @@ enum {
     BS_DRAW_SPEC_TINT_OFFSET = 100,
     BS_DRAW_HOLDOUT_BIT = 1 << 16, // abs(pbr.w) - 1 = alpha map binding + optional holdout bit
     BS_DRAW_TRANSPARENT_SHADOWS_BIT = 1 << 9, // origin.w bit 9 on BS_DRAW_INSTANCE (tinted dielectric shadows)
+    BS_DRAW_SHADOW_CATCHER_BIT = 1 << 18, // origin.w bit 18 on BS_DRAW_INSTANCE, above any light group (Linux/Windows)
     BS_DRAW_DIFFUSE_TRANSMISSION_SLOT = 78, // row 19 / lamp.z
 };
 
@@ -194,6 +195,7 @@ enum BsDrawFogSlot {
     BS_FOG_AIR_BASE_Y = BS_DRAW_FUZZ_OFFSET + 3,
     BS_FOG_AIR_LOOP_HZ = BS_DRAW_SURFACE_OFFSET,
     BS_FOG_AIR_FIREFLY = BS_DRAW_SURFACE_OFFSET + 1,
+    BS_FOG_FILM_TRANSPARENT = BS_DRAW_SURFACE_OFFSET + 2,
 };
 
 // Named float-slot indices inside a BS_DRAW_BURST_JET (104-float) record.

@@ -170,6 +170,7 @@ const char *pt_prepare(Scene *s,Input in,const Patch *pose,unsigned control) {
   if (err) return err;
   if (in.nm>UINT32_MAX || (in.nm && !in.maps)) return "invalid Scene3D image bank";
   if ((err=pt_maps(&s->maps,in.maps,in.nm))) return err;
+  bool transparent=false,star=false,catcher=false;
   for (unsigned age=0;age<records;age++) {
     const float *c=p+age*stride;
     if ((err=pt_camera(c))) return err;
@@ -224,8 +225,12 @@ const char *pt_prepare(Scene *s,Input in,const Patch *pose,unsigned control) {
             !isfinite(air_fall) || air_fall<0 || !isfinite(air_base) ||
             !isfinite(air_loop) || air_loop<0 || !isfinite(air_firefly) || air_firefly<0)
           return "invalid Scene3D air settings";
+        if (!integer(q[BS_FOG_FILM_TRANSPARENT],0,1)) return "invalid Scene3D transparent film";
+        transparent|=q[BS_FOG_FILM_TRANSPARENT]!=0;
         fog=true;
       }
+      star|=m.finish.w==BS_DRAW_STAR;
+      catcher|=pt_is_catcher(&m);
       if (m.finish.w==BS_DRAW_BURST_JET) {
         if (++jets>BS_BURST_STREAMS || m.cone.x<=0 || m.cone.y<0 || m.cone.z<=m.cone.y ||
             m.cone.w<=0 || m.cone.w>8 || dot(m.base.xyz,m.base.xyz)<1.e-8f)
@@ -262,6 +267,9 @@ const char *pt_prepare(Scene *s,Input in,const Patch *pose,unsigned control) {
         return "Scene3D foliage needs consecutive Mesh3D.leaf blades";
     }
   }
+  if (catcher && !transparent) return "Scene3D shadow_catcher needs Trace3D.film_transparent";
+  if (transparent && star) return "Scene3D film_transparent cannot cut out a star";
+  if (transparent && p[BS_CAM_HISTORY_COUNT]) return "Scene3D film_transparent needs spatial frames without temporal history";
   if ((err=pt_mat_ext_bind_pending(s->maps))) return err;
   if ((err=pt_spheres_bind_pending(s->maps))) return err;
   if ((err=pt_mediums_bind_pending(s->maps))) return err;
@@ -277,6 +285,7 @@ const char *pt_prepare(Scene *s,Input in,const Patch *pose,unsigned control) {
   s->control=control;
   pt_mat_ext_commit(s);
   pt_spheres_commit(s);
+  s->transparent=transparent;
   pt_mediums_commit(s);
   pt_reveal_commit(s);
   return NULL;
@@ -289,7 +298,8 @@ static Box box_transform(Box b,Pose p) {
 }
 const char *pt_world(World *w,Scene *s,const float *c) {
   uint32_t count=(s->stride-CameraWords)/DrawWords;
-  *w=(World){.bank=&s->bank,.maps=s->maps,.c=c,.count=count,.fog3=(V4){0.f,0.f,0.f,0.02f},.reveal=s->reveal.mode!=0u};
+  *w=(World){.bank=&s->bank,.maps=s->maps,.c=c,.count=count,.fog3=(V4){0.f,0.f,0.f,0.02f},.reveal=s->reveal.mode!=0u,
+             .transparent=s->transparent};
   // Jitter already integrates a film pixel. Prefilter the remaining
   // stratum (two samples per axis), not another whole film pixel per ray.
   // The angular pitch multiplies forward depth, not slant distance. Keep
@@ -344,6 +354,7 @@ const char *pt_world(World *w,Scene *s,const float *c) {
     bool panel_light=kind==BS_DRAW_SOFTBOX || kind==BS_DRAW_STUDIO_LIGHT ||
                      kind==BS_DRAW_DIFFUSER || kind==BS_DRAW_SILK;
     if (panel_light && m->cone.y>0.f) o->mask&=~(uint32_t)Shadow;
+    if (pt_is_catcher(m)) { o->mask&=Primary; w->catcher=true; }
     Box local=node_box(w->bank->meshes[o->mesh].tree.nodes[0]);
     boxes[j]=box_transform(local,o->open);
     if (o->moves) {

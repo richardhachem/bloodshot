@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "../mac/err_shared.h"
 #include "grade.h"
+#include "stages.h"
 #include "../mac/negative_exr.h"
 #include "../gpu/pathtrace_overrides.h"
 #include "../gpu/pathtrace_mat_ext_abi.h"
@@ -525,20 +526,24 @@ uint64_t bloodshot_canvas_read_bgra(uint8_t *out, uint64_t n, uint32_t w,
   if (finished && frame.grade &&
       bs_grade_sheet(&(GradeSheet){.state = &gpu.grade, .device = gpu.device, .pixels = gpu.output,
                                    .params = gpu.params, .w = w, .h = h,
-                                   .stride = frame.params.stride, .grade = frame.cinema}, out))
+                                   .stride = frame.params.stride, .grade = frame.cinema}, out)) {
+    bs_stage(BsStageGrade);
     return 1;
+  }
   bool ok = finished &&
             (frame.high
                  ? ui_gpu_read_pixels(high, out, n)
                  : blood_linux_read_pixels(frame.host, out, n)) == 4ull * w * h;
-  return ok && (!frame.grade ||
-                bloodshot_cinema_post_slice(out, n, w, h, frame.cinema, BS_CINEMA_SLOTS,
-                                               frame.params.seed));
+  ok = ok && (!frame.grade ||
+              bloodshot_cinema_post_slice(out, n, w, h, frame.cinema, BS_CINEMA_SLOTS,
+                                          frame.params.seed));
+  bs_stage(BsStageGrade);
+  return ok;
 }
 
 uint64_t bloodshot_canvas_read_rgba16(uint8_t *out, uint64_t n, uint32_t w,
                                       uint32_t h) {
-  return bs_canvas_read_rgba16(&(BsCanvasReadRgba16Spec){
+  uint64_t ok = bs_canvas_read_rgba16(&(BsCanvasReadRgba16Spec){
       .ready = frame.finished, .deep = frame.deep, .film = frame.film.active,
       .grade = bs_canvas_has_grade(frame.grade, frame.params.grade),
       .fw = frame.w, .fh = frame.h, .w = w, .h = h, .seed = frame.params.seed,
@@ -546,6 +551,8 @@ uint64_t bloodshot_canvas_read_rgba16(uint8_t *out, uint64_t n, uint32_t w,
       .params = gpu.params, .state = &gpu.grade,
       .staging = &gpu.staging, .cinema = frame.cinema, .out = out, .n = n,
       .err = frame.error, .err_cap = sizeof frame.error});
+  bs_stage(BsStageGrade);
+  return ok;
 }
 
 uint64_t bloodshot_canvas_read_preview(uint8_t *out, uint64_t n, uint32_t w,
@@ -609,7 +616,7 @@ uint64_t bloodshot_pathtrace_control(
   Input in = {v, i, s, maps, ep, nv, ni, ns, nm, np};
   const char *e = pt_prepare(&sensor, in, NULL, control);
   free(owned);
-  if (!e) e = pt_render(&sensor, w, h, NULL, out);
+  if (!e) e = pt_render(&sensor, w, h, NULL, out, NULL);
   return e ? fail(e) : 1;
 }
 uint64_t bloodshot_pathtrace_linear(

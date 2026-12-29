@@ -1,0 +1,103 @@
+/// Material3D.dielectric_priority on the wgpu path tracer, against the CPU
+/// tracer. Both follow the same sample streams, so the two pictures must agree
+/// pixel by pixel and not merely converge. Without a GPU both children take the
+/// same path.
+namespace bloodshot
+
+priv const LINUX_PRIORITY_SIZE: u32 = 96u32
+
+/// An iced drink: the liquid reaches into the wall, the ice floats through the
+/// surface, and air is a tagged solid of its own. `flip` submits the solids in
+/// the opposite order, `clear` asks for tinted shadows through them.
+priv fn linux_priority_scene(flip: bool, clear: bool) -> (Geometry3D, Scene3D) {
+    let g = Geometry3D {}
+    let panel = g.add(Mesh3D.panel())
+    let ball = g.add(Mesh3D.sphere(0.5, 3))
+    let block = g.add(Mesh3D.slab(v3(1.0, 1.0, 1.0), 0.0))
+    let s = Scene3D {}
+    s.begin(Camera3D { eye: v3(0.0, 1.5, 5.0), target: v3(0.0, 0.6, 0.0), focus_distance: 5.1, fov_y_deg: 26.0 },
+        Trace3D {
+            sample_key: .Some(83u64), spp: 32u32, bounces: 10u32, firefly_limit: 0.0
+            environment: v3(0.12, 0.15, 0.2)
+        })
+    s.instance(panel, Transform3D {}.pitch(-std.f32.PI * 0.5).scaled(12.0, 12.0, 1.0),
+        Material3D { albedo: v3(0.6, 0.55, 0.5), roughness: 0.8 })
+    for i in 0u32..6u32 {
+        let k = if flip { 5u32 - i } else { i }
+        let at = Transform3D.at(v3(0.0, 0.76, 0.0)).yaw(0.5)
+        if k == 0u32 {
+            s.instance(block, at.scaled(1.2, 1.5, 1.2),
+                Material3D { ior: 1.52, transparent_shadows: clear, dielectric_priority: 2u8 })
+        } else if k == 1u32 {
+            s.instance(block, Transform3D.at(v3(0.0, 0.8, 0.0)).yaw(0.5).scaled(1.0, 1.3, 1.0),
+                Material3D { ior: 1.0, transmission: 1.0, transparent_shadows: clear, dielectric_priority: 3u8 })
+        } else if k == 2u32 {
+            s.instance(block, Transform3D.at(v3(0.0, 0.7, 0.0)).yaw(0.5).scaled(1.04, 1.0, 1.04),
+                Material3D { ior: 1.333, sigma_a: v3(0.2, 1.1, 2.0), transparent_shadows: clear, dielectric_priority: 4u8 })
+        } else if k == 3u32 {
+            s.instance(ball, Transform3D.at(v3(-0.1, 1.05, 0.1)).scaled(0.5, 0.5, 0.5),
+                Material3D { ior: 1.31, transparent_shadows: clear, dielectric_priority: 5u8 })
+        } else if k == 4u32 {
+            // Lowest priority: only its part outside the glass shows.
+            s.instance(ball, Transform3D.at(v3(0.75, 0.5, 0.3)),
+                Material3D { ior: 1.6, sigma_a: v3(1.5, 0.3, 0.2), transparent_shadows: clear, dielectric_priority: 1u8 })
+        } else {
+            // A matte body in the liquid scatters light back through every wall.
+            s.instance(ball, Transform3D.at(v3(0.15, 0.5, 0.0)).scaled(0.4, 0.4, 0.4),
+                Material3D { albedo: v3(0.8, 0.3, 0.2), roughness: 0.9 })
+        }
+    }
+    s.directional(panel, v3(0.3, -1.0, -0.4), 0.5, v3(3.0, 2.9, 2.7))
+    s.studio_light(panel, v3(-1.0, 3.5, 1.5), v3(1.0, 0.0, 0.0), v3(0.0, 0.5, 1.0), v3(9.0, 8.5, 7.5))
+    (move g, move s)
+}
+
+priv fn linux_priority_render(path: str) needs { Host, std.sys.Fs } fails { Error, std.sys.IoError } {
+    let out: Vec<u8> = []
+    for (flip, clear) in [(false, false), (false, true), (true, true)] {
+        let (g, s) = linux_priority_scene(flip, clear)
+        linux_gpu_push(mut out, trace_size(g, s, LINUX_PRIORITY_SIZE, LINUX_PRIORITY_SIZE)?,
+            LINUX_PRIORITY_SIZE, 0u32, LINUX_PRIORITY_SIZE)
+    }
+    std.sys.Fs.write(path, out)?
+}
+
+test "bloodshot.gpu: Linux dielectric_priority matches between the wgpu and CPU tracers" {
+    if std.os.target_os() == 1u8 { return }
+    provide { Host, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio } {
+        let role = std.sys.Env.var("BLOODSHOT_LINUX_GPU_OUT") ?? ""
+        if role.len() > 0 {
+            linux_priority_render(role)?
+            return
+        }
+        std.sys.Fs.make_dir_all("target") ?? ()
+        let log = linux_gpu_spawn("", "", "target/linux_priority_gpu.bin")?
+        let _ = linux_gpu_spawn("BLOODSHOT_TRACE", "cpu", "target/linux_priority_cpu.bin")?
+        assert !log.contains("unsupported on wgpu")
+        let a = linux_gpu_read("target/linux_priority_gpu.bin")?
+        let b = linux_gpu_read("target/linux_priority_cpu.bin")?
+        let count = LINUX_PRIORITY_SIZE.to_u64() * LINUX_PRIORITY_SIZE.to_u64()
+        assert a.len() == 12 * count && b.len() == a.len()
+        for shot in 0u64..3 {
+            let sum = 0.0f64
+            let gap = 0.0f64
+            let apart = 0u64
+            for i in (shot * count)..((shot + 1) * count) {
+                let far = false
+                for k in 0..3 {
+                    let x = a[4 * i + k]
+                    let y = b[4 * i + k]
+                    sum += y.to_f64()
+                    gap += (x - y).abs().to_f64()
+                    if (x - y).abs() > 0.02 * (y.abs() + 0.05) { far = true }
+                }
+                if far { apart += 1 }
+            }
+            std.sys.Stdio.eprintln("priority $shot: wgpu=${log.contains("trace: wgpu")} relative gap=${gap / sum} pixels apart=$apart/$count")
+            assert sum / count.to_f64() > 0.05
+            // Rounding at an edge may send one path elsewhere.
+            assert gap / sum < 0.002
+            assert apart * 100 < count * 2
+        }
+    }
+}

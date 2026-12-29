@@ -218,6 +218,12 @@ pub struct Trace3D {
     pub filter_glossy: f32 = 0.0
     /// Opt-in 3D CG pass reveal-pulse composited before CinemaGrade (default off).
     pub pass_reveal: PassReveal3D = PassReveal3D {}
+    /// Cut the objects out of the background: camera rays that leave the scene, also
+    /// straight through clear glass, record transparency instead of the environment, which
+    /// still lights and reflects in the objects. PNG stills get straight alpha with the
+    /// antialiasing, motion blur and depth of field of the picture. Linux and Windows only;
+    /// not with `temporal`, stars, a backdrop plate or `pass_reveal`.
+    pub film_transparent: bool = false
 }
 
 @derive(Copy)
@@ -231,6 +237,7 @@ pub struct Scene3D {
     pub capture_view: CameraView3D = CameraView3D {}
     pub fixed_samples: bool = false
     pub sun_caustics: bool = false
+    pub film_transparent: bool = false
     pub pass_reveal: PassReveal3D = PassReveal3D {}
     pub spheres: SceneSpheres3D = SceneSpheres3D {}
     pub mat_exts: MaterialExtensions3D = MaterialExtensions3D {}
@@ -284,6 +291,7 @@ pub fn Scene3D.begin(mut s: Scene3D, lens: Camera3D, q: Trace3D) {
     s.name_bytes.clear()
     s.fixed_samples = q.temporal is .None && q.sample_key is .Some(_)
     s.sun_caustics = q.sun_caustics
+    s.film_transparent = q.film_transparent
     push_camera_abi(mut s.params, camera_abi(c, q))
     // The fixed camera header has no spare inputs. Like fog, an optional
     // field travels in the draw stream, including temporal history and hashes.
@@ -291,7 +299,7 @@ pub fn Scene3D.begin(mut s: Scene3D, lens: Camera3D, q: Trace3D) {
     let air_ext = !(q.air.lobe_weight == 0.0) || !(q.air.lobe_g == 0.0)
         || !(q.air.height_falloff == 0.0) || !(q.air.base_y == 0.0)
         || !(q.air.loop_hz == 0.0) || q.air.firefly_limit is .Some(_)
-    if !(q.fog.density == 0.0) || air_ext {
+    if !(q.fog.density == 0.0) || air_ext || q.film_transparent {
         s.place_mesh(MeshId { index: 0u32 }, Transform3D {}, Material3D {
             emission: q.fog.color, phase_g: q.fog.anisotropy, transmission: q.fog.max_opacity
         }, DRAW_KIND_FOG)
@@ -317,6 +325,7 @@ pub fn Scene3D.begin(mut s: Scene3D, lens: Camera3D, q: Trace3D) {
             .None => 0.0
             .Some(v) => if std.f32.is_finite(v) && v > 0.0 { v } else { -1.0 }
         }
+        s.params[base + FOG_FILM_TRANSPARENT] = if q.film_transparent { 1.0 } else { 0.0 }
     }
 }
 
@@ -385,7 +394,8 @@ priv fn Scene3D.place_mesh(mut s: Scene3D, mesh: MeshId, m: Transform3D, mat: Ma
         + (if mat.camera_visible { 1.0 } else { 0.0 })
         + (if light == DRAW_KIND_INSTANCE && mat.transparent_shadows { INST_TRANSPARENT_SHADOWS_BIT } else { 0.0 })
         + (if has_lg && mat.light_group > 0u8 { INST_LIGHT_GROUP_UNIT * mat.light_group.to_f32() } else { 0.0 })
-    s.row(m.origin, origin_tag)
+    let catcher = light == DRAW_KIND_INSTANCE && mat.shadow_catcher
+    s.row(m.origin, if catcher { origin_tag + INST_SHADOW_CATCHER_BIT } else { origin_tag })
     // A fibre without a camera imprint can reuse the three print channels.
     // z: 0 legacy, 1 pigment, 2 pigment with dual scattering. The ordinary
     // albedo carries the mean shade even on renderers without strand effects.

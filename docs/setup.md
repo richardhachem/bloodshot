@@ -136,9 +136,11 @@ blood run tools/linux_proof.blood
 * For `Scene3D`, `BLOODSHOT_TRACE=auto` (default, or unset) automatically falls
   back from `wgpu` to the CPU path tracer (all `60/60` `BsMatExt` words,
   `Medium3D`/`Vol3D` and analytic `SphereCloud3D`) whenever a scene uses
-  `SphereCloud3D`, active `Medium3D`, `matte_group`, `dielectric_priority`
-  or `Material3D.masks` other than fuzz. Explicit `BLOODSHOT_TRACE=wgpu` fails with an error instead of
-  dropping them.
+  `SphereCloud3D`, `matte_group`, `Material3D.masks` other than fuzz, or
+  `Medium3D` beside a plume. The same goes for `Medium3D` in open air
+  (`ior: 1.0`) unless it is in one of up to 8 plain boxes, in a scene without
+  panes, mist or `Air3D`. Explicit
+  `BLOODSHOT_TRACE=wgpu` fails with an error instead of dropping them.
 * `project preview` serves BGRA, PNG and JPEG over JSONL, and with
   `--engine metal` (macOS only) short silent pieces of video:
   `{"at":120,"frames":30,"out":"piece.mp4"}` writes fragmented 10-bit HEVC that
@@ -224,11 +226,12 @@ source target/win/env.sh
   and D3D12 offers a higher-tier adapter. When D3D12 falls back to FXC as the
   only available backend, `Scene3D` falls back to CPU tracing under
   `BLOODSHOT_TRACE=auto` (and fails with a DXC diagnostic under
-  `BLOODSHOT_TRACE=wgpu`). Scenes using the features listed above
-  likewise fall back to the CPU tracer under
-  `BLOODSHOT_TRACE=auto` (and fail with an error under `BLOODSHOT_TRACE=wgpu`).
+  `BLOODSHOT_TRACE=wgpu`). Scenes using the features listed above likewise fall
+  back to the CPU tracer under `BLOODSHOT_TRACE=auto` (and fail with an error
+  under `BLOODSHOT_TRACE=wgpu`).
   Set `BLOODSHOT_GPU_INFO=1` (any set value) to log the selected
-  adapter and GPU diagnostics to stderr. Hardware ray queries need Vulkan and
+  adapter and GPU diagnostics to stderr, and one `frame:` line for each
+  `Scene3D` frame with the time in each stage. Hardware ray queries need Vulkan and
   `-RayQuery`.
 - **Several graphics cards.** `BLOODSHOT_GPU` chooses one by index, or by part of its
   name or PCI address that no other card has. List them from the checkout or from any film:

@@ -1,9 +1,11 @@
 // Deterministic reference path. One worker owns a pixel through all of its
 // samples, including the adaptive decision and the variance reduction.
 #include "history.h"
+#include "../stages.h"
 #include "aov.h"
 #include "print.h"
 #include "air.h"
+#include "catcher.h"
 #include "stellar.h"
 #include "fire.h"
 #include "reservoir.h"
@@ -28,7 +30,7 @@ static const uint32_t PaneImage=UINT32_MAX-2;
 static inline __attribute__((always_inline)) V path(
     bool simple,const Exposure *e,unsigned pixel,Ray r,Lens lens,float time,
     Net n,const float *bg,Guide *g,unsigned count,float *meter,V *diff_out,
-    PtMedia *eye,PtLightGroups *lg) {
+    PtMedia *eye,PtLightGroups *lg,PtFilm *film,PtCatch *caught) {
   const World *w=e->world;
   const float *c=w->c;
   bool split=diff_out!=NULL;
@@ -45,7 +47,7 @@ static inline __attribute__((always_inline)) V path(
   PtMediumStack media={0}; unsigned thin_cross=0,sheer_skip=0,med_scatters=0;
   float last_dist=0.f,sheer_z=0.f,apparent=0.f;
   V guide_tint=rgb(1.f);
-  bool receiver=false,caustic=false,fog_path=true,keep_glass_n=false;
+  bool receiver=false,caustic=false,fog_path=true,keep_glass_n=false,frosted=false;
   bool guide_chain=!simple && e->guide && !c[BS_CAM_DENOISE_PASSES] && !c[BS_CAM_HISTORY_COUNT];
   if (w->alpha) pt_set_coverage_key(hash32(n.seed+n.sample*0x85ebca6bu));
   unsigned limit=simple ? 1 : (unsigned)c[BS_CAM_BOUNCES];
@@ -104,8 +106,15 @@ static inline __attribute__((always_inline)) V path(
       if (act==2) break;
     }
     if (eye && first_surf && mask==Primary) eye->transmittance=weight;
-    if (!found(h)) {
+    // The picture shows nothing where it meets a shadow catcher, only what falls on it.
+    bool catcher=caught && mask==Primary && found(h) && pt_is_catcher(&w->objects[h.id].m);
+    if (!found(h) || catcher) {
       if (w->fog0.x>0.f && w->fog3.x>0.f) pt_fog_miss(w,r,hazy,terminal,fog_path,inside!=NULL,mask==Primary,sheer_z,fog_dist,&weight,&sum,&fog_op,eye,lg);
+      if (film && mask==Primary && !frosted) {
+        pt_film_clear(film,weight,sum,1.f);
+        if (catcher) *caught=pt_catch(w,h,r,time,film->clear,n,key);
+        break;
+      }
       V esc=weight*(terminal ? pt_escaped_direct(w,r.d,pdf,lg,weight)
                              : pt_escaped(w,r.d,pdf,first_surf ? bg : NULL,lg,weight));
       sum+=esc;
@@ -138,6 +147,7 @@ static inline __attribute__((always_inline)) V path(
     }
     if (w->holdout && first_surf && mask==Primary && pt_is_holdout(m)) {
       V hb=weight*pt_holdout_backing(w,m,h,r,lens,time,width+spread*h.t,bg,weight,eye);
+      if (film) pt_film_clear(film,weight,sum,1.f-m->lamp.x);
       sum+=hb;
       pt_lg_add(lg,0u,hb);
       break;
@@ -312,6 +322,7 @@ static inline __attribute__((always_inline)) V path(
     uint32_t bounce=reflection_mask(m);
     if (glass) {
       bool guide_skip=false;
+      if (film) frosted|=pt_frost(w,o,&s,hit_eb)>.06f;
       if (!pt_step_glass(w,o,&s,h.id,hit_prio,hit_eb,eff_ior,time,n,key,depth,&thin_cross,&limit,bounce,
                          width,fg,&media,&inside,&r,&weight,&sum,&lambda,&spread,&min_alpha,
                          &mask,&last_gloss,&receiver,&caustic,&pdf,h.t,&last_dist,&guide_chain,&guide_skip,lg,
@@ -447,12 +458,15 @@ static inline __attribute__((always_inline)) void pixels(void *ptr,unsigned y,bo
     unsigned count=budget(e,x,y);
     if (e->world->stellar && !c[BS_CAM_HISTORY_COUNT]) count=pt_limb(e,x,y,count);
     bool split=e->glossy!=NULL,want_media=e->media!=NULL,want_matte=e->matte!=NULL,want_groups=e->groups!=NULL;
+    bool cut=e->film!=NULL;
     V4 total={0},gtotal={0};
     PtMedia msum={0};
     PtLightGroups gsum;
     if (want_groups) memset(&gsum,0,sizeof gsum);
     V matte_sum=rgb(0);
     float meter=0;
+    PtFilm fsum={0};
+    PtCatch csum={0};
     float mean=0,m2=0,third=0;
     V worst=rgb(0),next=rgb(0),worst_d=rgb(0),next_d=rgb(0);
     Guide guide={.id=PaneImage};
@@ -467,10 +481,14 @@ static inline __attribute__((always_inline)) void pixels(void *ptr,unsigned y,bo
       Guide g={.tint=rgb(1),.rough=-1,.id=UINT32_MAX,.z=60000};
       V dval=rgb(0);
       PtMedia eye={0};
+      PtFilm film={1,0};
+      PtCatch caught={0};
       PtLightGroups slg;
       if (want_groups) memset(&slg,0,sizeof slg);
       V value=path(simple,e,pixel,r,l,t,n,bg,&g,count,&meter,split ? &dval : NULL,
-                   want_media ? &eye : NULL,want_groups ? &slg : NULL);
+                   want_media ? &eye : NULL,want_groups ? &slg : NULL,cut ? &film : NULL,e->caught ? &caught : NULL);
+      if (cut) { fsum.hit+=film.hit; fsum.clear+=film.clear; }
+      csum.share+=caught.share; csum.open+=caught.open; csum.lost+=caught.lost; csum.power+=caught.power;
       if (want_groups)
         for (unsigned k=0;k<PtLightGroupCount;k++)
           if (finite3(slg.g[k])) gsum.g[k]+=slg.g[k];
@@ -519,9 +537,9 @@ static inline __attribute__((always_inline)) void pixels(void *ptr,unsigned y,bo
       else total+=moment(value);
       if (c[BS_CAM_ADAPTIVE_ERROR]>0 && guide.rough>=0 &&
           (!c[BS_CAM_HISTORY_COUNT] || !c[BS_CAM_EDGE_BUDGET] || count<c[BS_CAM_EDGE_BUDGET])) {
-        float a=n.sample+1,delta=lum(value)-mean;
+        float a=n.sample+1,light=lum(value)+film.clear,delta=light-mean;
         mean+=delta/a;
-        m2+=delta*(lum(value)-mean);
+        m2+=delta*(light-mean);
         if (a>=c[BS_CAM_MIN_SPP] && n.sample%4==3 && m2<=n.sample*a*sq(c[BS_CAM_ADAPTIVE_ERROR]*hi(.004f,mean))) {
           count=n.sample+1; break;
         }
@@ -559,6 +577,8 @@ static inline __attribute__((always_inline)) void pixels(void *ptr,unsigned y,bo
       e->media[pixel]=(PtMedia){msum.volume*scale,msum.sky*scale,clip(msum.transmittance/count)};
     }
     if (want_matte) e->matte[pixel]=clip(matte_sum/count);
+    if (cut) e->film[pixel]=(PtFilm){fsum.hit/count,sat(fsum.clear/count)};
+    if (e->caught) { csum.share/=count; e->caught[pixel]=csum; }
     if (want_groups) {
       float scale=expv/count;
       for (unsigned k=0;k<PtLightGroupCount;k++) e->groups[pixel].g[k]=gsum.g[k]*scale;
@@ -603,7 +623,7 @@ const char *pt_raw(Scene *s,Exposure *e) {
   }
   return err;
 }
-const char *pt_render(Scene *s,unsigned w,unsigned h,const float *backdrop,float *out) {
+const char *pt_render(Scene *s,unsigned w,unsigned h,const float *backdrop,float *out,float *hit) {
   if (!w || !h || (uint64_t)w*h>33554432 || !out) return "invalid Scene3D dimensions";
   const float *c=s->packet;
   if (s->fire) {
@@ -613,6 +633,8 @@ const char *pt_render(Scene *s,unsigned w,unsigned h,const float *backdrop,float
     if (!active) pt_quench(s);
   }
   if (c[BS_CAM_HISTORY_COUNT] && backdrop) return "temporal exposures need the environment for background";
+  if (s->transparent && backdrop) return "Scene3D film_transparent leaves the background empty; remove the backdrop plate";
+  if (s->transparent && s->reveal.mode) return "Scene3D film_transparent cannot combine with pass_reveal";
   World world;
   const char *error=pt_world(&world,s,c);
   size_t n=(size_t)w*h;
@@ -655,7 +677,9 @@ const char *pt_render(Scene *s,unsigned w,unsigned h,const float *backdrop,float
   if (need_media) e.media=malloc(sizeof(PtMedia)*n);
   if (need_matte) e.matte=malloc(sizeof(V)*n);
   if (need_groups) e.groups=malloc(sizeof(PtLightGroups)*n);
-  if (!e.output || (need_guide && !e.guide) || (need_media && !e.media) || (need_matte && !e.matte) || (need_groups && !e.groups) || (need_denoise && (!e.glossy || !tmp))) {
+  if (world.transparent) e.film=malloc(sizeof(PtFilm)*2*n);
+  if (world.catcher) e.caught=calloc(n,sizeof(PtCatch));
+  if (!e.output || (world.transparent && !e.film) || (world.catcher && !e.caught) || (need_guide && !e.guide) || (need_media && !e.media) || (need_matte && !e.matte) || (need_groups && !e.groups) || (need_denoise && (!e.glossy || !tmp))) {
     error="Scene3D plate allocation failed"; goto done;
   }
   for (unsigned j=0;j<world.count+world.sphere_clouds;j++) {
@@ -670,11 +694,16 @@ const char *pt_render(Scene *s,unsigned w,unsigned h,const float *backdrop,float
   plate_resolve_roi(&e,&world,c);
   error=c[BS_CAM_HISTORY_COUNT] ? pt_temporal(s,&e,tmp) : pt_raw(s,&e);
   if (error) goto done;
+  bs_stage(BsStageTrace);
   uint32_t tick=(uint32_t)c[BS_CAM_SAMPLE_TICK];
   if ((aov.mask&PtAovDefault) && (error=pt_aov_write(&aov,PtAovDefault,&e,tick))) goto done;
+  if (e.caught) for (size_t j=0;j<n;j++) e.caught[j].clear=e.film[j].clear;
   if (filter_here) pt_filter(&e,tmp);
+  if (e.caught && (error=pt_catch_film(&e,filter_here ? (unsigned)c[BS_CAM_DENOISE_PASSES] : 0u))) goto done;
   if ((error=pt_photons(&e))) goto done;
+  bs_stage(BsStageFilter);
   if ((error=pt_shafts(&e))) goto done;
+  bs_stage(BsStageShafts);
   if ((aov.mask&(PtAovMedia|PtAovMatte|PtAovLightGroups)) && (error=pt_aov_write(&aov,PtAovMedia|PtAovMatte|PtAovLightGroups,&e,tick))) goto done;
   if (s->reveal.mode) pt_reveal_apply(&e,&s->reveal);
   for (size_t j=0;j<n;j++) {
@@ -682,8 +711,12 @@ const char *pt_render(Scene *s,unsigned w,unsigned h,const float *backdrop,float
     if (!finite3(v.xyz) || !isfinite(v.w)) { error="non-finite Scene3D sample"; goto done; }
     for (int k=0;k<4;k++)
       out[4*j+k]=bound(v[k],0,65000);
+    if (e.film) out[4*j+3]=1-e.film[j].clear;
+    if (hit) hit[j]=e.film ? e.film[j].hit : 1;
   }
 done:
+  free(e.film);
+  free(e.caught);
   free(e.media);
   free(e.matte);
   free(e.groups);

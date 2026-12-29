@@ -1,7 +1,8 @@
 /// Hermetic Linux regression tests for:
 /// - `BLOODSHOT_TRACE=auto` (and unset) falling back to the CPU tracer before
-///   adapter selection when `Scene3D` uses `MatExt` features that the shader lacks, `SphereCloud3D`, or
-///   active `Medium3D`, while explicit `BLOODSHOT_TRACE=wgpu` fails loudly.
+///   adapter selection when `Scene3D` uses `MatExt` features that the shader
+///   lacks, `SphereCloud3D`, or `Medium3D` in anything but plain boxes and
+///   solids, while explicit `BLOODSHOT_TRACE=wgpu` fails loudly.
 /// - `bloodshot_canvas_{mat_ext,spheres,mediums}` writing and clearing canvas
 ///   error text via `bloodshot_canvas_last_error`.
 namespace bloodshot
@@ -32,14 +33,14 @@ priv fn fallback_trace_kind(kind: str) needs { Host } fails { Error } {
         let _ = trace_size(g, s, 4u32, 4u32)?
         return
     }
-    if kind == "medium" || kind == "medium_inactive" {
-        let cube = g.add(v3d_cube())
+    if kind == "medium_ball" || kind == "medium_box" || kind == "medium_inactive" {
+        let body = g.add(if kind == "medium_ball" { Mesh3D.sphere(1.0, 2) } else { v3d_cube() })
         let vol = Vol3D.new(2u32, 2u32, 2u32)?
-        let active = kind == "medium"
+        let active = kind != "medium_inactive"
         vol.fill(0.0, if active { 0.5 } else { 0.0 }, 0.0, if active { 1.0 } else { 0.0 })
         let vid = g.volume(vol, .Rgba8Unorm)?
         let med = Medium3D { volume: vid, majorant: 2.0, sigma_a_scale: v3(1.0, 1.0, 1.0) }
-        s.instance(cube, Transform3D {}, Material3D { ior: 1.0, transmission: 1.0, medium: med })
+        s.instance(body, Transform3D {}, Material3D { ior: 1.0, transmission: 1.0, medium: med })
         let _ = trace_size(g, s, 4u32, 4u32)?
         return
     }
@@ -84,7 +85,7 @@ priv fn fallback_spawn(exe: str, role: str, mode: str) -> str
     out.stderr
 }
 
-test "bloodshot.gpu: BLOODSHOT_TRACE=auto skips wgpu for MatExt, SphereCloud3D, and active Medium3D" {
+test "bloodshot.gpu: BLOODSHOT_TRACE=auto skips wgpu for MatExt, SphereCloud3D, and Medium3D in a ball" {
     if std.os.target_os() != 0u8 { return }
     provide { Host, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio } {
         let role = std.sys.Env.var("BLOODSHOT_WGPU_FB_ROLE") ?? ""
@@ -111,16 +112,20 @@ test "bloodshot.gpu: BLOODSHOT_TRACE=auto skips wgpu for MatExt, SphereCloud3D, 
 
         let exe = std.sys.Process.self_path()?
 
-        // Plain scene and optically inactive Medium3D proceed past pt_layout to adapter lookup.
+        // Plain scene, Medium3D in a box and optically inactive Medium3D proceed past pt_layout to adapter lookup.
         let plain_err = fallback_spawn(exe, "plain", "auto")?
         assert plain_err.contains("trace: CPU (no hardware GPU adapter")
         assert !plain_err.contains("unsupported on wgpu")
+
+        let box_err = fallback_spawn(exe, "medium_box", "auto")?
+        assert box_err.contains("trace: CPU (no hardware GPU adapter")
+        assert !box_err.contains("unsupported on wgpu")
 
         let inactive_err = fallback_spawn(exe, "medium_inactive", "auto")?
         assert inactive_err.contains("trace: CPU (no hardware GPU adapter")
         assert !inactive_err.contains("unsupported on wgpu")
 
-        // Active MatExt, SphereCloud3D, and Medium3D fall back to CPU under auto and unset.
+        // MatExt, SphereCloud3D, and Medium3D in a ball fall back to CPU under auto and unset.
         let me_auto = fallback_spawn(exe, "mat_ext", "auto")?
         assert me_auto.contains("trace: CPU (Scene3D matte_group is unsupported on wgpu)")
         let me_unset = fallback_spawn(exe, "mat_ext", "")?
@@ -129,8 +134,8 @@ test "bloodshot.gpu: BLOODSHOT_TRACE=auto skips wgpu for MatExt, SphereCloud3D, 
         let sp_auto = fallback_spawn(exe, "spheres", "auto")?
         assert sp_auto.contains("trace: CPU (Scene3D SphereCloud3D is unsupported on wgpu)")
 
-        let med_auto = fallback_spawn(exe, "medium", "auto")?
-        assert med_auto.contains("trace: CPU (Scene3D Medium3D is unsupported on wgpu)")
+        let med_auto = fallback_spawn(exe, "medium_ball", "auto")?
+        assert med_auto.contains("trace: CPU (Scene3D Medium3D in open air is unsupported on wgpu")
 
         // Non-MatExt scene requesting BLOODSHOT_AOV=matte falls back to CPU under auto and unset.
         let matte_dir = "target/linux_wgpu_fb_matte"
@@ -146,8 +151,8 @@ test "bloodshot.gpu: BLOODSHOT_TRACE=auto skips wgpu for MatExt, SphereCloud3D, 
         assert me_wgpu.contains("trace: failed (Scene3D matte_group is unsupported on wgpu)")
         let sp_wgpu = fallback_spawn(exe, "err:spheres", "wgpu")?
         assert sp_wgpu.contains("trace: failed (Scene3D SphereCloud3D is unsupported on wgpu)")
-        let med_wgpu = fallback_spawn(exe, "err:medium", "wgpu")?
-        assert med_wgpu.contains("trace: failed (Scene3D Medium3D is unsupported on wgpu)")
+        let med_wgpu = fallback_spawn(exe, "err:medium_ball", "wgpu")?
+        assert med_wgpu.contains("trace: failed (Scene3D Medium3D in open air is unsupported on wgpu")
     }
 }
 
