@@ -64,7 +64,7 @@ priv struct RvOdometer { ctx: RevealCtx, at_ns: u64, dur_ns: u64, stagger_ms: u6
 priv fn rv_run_w(mut v: ui.View<PreviewMsg>, mut stage: Stage, key: str, s: str, run: RevealRun) {
     if s.len == 0 || run.ink.a <= 0.002 { return }
     let g = stage.place_at(mut v, key, ui.Rect.new(run.x, run.y, run.w, run.tb.lh))
-    let font = ui.Font.sized(run.tb.pt, run.tb.face)
+    let font = ui.Font.sized(run.tb.pt, native_text_face(run.tb.face))
     let txt_st = v.style(ui.Style { font: font, color: .Some(run.ink) })
     let before = v.decl.len()
     v.text_box("t", s, ui.Sizing.Fixed { pt: run.w }, ui.Sizing.Fixed { pt: run.tb.lh }, txt_st)

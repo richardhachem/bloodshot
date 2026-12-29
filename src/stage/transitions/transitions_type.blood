@@ -168,7 +168,7 @@ priv fn fx_fr_add_milli(s: str, span: FxFrSpan, mut milli: f32) {
 priv fn fx_fr_run_w(mut v: ui.View<PreviewMsg>, mut stage: Stage, key: str, s: str, r: FxFrRun) {
     if s.len == 0 || r.ink.a <= 0.002 || r.size_pt <= 0.0 { return }
     let g = place(mut v, key, r.x, r.y, r.w, r.lh)
-    let txt_st = v.style(ui.Style { font: ui.Font.sized(r.size_pt, r.face), color: .Some(r.ink) })
+    let txt_st = v.style(ui.Style { font: ui.Font.sized(r.size_pt, native_text_face(r.face)), color: .Some(r.ink) })
     v.text_box("t", s, ui.Sizing.Fixed { pt: r.w }, ui.Sizing.Fixed { pt: r.lh }, txt_st)
     stage.glide_last(v)
     if r.mask != 0 { stage.mask_last(v, r.mask) }
