@@ -164,6 +164,7 @@ priv fn merge_window_into<Rig: Painter>(
     }
     stage.tl = scene.tl.clone()
     stage.scene3d.capture_view = current.capture_view
+    stage.scene3d.trial = current.trial
     let patched = current.patch.state is .Ready
     scratch.shot.params.clear()
     scratch.shot.patch.reset()

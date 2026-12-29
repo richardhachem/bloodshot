@@ -87,6 +87,7 @@ priv fn eval_frame_commit<Rig: Painter, T: ui.engine.TextSystem>(
     slab.v.now_ns = t_ns
     Painter.draw(scene.rig, sample, mut stage, mut slab.v)
     stage.scene3d.sampling_frame(ns_to_frame(t_ns,stage.output.fps))
+    stage.scene3d.apply_trial()
     stage.scene3d.seal_patch(scene.geometry)
     stage.layer_seal(slab.v.decl.len())
     eval_place(slab.v.decl, vw, vh, text, mut slab.laid)

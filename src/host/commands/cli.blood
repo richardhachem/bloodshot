@@ -31,6 +31,10 @@ pub fn run_cli<Rig: Painter>(scene: Scene<Rig>) -> u8 needs {
             return 1u8
         }
     }
+    if opts is .Some(flags) && flags.cost && (std.sys.Env.var("BLOODSHOT_SPP") ?? "") != "" {
+        std.sys.Stdio.eprintln("bloodshot error [${ErrorKind.Cli}]: --cost draws at its own sample counts; unset BLOODSHOT_SPP and pass --cost-samples")
+        return 1u8
+    }
     match opts {
         Option.Some(flags) => run_scene_cli(scene, flags)
         Option.None => 0u8
@@ -535,6 +539,11 @@ pub fn run_scene_cli<Rig: Painter>(scene: Scene<Rig>, move opts_cli: FilmCli) ->
 
         if opts_cli.warm {
             run_cli_warm(scene, spec, blur, shutter_ranges.view_of(), opts_cli.at)?
+            return 0u8
+        }
+
+        if opts_cli.cost {
+            run_cli_cost(scene, spec, blur, opts_cli)?
             return 0u8
         }
 

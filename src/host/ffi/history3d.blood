@@ -73,6 +73,7 @@ priv fn history_sample<Rig: Painter>(
     slab.v.now_ns = t_ns
     let sample = Sample { frame, t_ns, vw_pt: slab.v.vw, vh_pt: slab.v.vh }
     Painter.draw(scene.rig,sample,mut past,mut slab.v)
+    past.scene3d.apply_trial()
 }
 
 /// Builds the temporal packet into `scratch.shot`. Returns `false` when no prior exposure is
@@ -118,6 +119,7 @@ priv fn history_window_into<Rig: Painter>(
     }
     past.tl = scene.tl.clone()
     past.scene3d.capture_view = current.capture_view
+    past.scene3d.trial = current.trial
 
     let cn = current.params.len()
     scratch.shot.params.clear()

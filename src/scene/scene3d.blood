@@ -235,6 +235,7 @@ pub struct Scene3D {
     pub patch: PatchPose = PatchPose {}
     pub endpoint_motion: bool = false
     pub capture_view: CameraView3D = CameraView3D {}
+    pub trial: TraceTrial = TraceTrial {}
     pub fixed_samples: bool = false
     pub sun_caustics: bool = false
     pub film_transparent: bool = false
