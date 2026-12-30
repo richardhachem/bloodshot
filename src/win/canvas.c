@@ -136,7 +136,11 @@ static bool prepare(WGPUDevice d, uint32_t w, uint32_t h) {
   gpu.params = buffer(d, sizeof frame.params,
                       WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
   if (!gpu.plate || !gpu.pipeline || !gpu.warp || !gpu.sum || !gpu.canvas || !gpu.output ||
-      !gpu.params || !gpu.routes.empty || !gpu.routes.isolated || !gpu.filtered) {
+      !gpu.params || !gpu.routes.empty || !gpu.routes.isolated || !gpu.filtered || frame.error[0]) {
+    // wgpu-native hands back a buffer it could not allocate, and submitting work with it aborts.
+    if (strstr(frame.error, "memory"))
+      snprintf(frame.error, sizeof frame.error,
+               "a %ux%u picture does not fit in this graphics card's memory", (unsigned)w, (unsigned)h);
     reset();
     return false;
   }
@@ -428,8 +432,12 @@ uint64_t bloodshot_canvas_arm_base(uint64_t host, uint32_t w, uint32_t h,
   if (use_high ? !high : !host)
     return fail(use_high ? "canvas needs a headless wgpu target"
                          : "invalid ui_host or size in canvas_arm_base");
-  if (!bs_canvas_validate_size("Windows", "canvas/sum/plate", w, h, frame.error,
-                               sizeof frame.error))
+  // The device says how large a canvas can be. Opening it here also makes invalid backend
+  // overrides fail before a 3D plate, without falling back to a discarded CPU trace.
+  if (!win_ensure())
+    return frame.error[0] ? 0 : fail("canvas needs a headless wgpu target");
+  if (!bs_canvas_validate_size("Windows", "canvas/sum/plate", bs_canvas_device_cap(win.device),
+                               w, h, frame.error, sizeof frame.error))
     return 0;
   if (!bs_canvas_validate_stamps(rects, nr, count, frame.error,
                                  sizeof frame.error))
@@ -443,10 +451,6 @@ uint64_t bloodshot_canvas_arm_base(uint64_t host, uint32_t w, uint32_t h,
     const char *gerr = bs_canvas_parse_grade_print(grade, ng, cinema, &want_grade);
     if (gerr) return fail(gerr);
   }
-  // Open the wgpu device before exposing a 3D plate so invalid backend
-  // overrides fail immediately without falling back to a discarded CPU trace.
-  if (!win_ensure())
-    return frame.error[0] ? 0 : fail("canvas needs a headless wgpu target");
   uint32_t staged_count = count;
   float *staged_rects = NULL;
   if (count) {

@@ -263,6 +263,10 @@ source target/win/env.sh
   Copy the folder and run the film from inside it. The other PC needs Windows 10 or 11 x64
   and a graphics driver, not the toolchain. A film with custom shaders also needs `glslc.exe`
   in the folder; the command copies it when it is on `PATH`.
+- **Picture size.** A frame can be as large as the graphics card's limits allow: 7680×4320
+  works on an RTX card and takes about 8.5 GB of its memory with `BLOODSHOT_DENOISE=oidn`.
+  A frame that is too large fails with the card's limit in the message. Linux stays at
+  8,388,608 pixels (3840×2160 fits) and 4096 pixels per side.
 - **Video encoding.** `--backend ffmpeg` uses software encoding (`libx264` /
   `libx265`, requires the `gpl` FFmpeg build); `--backend nvenc` and
   `--backend mf` select FFmpeg's NVIDIA or Media Foundation encoders

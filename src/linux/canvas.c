@@ -358,7 +358,7 @@ uint64_t bloodshot_canvas_arm_base(uint64_t host, uint32_t w, uint32_t h,
   if (use_high ? !high : !host)
     return fail(use_high ? "Linux needs a headless wgpu target"
                          : "invalid ui_host or size in canvas_arm_base");
-  if (!bs_canvas_validate_size("Linux", "canvas/sum/plate", w, h, frame.error,
+  if (!bs_canvas_validate_size("Linux", "canvas/sum/plate", bs_canvas_default_cap, w, h, frame.error,
                                sizeof frame.error))
     return 0;
   if (!bs_canvas_validate_stamps(rects, nr, count, frame.error,

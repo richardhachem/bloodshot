@@ -88,13 +88,15 @@ priv fn probe_limits_json() -> str {
     o.push("\"linear_stack_max_pixels\":8847360,")
     // src/mac/canvas_mac.m: cv_arm_base allows 1..16384 per axis on Metal.
     o.push("\"metal_canvas_max_dim\":16384,")
-    // src/linux/canvas_wgpu_shared.h: Linux and Windows wgpu shutter backends cap each axis at 4096
-    // and each RGBA32Float (16 B/px) shutter storage buffer at WebGPU's default 128 MiB
-    // maxStorageBufferBindingSize (8,388,608 px; e.g. 3840x2160 fits, 4096x2304 does not).
+    // src/linux/canvas_wgpu_shared.h: what every wgpu shutter canvas can hold. Each axis is at most 4096
+    // and each RGBA32Float (16 B/px) shutter storage buffer at most WebGPU's default 128 MiB
+    // maxStorageBufferBindingSize (8,388,608 px; e.g. 3840x2160 fits, 4096x2304 does not). Windows
+    // goes on to the limits of its graphics card (e.g. 7680x4320 on an RTX card).
     o.push("\"wgpu_shutter_max_dim\":4096,")
     o.push("\"wgpu_shutter_bytes_per_pixel\":16,")
     o.push("\"wgpu_shutter_max_bytes\":134217728,")
     o.push("\"wgpu_shutter_max_pixels\":8388608,")
+    o.push("\"wgpu_shutter_card_limits\":[\"windows\"],")
     o.push("\"stage_max_under\":$STAGE_MAX_UNDER,")
     o.push("\"stage_max_lights\":$STAGE_MAX_LIGHTS,")
     o.push("\"stage_max_images\":$STAGE_MAX_IMAGES,")
@@ -233,7 +235,7 @@ priv fn probe_render_text(sec: ProbeSection) -> str {
         o.push("(${bloodshot.gpu.SHADER_FRAME_CAP}/frame) layers=${bloodshot.gpu.LAYER_MAX} linear_stack=8 ")
         o.push("(<=4096x2160)\n")
         o.push("  canvas: metal<=16384/axis wgpu_shutter<=4096/axis, 8388608 px (128 MiB / 16 B/px RGBA32Float, ")
-        o.push("e.g. 3840x2160; Linux/Windows)\n")
+        o.push("e.g. 3840x2160; Linux, and Windows up to the graphics card's limits, e.g. 7680x4320)\n")
         o.push("  3D: maps=${MAP_MAX_COUNT} map_dim=${MAP_MAX_DIM} texels=${MAP_MAX_TEXELS} ")
         o.push("(wide=${MAP_MAX_WIDE_TEXELS}) sdf_cells=${SDF_MAX_CELLS} patch3d=${DYN_MESH_MAX_VERTS}v/${DYN_MESH_MAX_TRIS}t (${DYN_MESH_MAX_PER_FRAME}/frame)\n")
         o.push("  ABI: draw=${INST_WORDS}f (${INST_WORDS * 4}B) BsObject=${INST_WORDS * 4 + 80}B cam=${CAM_WORDS}f ")
