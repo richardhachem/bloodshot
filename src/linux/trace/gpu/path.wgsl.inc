@@ -274,8 +274,7 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
             // The forward pass owns E→opaque→glass→tagged spot.
             if(receiver && caustic && inside==none &&
                ((m.finish.w==5. && m.lamp.z>0. && cam.reuse.z>0.) ||
-                (hasGlass && lambda==0. && cam.quality.z>0. && cam.history.y==0. && cam.limits.x>0. &&
-                 cam.reuse.z==0. && cam.quality.y>=4.))) {break;}
+                autoClearShadow())) {break;}
             var k=1.;
             if(pdf>0. && m.finish.w>0. && m.finish.w!=4.) {
                 let lr=Ray(r.o-r.d*lastDist,r.d);
@@ -439,7 +438,7 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
                 var d=r.d;
                 if(transmit) {
                     weight*=(tSlab/tt)*rt;
-                    let cs=((u32(m.offset.w)&512u)!=0u) || (cam.quality.z>0. && cam.history.y==0. && cam.limits.x>0. && cam.reuse.z==0. && cam.quality.y>=4. && m.optic.z==0.);
+                    let cs=((u32(m.offset.w)&512u)!=0u) || (autoClearShadow() && m.optic.z==0.);
                     if(cs && pdf>0.) {lastDist+=hit.t;}
                     else {if(!cs) {caustic=true;} pdf=0.;lastDist=0.;}
                     if(thinCross<16u) {thinCross++;maxDepth++;}

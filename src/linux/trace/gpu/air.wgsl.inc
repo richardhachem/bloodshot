@@ -41,6 +41,7 @@ fn volumeDensity(p:vec3f,stellar:bool)->f32 {
     if(stellar) {return (.5+noise(6.7*p))/sq(max(1.,dot(p,p)));}
     var fade=1.;
     if(cam.box.w>0. && cam.extent.w>0.) {fade=rim(p);}
+    if(cam.dust.y==0. || fade==0.) {return fade;}
     let q=billow(p*cam.dust.z,cam.dust.w);
     // One call site: the driver inlines the noise wherever it is named.
     var f=.5;var wave=1.;var share=.59;

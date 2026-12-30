@@ -75,7 +75,7 @@ typedef struct {
   V4 fog0,fog1,glass;
   uint32_t tile,place; // moments.h: this dispatch draws every tile-th pixel, from `place`
   float moment;
-  uint32_t spare;
+  uint32_t dispersion;
   float distant_mass,finite_mass,spares[2];
   LampPick lamp[LampPicks];
 } Batch;

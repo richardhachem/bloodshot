@@ -3,7 +3,8 @@
 // after the first scan of a progressive JPEG). Walk marker segments from SOI,
 // validate SOF/DRI/SOS framing and caller dimension/pixel caps, scan each
 // entropy-coded segment (handling FF 00 byte-stuffing, FF fill bytes, and
-// RST0..RST7), and require a trailing EOI at EOF with no heap allocation.
+// RST0..RST7), and require an EOI, with no heap allocation. Bytes after the EOI are
+// allowed: phones store a second picture or a short film there.
 #ifndef BLOODSHOT_WIN_JPEG_CHECK_H
 #define BLOODSHOT_WIN_JPEG_CHECK_H
 
@@ -77,7 +78,7 @@ static inline bool bs_jpeg_valid(const uint8_t *data, size_t len,
     if (marker == 0x00u || marker == 0xD8u)
       return false;
     if (marker == 0xD9u)
-      return saw_sof && saw_sos && pos == len;
+      return saw_sof && saw_sos;
     // Standalone markers without a length field (TEM, RST0..RST7).
     if (marker == 0x01u || (marker >= 0xD0u && marker <= 0xD7u))
       continue;

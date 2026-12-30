@@ -55,6 +55,11 @@ fn lastStretch(owner:u32,t0:f32,t1:f32)->vec3f {
     if(!hasGlass || owner==none || t1>=.9e5) {return vec3f(1.);}
     return exp(-objects[owner].medium.xyz*max(0.,t1-t0));
 }
+// Mirrors pt_clear_shadow() in world.h: glass that splits colours anywhere turns it off.
+fn autoClearShadow()->bool {
+    return hasGlass && cam.dispersion==0u && cam.quality.z>0. && cam.history.y==0. &&
+           cam.limits.x>0. && cam.reuse.z==0. && cam.quality.y>=4.;
+}
 // skipped is true when the ray stepped through an ignored shadow_group caster. With a star,
 // the ray has to arrive at that star, and t is where it does.
 fn visibilitySkipped(r:Ray,dist:f32,time:f32,first:f32,skip:u32,star:u32,murk:Murk)->VisHit {
@@ -66,7 +71,7 @@ fn visibilitySkipped(r:Ray,dist:f32,time:f32,first:f32,skip:u32,star:u32,murk:Mu
     let ranked=hasPrio || hasVolume;
     if(hasVolume && murk.owner!=none && objects[murk.owner].medium.w!=1.) {mediumPush(&media,murk.owner);}
     // A casing, transparent pane, or target star requires the nearest hit.
-    let clearShadow=hasGlass && cam.quality.z>0. && cam.history.y==0. && cam.limits.x>0. && cam.reuse.z==0. && cam.quality.y>=4.;
+    let clearShadow=autoClearShadow();
     let mask=select(2u,nearestShadow,toStar || skip!=0u || clearShadow || ((hasPane || hasSheer) && cam.panes!=0u));
     for(var k=0u;k<32u;k++) {
         var h=Hit(end,vec2f(0),none,none);

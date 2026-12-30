@@ -201,7 +201,7 @@ test "tools.win_jpeg_check: accepts valid JPEGs and rejects truncated or malform
         write_case(root, mut manifest, "bad_829_garbage", false, 0u32, 0u64,
             [0x6Eu8, 0x6Fu8, 0x74u8, 0x20u8, 0x61u8, 0x6Eu8, 0x20u8, 0x69u8, 0x6Du8, 0x61u8, 0x67u8, 0x65u8])?
 
-        // Empty, SOI-only, missing EOI, trailing 0xFF, and trailing garbage after EOI.
+        // Empty, SOI-only, missing EOI, and a cut EOI. Data after the EOI is fine: phones append some.
         let empty: [u8; 0] = []
         write_case(root, mut manifest, "bad_empty", false, 0u32, 0u64, empty)?
         write_case(root, mut manifest, "bad_soi_only", false, 0u32, 0u64, [0xFFu8, 0xD8u8])?
@@ -212,10 +212,10 @@ test "tools.win_jpeg_check: accepts valid JPEGs and rejects truncated or malform
             gray.view_of()[0..(gray.len() - 1u64)])?
         let trail_ff = gray.clone()
         trail_ff.push(0xFFu8)
-        write_case(root, mut manifest, "bad_after_eoi_ff", false, 0u32, 0u64, trail_ff.view_of())?
+        write_case(root, mut manifest, "ok_after_eoi_ff", true, 0u32, 0u64, trail_ff.view_of())?
         let trail_junk = gray.clone()
         trail_junk.push_bytes([0x00u8, 0x01u8])
-        write_case(root, mut manifest, "bad_after_eoi_junk", false, 0u32, 0u64, trail_junk.view_of())?
+        write_case(root, mut manifest, "ok_after_eoi_junk", true, 0u32, 0u64, trail_junk.view_of())?
 
         // Cut mid-APP1 right after the embedded thumbnail's FF D9, and APP1-only ending in FF D9.
         assert with_thumb[thumb_end_in_file - 2u64] == 0xFFu8 && with_thumb[thumb_end_in_file - 1u64] == 0xD9u8

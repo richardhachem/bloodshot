@@ -278,7 +278,7 @@ test "tools.layouts: span tags" {
         let film = read("src/linux/trace/gpu/film.wgsl.inc")?
         let wgsl = constants(film, "const NAME : u32 =", "BS_SPAN_")
         assert wgsl.len() == 4 && pick(wgsl, "BS_SPAN_", bits)? == pick(c, "BS_SPAN_", bits)?
-        let kernels = body(read("src/linux/trace/gpu/dispatch.c")?, "static const char kernels[]=")
+        let kernels = body(read("src/linux/trace/gpu/dispatch_cache.h")?, "static const char kernels[]=")
         assert kernels.contains("\"film.wgsl.inc\"")
         for user in ["hit", "detail", "texture"] {
             assert place(kernels, "\"film.wgsl.inc\"") < place(kernels, "\"$user.wgsl.inc\"")

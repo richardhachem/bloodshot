@@ -572,6 +572,7 @@ const char *pt_pack(Compute *gpu,TraceBuffers *b,const World *w,const Layout *pl
   batch->map_pitch=w->map_pitch;
   batch->pilots=w->pilots;
   batch->mists=w->mists;
+  batch->dispersion=w->dispersion;
   batch->contact_range=w->contact_range;
   batch->contact_loss=w->contact_loss;
   batch->glass=(V4){w->inner_reflection};

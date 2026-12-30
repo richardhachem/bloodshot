@@ -19,7 +19,7 @@ struct Batch {
     mists:u32, contactRange:f32, contactLoss:f32,
     fogSunInscatter:f32, fogAnisotropy:f32, cloth:u32,
     fog0:vec4f, fog1:vec4f, glass:vec4f,
-    tile:u32, place:u32, moment:f32, spare:u32,
+    tile:u32, place:u32, moment:f32, dispersion:u32,
     distantMass:f32, finiteMass:f32, spare1:f32, spare2:f32,
     lamp:array<LampPick,16>,
 }
