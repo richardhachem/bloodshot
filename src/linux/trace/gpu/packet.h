@@ -19,6 +19,12 @@ typedef struct {
   uint64_t tag; // what volume.c last uploaded
 } Volume;
 typedef struct Query Query;
+// The shutter times that the pixels of a frame share; moments.h.
+enum { MomentMost=256 };
+typedef struct {
+  unsigned tile,samples; // tile x tile pixels take turns; 0 when each sample draws its own time
+  float time[MomentMost]; // by sample, then by place in the tile
+} Moments;
 typedef struct TraceBuffers {
   Volume volume;
   Query *query;
@@ -56,6 +62,9 @@ typedef struct {
   float fog_sun_inscatter,fog_anisotropy;
   uint32_t cloth; // where pt_cloth's rows start in aux
   V4 fog0,fog1,glass;
+  uint32_t tile,place; // moments.h: this dispatch draws every tile-th pixel, from `place`
+  float moment;
+  uint32_t spare;
 } Batch;
 // Above the ray mask in DrawPacket.mask: the 1-based Medium3D, a tagged solid of
 // index 1, and the dielectric_priority in the top byte.
@@ -71,7 +80,7 @@ typedef struct {
   float second,third;
   V4 worst,next;
 } Pixel;
-static_assert(sizeof(Batch)==528 && offsetof(Batch,sw)==360 && offsetof(Batch,backdrop)==376 && offsetof(Batch,domain)==432 && offsetof(Batch,fog0)==480);
+static_assert(sizeof(Batch)==544 && offsetof(Batch,sw)==360 && offsetof(Batch,backdrop)==376 && offsetof(Batch,domain)==432 && offsetof(Batch,fog0)==480);
 static_assert(sizeof(DrawPacket)==4*DrawWords+64 && sizeof(DrawPacket)==480 && sizeof(Pixel)==96);
 // A scene as its shader binds it, for a pass that follows the tracer.
 typedef struct {
@@ -99,8 +108,11 @@ bool pt_cloth_on(const BsMatExt *ext);
 bool pt_cloth_planes(const BsMatExt *ext);
 // Without a plan, checks only what the scene uses: that needs no device.
 const char *pt_layout(const Exposure *e,size_t storage,bool triangles,Layout *plan);
-bool pt_split(World *w);
+// With `moving`, rigid parts in motion are traced in hardware too.
+bool pt_split(World *w,bool moving);
 void pt_query_clear(TraceBuffers *b);
-const char *pt_query(Compute *g,TraceBuffers *b,const World *w,Extras *extra);
+// One structure for each of the moments; without them, one for the parts that stand still.
+const char *pt_query(Compute *g,TraceBuffers *b,const World *w,const Moments *m,Extras *extra);
+void pt_query_at(TraceBuffers *b,unsigned moment);
 const char *pt_pack(Compute *gpu,TraceBuffers *b,const World *w,const Layout *plan,Batch *batch);
 #pragma GCC visibility pop

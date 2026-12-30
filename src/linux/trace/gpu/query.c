@@ -1,6 +1,7 @@
 // Acceleration structures for hardware ray queries: one BLAS per mesh, one
-// TLAS per exposure. query.wgsl.inc traces them, and the rope hierarchy keeps
-// what they cannot hold: motion, oversized meshes and draws that coincide.
+// TLAS per exposure, or one per moment of the shutter (moments.h).
+// query.wgsl.inc traces them, and the rope hierarchy keeps what they cannot hold:
+// other motion, bending meshes, oversized meshes and draws that coincide.
 #include "packet.h"
 
 #ifdef WGPU_NATIVE_ACCELERATION_STRUCTURES
@@ -15,18 +16,20 @@ typedef struct {
 } Builds;
 struct Query {
   WGPUBlas *blas;
-  size_t meshes,capacity;
+  size_t meshes;
   uint64_t version;
-  WGPUTlas tlas;
+  WGPUTlas tlas[MomentMost];
+  size_t capacity[MomentMost];
   WGPUBindGroupEntryTlas link;
 };
-static bool still(const World *w,const Object *o) {
+static bool still(const World *w,const Object *o,bool moving) {
   Span s=w->bank->meshes[o->mesh].span;
-  return !o->moves && !o->canopy && !(s.count&MotionBit) &&
+  return (!o->moves || moving) && !o->canopy && !(s.count&MotionBit) &&
          32ull*(s.count&CountMask)<=BufferLimit && 4ull*s.length<=BufferLimit;
 }
 // Vulkan needs an invertible transform. The rope hierarchy divides by the same
-// determinant, so a collapsed draw has no hits there either.
+// determinant, so a collapsed draw has no hits there either. A part in motion never
+// collapses on its way: scene.c refuses it.
 static bool visible(const World *w,const Object *o) {
   if (!o->mask || !w->bank->meshes[o->mesh].tree.used) return false;
   float det=dot(o->open.b.x,cross(o->open.b.y,o->open.b.z));
@@ -60,19 +63,20 @@ static uint32_t *firsts(const uint64_t *key,size_t n) {
 // wants the lowest draw, then the lowest triangle, so draws that share their
 // place and shape stay in the rope hierarchy. Later copies of a triangle within
 // a mesh are left out below.
-bool pt_split(World *w) {
+bool pt_split(World *w,bool moving) {
   const Bank *bank=w->bank;
   uint64_t *key=malloc(w->count*sizeof *key);
   if (key) for (unsigned j=0;j<w->count;j++) {
     Object *o=w->objects+j;
     const Pose *p=&o->open;
     Span s=bank->meshes[o->mesh].span;
-    o->rope=!still(w,o);
+    o->rope=!still(w,o,moving);
     key[j]=j;
     if (o->rope || !visible(w,o)) continue;
     // Equal keys of different draws would only cost speed.
     const uint32_t *ix=bank->indices+s.index;
     uint64_t h=hash(hash(hash(hash(s.length,p->b.x),p->b.y),p->b.z),p->o);
+    if (o->moves) h=hash(hash(hash(hash(h,o->close.b.x),o->close.b.y),o->close.b.z),o->close.o);
     for (unsigned k=0;k<3;k++)
       h=hash(hash(h,load3(bank->vertices+8ull*(s.start+ix[k]))),load3(bank->vertices+8ull*(s.start+ix[s.length-3+k])));
     key[j]=h;
@@ -159,16 +163,32 @@ static void drop(Query *q,size_t first) {
     q->blas[j]=NULL;
   }
 }
-static WGPUTlasInstance place(const Object *o,unsigned id,WGPUBlas blas) {
-  V x=o->open.b.x,y=o->open.b.y,z=o->open.b.z,p=o->open.o;
+static WGPUTlasInstance place(const Object *o,Pose at,unsigned id,WGPUBlas blas) {
+  V x=at.b.x,y=at.b.y,z=at.b.z,p=at.o;
   return (WGPUTlasInstance){.blas=blas,.customData=id,.mask=(uint8_t)o->mask,
     .transform={x.x,y.x,z.x,p.x, x.y,y.y,z.y,p.y, x.z,y.z,z.z,p.z}};
 }
-static bool update(Compute *g,Query *q,const World *w,WGPUTlasInstance *items,Builds *b) {
+// Records one structure with every part where it is at time `t`.
+static bool gather(Compute *g,Query *q,const World *w,WGPUTlasInstance *items,WGPUCommandEncoder enc,unsigned slot,float t) {
+  size_t count=0;
+  for (unsigned j=0;j<w->count;j++) {
+    const Object *o=w->objects+j;
+    if (!o->rope && visible(w,o)) items[count++]=place(o,at_time(o,t),j,q->blas[o->mesh]);
+  }
+  if (count>q->capacity[slot]) {
+    if (q->tlas[slot]) wgpuTlasRelease(q->tlas[slot]);
+    WGPUTlasDescriptor desc={.maxInstances=(uint32_t)count};
+    q->tlas[slot]=wgpuDeviceCreateTlas(g->device,&desc);
+    q->capacity[slot]=q->tlas[slot] ? count : 0;
+  }
+  if (!q->tlas[slot]) return false;
+  wgpuCommandEncoderBuildAccelerationStructures(enc,0,NULL,q->tlas[slot],count,items);
+  return true;
+}
+static bool update(Compute *g,Query *q,const World *w,const Moments *m,WGPUTlasInstance *items,Builds *b) {
   const Bank *bank=w->bank;
   WGPUCommandEncoder enc=wgpuDeviceCreateCommandEncoder(g->device,NULL);
   bool ok=enc!=NULL;
-  size_t count=0;
   for (unsigned j=0;ok && j<w->count;j++) {
     const Object *o=w->objects+j;
     if (o->rope || !visible(w,o)) continue;
@@ -177,20 +197,11 @@ static bool update(Compute *g,Query *q,const World *w,WGPUTlasInstance *items,Bu
       ok=record(g,bank,bank->meshes[o->mesh].span,blas,b);
       if (!ok || b->count==BuildMeshes || b->triangles>=BuildTriangles) ok=submit(g,&enc,b,ok);
     }
-    if (ok) items[count++]=place(o,j,*blas);
   }
   if (b->count) ok=submit(g,&enc,b,ok);
-  if (ok && count>q->capacity) {
-    if (q->tlas) wgpuTlasRelease(q->tlas);
-    WGPUTlasDescriptor desc={.maxInstances=(uint32_t)count};
-    q->tlas=wgpuDeviceCreateTlas(g->device,&desc);
-    q->capacity=q->tlas ? count : 0;
-    ok=q->tlas!=NULL;
-  }
-  if (ok) {
-    wgpuCommandEncoderBuildAccelerationStructures(enc,0,NULL,q->tlas,count,items);
-    ok=bs_flush(g,&enc);
-  }
+  unsigned n=m && m->tile ? m->samples*m->tile*m->tile : 1;
+  for (unsigned k=0;ok && k<n;k++) ok=gather(g,q,w,items,enc,k,n>1 ? m->time[k] : 0);
+  ok=ok && bs_flush(g,&enc);
   if (enc) wgpuCommandEncoderRelease(enc);
   return ok;
 }
@@ -198,12 +209,17 @@ void pt_query_clear(TraceBuffers *b) {
   Query *q=b->query;
   if (!q) return;
   drop(q,0);
-  if (q->tlas) wgpuTlasRelease(q->tlas);
+  for (unsigned k=0;k<MomentMost;k++)
+    if (q->tlas[k]) wgpuTlasRelease(q->tlas[k]);
   free(q->blas);
   free(q);
   b->query=NULL;
 }
-const char *pt_query(Compute *g,TraceBuffers *b,const World *w,Extras *extra) {
+void pt_query_at(TraceBuffers *b,unsigned moment) {
+  Query *q=b->query;
+  if (q) q->link.tlas=q->tlas[moment];
+}
+const char *pt_query(Compute *g,TraceBuffers *b,const World *w,const Moments *m,Extras *extra) {
   const Bank *bank=w->bank;
   size_t meshes=bank->ns/4;
   if (!b->query && !(b->query=calloc(1,sizeof *b->query))) return "cannot allocate ray queries";
@@ -221,12 +237,12 @@ const char *pt_query(Compute *g,TraceBuffers *b,const World *w,Extras *extra) {
   WGPUTlasInstance *items=malloc(w->count*sizeof *items);
   Builds *builds=calloc(1,sizeof *builds);
   bs_push(g);
-  bool ok=items && builds && update(g,q,w,items,builds);
+  bool ok=items && builds && update(g,q,w,m,items,builds);
   free(items);
   free(builds);
   if (!bs_pop(g) || !ok) { pt_query_clear(b); return "cannot build acceleration structures"; }
   q->version=bank->version;
-  q->link=(WGPUBindGroupEntryTlas){.chain={.sType=(WGPUSType)WGPUSType_BindGroupEntryTlas},.tlas=q->tlas};
+  q->link=(WGPUBindGroupEntryTlas){.chain={.sType=(WGPUSType)WGPUSType_BindGroupEntryTlas},.tlas=q->tlas[0]};
   WGPUBindGroupEntry entry=WGPU_BIND_GROUP_ENTRY_INIT;
   entry.binding=11;
   entry.nextInChain=&q->link.chain;
@@ -235,7 +251,8 @@ const char *pt_query(Compute *g,TraceBuffers *b,const World *w,Extras *extra) {
 }
 #else
 // Stock wgpu-native can name the feature but not build the structures.
-bool pt_split(World *) { return false; }
+bool pt_split(World *,bool) { return false; }
 void pt_query_clear(TraceBuffers *) {}
-const char *pt_query(Compute *,TraceBuffers *,const World *,Extras *) { return "no ray queries in this wgpu-native"; }
+void pt_query_at(TraceBuffers *,unsigned) {}
+const char *pt_query(Compute *,TraceBuffers *,const World *,const Moments *,Extras *) { return "no ray queries in this wgpu-native"; }
 #endif

@@ -5,6 +5,7 @@
 #endif
 #include "packet.h"
 #include "lamps.h"
+#include "moments.h"
 #include "../catcher.h"
 #include "tile_policy.h"
 #include "../mat_ext.h"
@@ -407,7 +408,7 @@ static unsigned bind_pages(const TraceBuffers *b,Extras *extra) {
   }
   return 0x3c;
 }
-static const char *trace(Compute *g,TraceBuffers *b,unsigned key,Exposure *e,const Layout *layout) {
+static const char *trace(Compute *g,TraceBuffers *b,unsigned key,Exposure *e,const Layout *layout,const Moments *moments) {
   const float *c=e->world->c;
   unsigned passes=(unsigned)c[BS_CAM_PROBE_ITERS];
   SharedCache *sc=cache_get(g->device);
@@ -422,10 +423,8 @@ static const char *trace(Compute *g,TraceBuffers *b,unsigned key,Exposure *e,con
     return "cannot upload wgpu trace tables";
   }
   if (err) return err;
-  unsigned count=(unsigned)e->world->c[BS_CAM_SPP];
   const World *w=e->world;
-  if (c[BS_CAM_HISTORY_COUNT] || w->stellar) count=hi(count,c[BS_CAM_EDGE_BUDGET]);
-  if (w->orbit) count=hi(count,64);
+  unsigned count=pt_most_samples(w);
   packet.orbit=w->orbit ? (uint32_t)(w->orbit-w->objects) : UINT32_MAX;
   packet.draws=w->count;
   packet.stellar=w->stellar;
@@ -445,7 +444,7 @@ static const char *trace(Compute *g,TraceBuffers *b,unsigned key,Exposure *e,con
     return "cannot allocate wgpu path fields";
   Extras extra={0};
   err=pt_volume(g,b,w,&packet,&extra);
-  if (!err && key&QueryOn) err=pt_query(g,b,w,&extra);
+  if (!err && key&QueryOn) err=pt_query(g,b,w,moments,&extra);
   if (!err) err=pt_cloth(g,b,w,&packet);
   if (err) return err;
   // Keep Pixel at 96 bytes: store the optional glossy lobe plane right after
@@ -466,7 +465,8 @@ static const char *trace(Compute *g,TraceBuffers *b,unsigned key,Exposure *e,con
   size_t batch_stride=pt_batch_stride(sizeof(Batch),ubo_align);
   // Slot 0 holds the DI seed packet and each sequentially drained path batch;
   // slots 1..passes hold the probe-bake iterations recorded in one submission.
-  size_t slots=1u+(size_t)passes;
+  // With shared moments, each dispatch of a batch has a slot (no probes then).
+  size_t slots=hi(1u+passes,max_group*moments->tile*moments->tile);
   if (!batch_stride || slots>SIZE_MAX/batch_stride) return "cannot allocate wgpu batch uniforms";
   size_t batch_bytes=slots*batch_stride;
   // Only an uneven sample budget is uploaded; results are read in place.
@@ -550,10 +550,7 @@ static const char *trace(Compute *g,TraceBuffers *b,unsigned key,Exposure *e,con
       packet.first=first;
       packet.end=first+step;
       // Each path batch runs in its own drained submission, so slot 0 is idle.
-      wgpuQueueWriteBuffer(g->queue,b->batch.handle,0,&packet,sizeof(Batch));
-      args[0].offset=0;
-      args[0].storage.size=sizeof(Batch);
-      ok=bs_dispatch_inputs(g,enc,psos->path,args,mask,&extra,(e->width+7)/8,(packet.rows+7)/8,1);
+      ok=pt_send(g,enc,psos->path,b,packet,args,mask,&extra,moments,batch_stride);
       if (!ok) break;
       double t0=pacer.adaptive ? now_ms() : 0.0;
       if (packet.end<count) ok=bs_flush(g,&enc);
@@ -611,10 +608,11 @@ static const char *trace(Compute *g,TraceBuffers *b,unsigned key,Exposure *e,con
     size_t volume=8ull*v->width*v->height*v->depth;
     fprintf(stderr,"trace: wgpu %ux%u, %u spp, %u strips, %u batches (rows %u..%u, spp %u..%u, peak %.1f ms), "
             "variant=%u, DI=%u grids=%u, buffers=%zu B, pages=%zu B, volume=%zu B, "
-            "geometry write=%zu B, atlas write=%zu B, rays=%s\n",
+            "geometry write=%zu B, atlas write=%zu B, moments=%u, rays=%s\n",
             e->width,e->height,count,strips,batches,seen_min_rows,seen_max_rows,seen_min_spp,seen_max_spp,peak_ms,
             key,packet.di_fields,passes,allocated+(layout->paged ? 0 : table),layout->paged ? table : 0,volume,
-            b->vertices.written+b->nodes.written+b->indices.written,b->atlas.written,key&QueryOn ? "hardware" : "shader");
+            b->vertices.written+b->nodes.written+b->indices.written,b->atlas.written,
+            moments->samples*moments->tile*moments->tile,key&QueryOn ? "hardware" : "shader");
   }
   free(budget); free(batch);
   return err;
@@ -669,10 +667,12 @@ const char *pt_gpu(Scene *s,Exposure *e,bool *active) {
   if (!s->device) s->device=calloc(1,sizeof(TraceBuffers));
   if (!s->device) return "cannot allocate wgpu path state";
   Layout wide;
+  Moments moments;
+  pt_moments(e,&moments);
   if (g->queries && !pt_layout(e,g->storage,true,&wide)) {
-    unsigned hard=key|(wide.paged ? Paged : 0)|(pt_split(e->world) ? QueryOn : 0);
+    unsigned hard=key|(wide.paged ? Paged : 0)|(pt_split(e->world,moments.tile>0) ? QueryOn : 0);
     if (moves(e->world,hard&QueryOn)) hard|=MotionOn;
-    err=trace(g,s->device,hard,e,&wide);
+    err=trace(g,s->device,hard,e,&wide,&moments);
     if (!err) { *active=true; return NULL; }
     // Lost devices and full memory also fail below, with their own message.
     fprintf(stderr,"trace: hardware ray queries off (%s%s%s)\n",err,g->error[0] ? ": " : "",g->error);
@@ -682,7 +682,7 @@ const char *pt_gpu(Scene *s,Exposure *e,bool *active) {
   }
   if (layout.paged) key|=Paged;
   if (moves(e->world,false)) key|=MotionOn;
-  err=trace(g,s->device,key,e,&layout);
+  err=trace(g,s->device,key,e,&layout,&moments);
   *active=!err;
   if (err && out_of_memory(g)) {
     snprintf(g->error,sizeof g->error,"out of GPU memory: %s",err);
@@ -703,7 +703,7 @@ const char *pt_bind_shafts(Compute *g,Scene *s,const Exposure *e,Bound *out) {
   bool wide=g->queries && !pt_layout(e,g->storage,true,&layout);
   const char *err=wide ? NULL : pt_layout(e,g->storage,false,&layout);
   if (err) return err;
-  unsigned key=capability(e)|(layout.paged ? Paged : 0)|(wide && pt_split(e->world) ? QueryOn : 0);
+  unsigned key=capability(e)|(layout.paged ? Paged : 0)|(wide && pt_split(e->world,false) ? QueryOn : 0);
   if (moves(w,key&QueryOn)) key|=MotionOn;
   SharedCache *sc=cache_get(g->device);
   Kernels *k=sc ? compile(g,sc,key,false,false,true) : NULL;
@@ -723,7 +723,7 @@ const char *pt_bind_shafts(Compute *g,Scene *s,const Exposure *e,Bound *out) {
       !bs_reserve(g,&b->batch,sizeof(Batch),WGPUBufferUsage_Uniform|WGPUBufferUsage_CopyDst)) return "no memory for the scene";
   // Smoke from a plume does not shade the shafts, on the CPU either.
   if (w->mediums) err=pt_media(g,b,w,p,&out->extra);
-  if (!err && key&QueryOn) err=pt_query(g,b,w,&out->extra);
+  if (!err && key&QueryOn) err=pt_query(g,b,w,NULL,&out->extra);
   if (!err) err=pt_cloth(g,b,w,p);
   if (err) return err;
   const Binding args[]={{b->batch,0},{b->objects,0},{b->nodes.buffer,0},{b->indices.buffer,0},{b->vertices.buffer,0},

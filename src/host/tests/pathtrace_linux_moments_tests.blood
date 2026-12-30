@@ -1,0 +1,122 @@
+/// Shutter moments that all pixels share, so that ray tracing hardware can hold parts in
+/// motion (src/linux/trace/gpu/moments.h). The hardware and the shader's own traversal draw
+/// the same samples and must agree; the CPU gives each sample its own time, so there the
+/// blur itself must agree.
+namespace bloodshot
+
+priv const LINUX_MOMENTS_SIZE: u32 = 64u32
+
+/// 0: a short way. 1: a long blur from few samples. 2: a long blur, many samples.
+/// 3: too few triangles in motion. 4: a blur too long for the moments there are.
+priv fn linux_moments_scene(shot: u32) -> (Geometry3D, Scene3D) {
+    let g = Geometry3D {}
+    let panel = g.add(Mesh3D.panel())
+    let ball = g.add(Mesh3D.sphere(0.5, if shot == 3u32 { 2u64 } else { 4u64 }))
+    let s = Scene3D {}
+    let cam = Camera3D {
+        eye: v3(0.0, 1.6, 5.0), target: v3(0.0, 0.4, 0.0), focus_distance: 5.2, fov_y_deg: 38.0, lens_radius: 0.02
+    }
+    let samples = if shot == 1u32 { 8u32 } else if shot == 2u32 { 1024u32 } else { 32u32 }
+    s.begin_shutter(cam, Camera3D { eye: v3(0.03, 1.6, 5.0), ..cam }, Trace3D {
+        sample_key: .Some(23u64), spp: samples, bounces: 5u32, firefly_limit: 0.0, environment: v3(0.05, 0.06, 0.08)
+    })
+    let way = if shot == 0u32 || shot == 3u32 { 0.05f32 } else if shot == 4u32 { 90.0f32 } else { 0.9f32 }
+    let red = Material3D { albedo: v3(0.8, 0.2, 0.15), roughness: 0.5 }
+    let metal = Material3D { albedo: v3(0.9, 0.6, 0.3), metallic: 1.0, roughness: 0.3 }
+    s.instance(panel, Transform3D {}.pitch(-std.f32.PI * 0.5).scaled(12.0, 12.0, 1.0),
+        Material3D { albedo: v3(0.6, 0.55, 0.5), roughness: 0.8 })
+    s.instance(ball, Transform3D.at(v3(0.0, 0.5, 0.8)),
+        Material3D { albedo: v3(1.0, 1.0, 1.0), transmission: 1.0, base_ior: 1.5, roughness: 0.02 })
+    s.moving_instance(ball, Transform3D.at(v3(0.7, 0.5, -0.2)), Transform3D.at(v3(0.7 + way, 0.7, -0.2)), red)
+    s.moving_instance_trs(panel, Transform3D.at(v3(0.2, 1.3, -0.8)), Transform3D.at(v3(0.2, 1.3, -0.8)).yaw(0.9), red)
+    // Sheared by scale after rotation: the hardware takes the full 3x4 transform.
+    s.moving_instance(ball, Transform3D.at(v3(-1.2, 0.5, 0.0)).yaw(0.4).scaled(1.0, 1.0, 0.6),
+        Transform3D.at(v3(-1.2, 0.6, 0.0)).yaw(0.6).scaled(1.0, 0.8, 0.7), metal)
+    // Twice at the same place all the way: the first one wins.
+    for tint in [v3(0.1, 0.6, 0.2), v3(0.0, 0.0, 1.0)] {
+        s.moving_instance(ball, Transform3D.at(v3(-0.4, 1.5, -0.5)).scaled(0.4, 0.4, 0.4),
+            Transform3D.at(v3(-0.4, 1.6, -0.5)).scaled(0.4, 0.4, 0.4), Material3D { albedo: tint, roughness: 0.7 })
+    }
+    s.studio_light(panel, v3(-1.0, 3.5, 1.5), v3(1.0, 0.0, 0.0), v3(0.0, 0.5, 1.0), v3(18.0, 17.0, 15.0))
+    (move g, move s)
+}
+
+priv fn linux_moments_render(path: str) needs { Host, std.sys.Fs } fails { Error, std.sys.IoError } {
+    let out: Vec<u8> = []
+    for shot in 0u32..5u32 {
+        let (g, s) = linux_moments_scene(shot)
+        linux_gpu_push(mut out, trace_size(g, s, LINUX_MOMENTS_SIZE, LINUX_MOMENTS_SIZE)?,
+            LINUX_MOMENTS_SIZE, 0u32, LINUX_MOMENTS_SIZE)
+    }
+    std.sys.Fs.write(path, out)?
+}
+
+/// Mean of |a - b| over the mean of b, for one shot, after averaging `cell` x `cell` pixels.
+priv fn linux_moments_gap(a: Vec<f32>, b: Vec<f32>, shot: u64, cell: u64) -> f64 {
+    let n = LINUX_MOMENTS_SIZE.to_u64()
+    let sum = 0.0f64
+    let gap = 0.0f64
+    for y in 0..n / cell {
+        for x in 0..n / cell {
+            for k in 0..3u64 {
+                let p = 0.0f64
+                let q = 0.0f64
+                for i in 0..cell * cell {
+                    let at = 4 * (n * n * shot + (y * cell + i / cell) * n + x * cell + i % cell) + k
+                    p += a[at].to_f64()
+                    q += b[at].to_f64()
+                }
+                sum += q
+                gap += (p - q).abs()
+            }
+        }
+    }
+    gap / sum
+}
+
+test "bloodshot.gpu: Linux hardware ray queries trace parts in motion like the shader and the CPU" {
+    if std.os.target_os() == 1u8 { return }
+    provide { Host, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio } {
+        let role = std.sys.Env.var("BLOODSHOT_LINUX_GPU_OUT") ?? ""
+        if role.len() > 0 {
+            linux_moments_render(role)?
+            return
+        }
+        std.sys.Fs.make_dir_all("target") ?? ()
+        let hard_log = linux_gpu_spawn("", "", "target/linux_moments_hard.bin")?
+        let soft_log = linux_gpu_spawn("BLOODSHOT_RAY_QUERY", "0", "target/linux_moments_soft.bin")?
+        let _ = linux_gpu_spawn("BLOODSHOT_TRACE", "cpu", "target/linux_moments_cpu.bin")?
+        assert linux_rays_ok(hard_log) && !hard_log.contains("hardware ray queries off")
+        assert !soft_log.contains("rays=hardware")
+        // A computer without a graphics card draws all three on the CPU.
+        if hard_log.contains("trace: wgpu") {
+            for log in [hard_log, soft_log] {
+                let seen = ""
+                let first = true
+                for part in log.split("moments=") {
+                    if !first {
+                        for count in part.split(",") {
+                            seen = "$seen $count"
+                            break
+                        }
+                    }
+                    first = false
+                }
+                std.sys.Stdio.eprintln("shared moments: $seen")
+                assert seen == " 32 32 256 0 0"
+            }
+        }
+        let hard = linux_gpu_read("target/linux_moments_hard.bin")?
+        let soft = linux_gpu_read("target/linux_moments_soft.bin")?
+        let cpu = linux_gpu_read("target/linux_moments_cpu.bin")?
+        assert hard.len() == 5 * 4 * 64 * 64 && soft.len() == hard.len() && cpu.len() == hard.len()
+        for shot in 0u64..5u64 {
+            let gap = linux_moments_gap(hard, soft, shot, 1)
+            std.sys.Stdio.eprintln("shot $shot: hardware against shader $gap")
+            assert gap < 0.001
+        }
+        let blur = linux_moments_gap(hard, cpu, 2, 4)
+        std.sys.Stdio.eprintln("1,024 samples: hardware against CPU $blur")
+        assert blur < 0.01
+    }
+}

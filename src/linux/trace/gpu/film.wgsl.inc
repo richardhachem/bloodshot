@@ -15,6 +15,7 @@ struct Batch {
     mists:u32, contactRange:f32, contactLoss:f32,
     fogSunInscatter:f32, fogAnisotropy:f32, cloth:u32,
     fog0:vec4f, fog1:vec4f, glass:vec4f,
+    tile:u32, place:u32, moment:f32, spare:u32,
 }
 struct Object {
     x:vec4f, y:vec4f, z:vec4f, offset:vec4f, base:vec4f,

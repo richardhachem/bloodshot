@@ -29,7 +29,8 @@ fn trace(@builtin(workgroup_id) block:vec3u,@builtin(local_invocation_index) lan
     // silhouettes, without changing tile addresses or sample streams.
     let x=(lane&3u)|((lane>>1u)&4u);
     let y=((lane>>2u)&1u)|((lane>>3u)&6u);
-    let id=block.xy*8u+vec2u(x,y);
+    var id=block.xy*8u+vec2u(x,y);
+    if(cam.tile>1u) {id=id*cam.tile+vec2u(cam.place%cam.tile,cam.place/cam.tile);}
     if(id.x>=cam.size.x || id.y>=cam.rows) {return;}
     let p=vec2u(id.x,id.y+cam.origin);
     let i=id.y*cam.size.x+id.x;
@@ -59,7 +60,8 @@ fn trace(@builtin(workgroup_id) block:vec3u,@builtin(local_invocation_index) lan
     var lampScale=vec3f(1);
     for(var j=cam.first;j<min(cam.end,pixel.samples);j++) {
         let n=Net(seed,j);
-        let t=draw(n,select(2u,4u,cam.sky.w>0. || cam.shutter.x>0.));
+        var t=cam.moment;
+        if(cam.tile==0u) {t=draw(n,select(2u,4u,cam.sky.w>0. || cam.shutter.x>0.));}
         lampsStart();
         let s=path(lens(t),p,n,t,pixel.samples);
         lampsEnd();
