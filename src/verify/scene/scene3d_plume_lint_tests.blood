@@ -83,7 +83,7 @@ test "bloodshot.verify: flags Metal-only cryo, plume exclude box, and extended p
     assert win.len() == 3 && win[0].contains("Windows") && win[1].contains("Windows") && win[2].contains("Windows")
 }
 
-test "bloodshot.verify: keeps MatExt weft words quiet and scans past lens plus light_group" {
+test "bloodshot.verify: keeps MatExt weft words quiet and scans past a lens" {
     let panel = MeshId { index: 0u32 }
     let s = plume_lint_scene()
     s.mat_exts.data = Vec.filled<u32>(MAT_EXT_WORDS, 0u32)
@@ -92,7 +92,7 @@ test "bloodshot.verify: keeps MatExt weft words quiet and scans past lens plus l
     s.mat_exts.data[53] = 0x80FF_FFFFu32
     assert scene3d_metal_only_bits(s) == 0u32
 
-    // Early break must not stop after DRAW_KIND_LENS + light_group before seeing cryo/plume draws.
+    // Early break must not stop after DRAW_KIND_LENS before seeing cryo/plume draws.
     let all = plume_lint_scene()
     let cloud = SphereCloud3D {}
     cloud.push(v3(0.0, 0.0, 0.0), 0.1f32)
@@ -121,7 +121,7 @@ test "bloodshot.verify: keeps MatExt weft words quiet and scans past lens plus l
     all.params[fog_base + FOG_SKY_DISTANCE_M] = 100.0
     all.pass_reveal = PassReveal3D { mode: .Wireframe, radius: 1.0 }
     assert scene3d_metal_only_bits(all) == SKIP_ALL_METAL_ONLY
-    assert scene3d_skipped_warnings(SKIP_ALL_METAL_ONLY, 0u8).len() == 12
+    assert scene3d_skipped_warnings(SKIP_ALL_METAL_ONLY, 0u8).len() == 11
 }
 
 priv fn plume_lint_ok_unbounded(gas: Plume3D) -> bool {

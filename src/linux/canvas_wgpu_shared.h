@@ -19,6 +19,7 @@
 // opens its own device with the card's limits and passes those.
 enum {
   BS_CANVAS_WGPU_MAX_DIM = 4096u,
+  BS_CANVAS_MAX_DIM = 16384u, // on any card, as on Metal
   BS_CANVAS_SHUTTER_BPP = 16u,
 };
 #define BS_CANVAS_SHUTTER_MAX_BYTES (128ull << 20)
@@ -44,7 +45,8 @@ static inline BsCanvasCap bs_canvas_device_cap(WGPUDevice device) {
     return cap;
   cap.bytes = bytes;
   if (l.maxTextureDimension2D > cap.dim)
-    cap.dim = l.maxTextureDimension2D;
+    cap.dim = l.maxTextureDimension2D < BS_CANVAS_MAX_DIM
+                  ? l.maxTextureDimension2D : BS_CANVAS_MAX_DIM;
   cap.from = "this graphics card's limits";
   return cap;
 }
