@@ -4,6 +4,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "packet.h"
+#include "lamps.h"
 #include "../catcher.h"
 #include "tile_policy.h"
 #include "../mat_ext.h"
@@ -242,6 +243,7 @@ static unsigned capability(const Exposure *e) {
   if (e->film) key|=FilmOn;
   if (e->mean_guides) key|=MeanOn;
   if (e->caught) key|=CatcherOn;
+  if (e->groups) key|=LampsOn;
   return key;
 }
 // What the shader's own traversal and moving transforms are for. A scene that holds
@@ -290,7 +292,7 @@ static Kernels *compile(Compute *g,SharedCache *sc,unsigned key,bool seed,bool b
         "Skin","Fiber","Fuzz","Pom"};
     const char *thermal=key&FireOn ? hearth : "const hasFire=false;fn sampleVolume(p:vec3f)->vec4f {return vec4f(0); }\n";
     const char *yarns=key&ClothOn ? cloth : bare,*axes=key&TriOn ? triplanar : unwrapped,*air=key&WeatherOn ? weather : fresh;
-    const char *murk=key&VolumeOn ? volume : empty;
+    const char *murk=key&VolumeOn ? volume : empty,*apart=key&LampsOn ? lamps : together;
     const char *media_hdr=key&MediaOn ? "const hasMedia=true;\n" : "const hasMedia=false;\n";
     const char *film_hdr=key&CatcherOn ? "const hasFilm=true;\nconst hasCatcher=true;\n" :
       key&FilmOn ? "const hasFilm=true;\nconst hasCatcher=false;\n" : "const hasFilm=false;\nconst hasCatcher=false;\n";
@@ -298,7 +300,7 @@ static Kernels *compile(Compute *g,SharedCache *sc,unsigned key,bool seed,bool b
     // WGSL wants its enable directives before any declaration.
     const char *walk=key&QueryOn ? query :
       "fn hardware(r:Ray,mask:u32,start:f32,end:f32,cover:u32)->Hit {return Hit(end,vec2f(0),none,none);}\n";
-    const char *const parts[]={thermal,yarns,axes,air,murk,media_hdr,header,walk};
+    const char *const parts[]={thermal,yarns,axes,air,murk,apart,media_hdr,header,walk};
     size_t size=HeadBytes+sizeof kernels+sizeof rays;
     for (unsigned i=0;i<sizeof parts/sizeof parts[0];i++) size+=strlen(parts[i]);
     char *source=malloc(size);
@@ -354,8 +356,8 @@ static Kernels *compile(Compute *g,SharedCache *sc,unsigned key,bool seed,bool b
 typedef struct {
   const Exposure *e;
   const Pixel *in;
-  // Pixels in the strip, its first pixel in the image, then the eye media and catcher planes.
-  size_t size,offset,media,caught;
+  // Pixels in the strip, its first pixel in the image, then the eye media, catcher and light group planes.
+  size_t size,offset,media,caught,lamps;
   unsigned count;
   bool split;
   atomic_size_t bad; // first pixel with an impossible sample count, or SIZE_MAX
@@ -382,6 +384,7 @@ static void unpack(void *ptr,unsigned y) {
       V4 sum=s->in[s->caught+j].total;
       e->caught[at]=(PtCatch){.share=sum.x/p->samples,.open=sum.y,.lost=sum.z,.power=sum.w};
     }
+    if (e->groups) e->groups[at]=pt_lamps(s->in+s->lamps+j,s->in+s->lamps+s->size+j);
     if (e->media) {
       const Pixel *mp=s->in+s->media+j;
       e->media[at]=(PtMedia){mp->total.xyz,mp->normal_z.xyz,mp->tint_rough.xyz};
@@ -451,7 +454,8 @@ static const char *trace(Compute *g,TraceBuffers *b,unsigned key,Exposure *e,con
   bool media=e->media!=NULL;
   size_t media_plane=split ? 2 : 1;
   size_t caught_plane=media_plane+(media ? 1 : 0);
-  size_t planes=caught_plane+(e->caught ? 1 : 0);
+  size_t lamp_plane=caught_plane+(e->caught ? 1 : 0);
+  size_t planes=lamp_plane+(e->groups ? LampPlanes : 0);
   size_t n=(size_t)max_rows*e->width*planes*sizeof(Pixel);
   if (!bs_reserve(g,&b->result,n,WGPUBufferUsage_Storage|WGPUBufferUsage_CopySrc|WGPUBufferUsage_CopyDst) ||
       !bs_reserve(g,&b->read,n,WGPUBufferUsage_MapRead|WGPUBufferUsage_CopyDst))
@@ -571,7 +575,8 @@ static const char *trace(Compute *g,TraceBuffers *b,unsigned key,Exposure *e,con
       err=PT_WGPU_DISPATCH_FAILED;
       break;
     }
-    Strip strip={.e=e,.in=in,.size=size,.offset=offset,.media=media_plane*size,.caught=caught_plane*size,.count=count,.split=split};
+    Strip strip={.e=e,.in=in,.size=size,.offset=offset,.media=media_plane*size,.caught=caught_plane*size,
+                 .lamps=lamp_plane*size,.count=count,.split=split};
     atomic_init(&strip.bad,SIZE_MAX);
     bs_rows(packet.rows,unpack,&strip);
     size_t bad=atomic_load_explicit(&strip.bad,memory_order_relaxed);
@@ -598,6 +603,7 @@ static const char *trace(Compute *g,TraceBuffers *b,unsigned key,Exposure *e,con
     y+=packet.rows;
   }
   if (!err && split && e->glossy) e->has_glossy=true;
+  if (!err && e->groups) e->has_groups=true;
   if (!err && getenv("BLOODSHOT_GPU_INFO")) {
     size_t table=b->nodes.capacity+b->indices.capacity+b->vertices.capacity+b->atlas.capacity;
     size_t allocated=sc->tables.size+b->batch.size+b->objects.size+b->result.size+b->read.size+b->aux.size;

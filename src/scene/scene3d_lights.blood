@@ -41,7 +41,7 @@ pub struct ScrimOptions {
     pub one_sided: bool = false
     /// Skip emission on diffuse bounces when true, keeping specular, glossy, glass, and coat reflections.
     pub glossy_only: bool = false
-    /// Per-light-group AOV index in `0..7` (`BLOODSHOT_AOV=group0..group7`, MetalRT).
+    /// Per-light-group AOV index in `0..7` (`BLOODSHOT_AOV=group0..group7`).
     pub light_group: u8 = 0u8
 }
 
@@ -79,7 +79,7 @@ pub struct AreaLight {
     /// Ignore this nonzero `Material3D.shadow_group` only on direct-light shadow connections
     /// to this panel (matching `PointLight3D.ignore`).
     pub ignore: u8 = 0u8
-    /// Per-light-group AOV index in `0..7` (`BLOODSHOT_AOV=group0..group7`, MetalRT).
+    /// Per-light-group AOV index in `0..7` (`BLOODSHOT_AOV=group0..group7`).
     pub light_group: u8 = 0u8
 }
 
@@ -136,7 +136,7 @@ pub fn Scene3D.set_light_ignore(mut s: Scene3D, ignore: u8) {
     }
 }
 
-/// Assign the per-light-group AOV index (`0..7`, `BLOODSHOT_AOV=group0..group7`, MetalRT)
+/// Assign the per-light-group AOV index (`0..7`, `BLOODSHOT_AOV=group0..group7`)
 /// on the most recently pushed light, scrim, or emissive instance. Values `> 7` are
 /// preserved in the packed tag so CPU lint and MetalRT validation reject them.
 /// No-op if the scene has no draws or the last draw is another kind.
@@ -195,7 +195,7 @@ pub struct Spot3D {
     pub camera_visible: bool = false
     pub scatter: f32 = 1.0
     pub caustics: bool = false
-    /// Per-light-group AOV index in `0..7` (`BLOODSHOT_AOV=group0..group7`, MetalRT).
+    /// Per-light-group AOV index in `0..7` (`BLOODSHOT_AOV=group0..group7`).
     pub light_group: u8 = 0u8
 }
 
@@ -335,7 +335,7 @@ pub struct AimedSilk {
     /// Ignore this nonzero `Material3D.shadow_group` only on direct-light shadow connections
     /// to this panel (matching `PointLight3D.ignore`).
     pub ignore: u8 = 0u8
-    /// Per-light-group AOV index in `0..7` (`BLOODSHOT_AOV=group0..group7`, MetalRT).
+    /// Per-light-group AOV index in `0..7` (`BLOODSHOT_AOV=group0..group7`).
     pub light_group: u8 = 0u8
 }
 
@@ -388,7 +388,7 @@ pub struct HighlightPanel3D {
     /// Ignore this nonzero `Material3D.shadow_group` on direct-light shadow connections
     /// (ignored for `.Scrim`).
     pub ignore: u8 = 0u8
-    /// Per-light-group AOV index in `0..7` (`BLOODSHOT_AOV=group0..group7`, MetalRT).
+    /// Per-light-group AOV index in `0..7` (`BLOODSHOT_AOV=group0..group7`).
     pub light_group: u8 = 0u8
 }
 

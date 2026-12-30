@@ -1,4 +1,4 @@
-struct Light { d:vec3f, length:f32, power:vec3f, pdf:f32, delta:bool, star:u32, skip:u32, specularScale:f32, }
+struct Light { d:vec3f, length:f32, power:vec3f, pdf:f32, delta:bool, star:u32, skip:u32, specularScale:f32, lamp:u32, }
 fn balance(a:f32,b:f32)->f32 {return 1./(1.+sq(b/max(1.e-30,a)));}
 fn cell(i:u32)->vec4f {return bitcast<vec4f>(texelAt(cam.skyOffset+i));}
 fn skyCell(i:u32,dir:vec3f)->Light {
@@ -6,9 +6,10 @@ fn skyCell(i:u32,dir:vec3f)->Light {
     let a=pi/f32(cam.skySize.y);
     let b=(f32(i/cam.skySize.x)+.5)*a;
     let area=(2.*tau/f32(cam.skySize.x))*sin(b)*sin(.5*a);
-    return Light(dir,far,v.xyz*cam.env.y,cam.envP*(cell(i+1u).w-v.w)/area,false,none,0u,1.);
+    return Light(dir,far,v.xyz*cam.env.y,cam.envP*(cell(i+1u).w-v.w)/area,false,none,0u,1.,0u);
 }
-fn escapeDirect(d:vec3f,pdf:f32)->vec3f {
+// Both escapes tally what they return times `scale`.
+fn escapeDirect(d:vec3f,pdf:f32,scale:vec3f)->vec3f {
     var sky=vec3f(0);
     if(cam.envP>0.) {
         let u=fract(.5+(cam.env.z-atan2(d.x,d.z))/tau);
@@ -17,17 +18,20 @@ fn escapeDirect(d:vec3f,pdf:f32)->vec3f {
         let light=skyCell(q.y*cam.skySize.x+q.x,d);
         sky+=light.power*select(1.,balance(pdf,light.pdf),pdf>0.);
     }
+    tally(0u,scale*sky);
     for(var j=0u;j<cam.lights;j++) {
         let o=objects[objects[j].light];
         let k=o.cone.x;
         if(o.finish.w==6. && k<1. && -dot(d,o.z.xyz)>=k) {
             let p=(1.-cam.envP)*o.ny.w/(tau*(1.-k));
-            sky+=o.emit.xyz*(select(1.,balance(pdf,p),pdf>0.)/(pi*(1.-k)*(1.+k)));
+            let disk0=o.emit.xyz*(select(1.,balance(pdf,p),pdf>0.)/(pi*(1.-k)*(1.+k)));
+            sky+=disk0;
+            tally(lampGroup(o),scale*disk0);
         }
     }
     return sky;
 }
-fn escape(d:vec3f,pdf:f32,back:u32)->vec3f {
+fn escape(d:vec3f,pdf:f32,back:u32,scale:vec3f)->vec3f {
     var sky=cam.sky.xyz+cam.dome.xyz*pow(saturate(d.y),cam.dome.w);
     if(back!=none) {sky=aux[back].xyz;}
     else if(cam.envP>0.) {
@@ -37,12 +41,15 @@ fn escape(d:vec3f,pdf:f32,back:u32)->vec3f {
         let light=skyCell(q.y*cam.skySize.x+q.x,d);
         sky+=light.power*select(1.,balance(pdf,light.pdf),pdf>0.);
     }
+    tally(0u,scale*sky);
     for(var j=0u;j<cam.lights;j++) {
         let o=objects[objects[j].light];
         let k=o.cone.x;
         if(o.finish.w==6. && k<1. && -dot(d,o.z.xyz)>=k) {
             let p=(1.-cam.envP)*o.ny.w/(tau*(1.-k));
-            sky+=o.emit.xyz*(select(1.,balance(pdf,p),pdf>0.)/(pi*(1.-k)*(1.+k)));
+            let disk0=o.emit.xyz*(select(1.,balance(pdf,p),pdf>0.)/(pi*(1.-k)*(1.+k)));
+            sky+=disk0;
+            tally(lampGroup(o),scale*disk0);
         }
     }
     return sky;
@@ -169,7 +176,7 @@ fn propose(p:vec3f,a:f32,b:f32,u:f32,last:bool,pilot:bool)->Light {
         let along=dot(to,d);let lateral=to-along*d;
         let dist=along-sqrt(max(0.,sq(m.x.x)-dot(lateral,lateral)));
         let pdf=(1.-cam.envP)*m.ny.w/max(1.e-20,tau*height);
-        return Light(d,dist,continuum(m,unit(p+dist*d-m.offset.xyz),-d),pdf,false,id,0u,1.);
+        return Light(d,dist,continuum(m,unit(p+dist*d-m.offset.xyz),-d),pdf,false,id,0u,1.,lampGroup(m));
     }
     if(m.finish.w==8.) {
         let to=m.offset.xyz-p;
@@ -185,16 +192,16 @@ fn propose(p:vec3f,a:f32,b:f32,u:f32,last:bool,pilot:bool)->Light {
             dist=sqrt(d2);
             d=to/dist;
         }
-        return Light(d,dist,pointFlux(m,-d,d2)*gain,(1.-cam.envP)*m.ny.w,true,none,u32(m.cone.w),m.lamp.w);
+        return Light(d,dist,pointFlux(m,-d,d2)*gain,(1.-cam.envP)*m.ny.w,true,none,u32(m.cone.w),m.lamp.w,lampGroup(m));
     }
     if(m.finish.w==6.) {
         let pick=(1.-cam.envP)*m.ny.w;
         let c=m.cone.x;
-        if(c>=1.) {return Light(-m.z.xyz,far,m.emit.xyz,pick,true,none,0u,1.);}
+        if(c>=1.) {return Light(-m.z.xyz,far,m.emit.xyz,pick,true,none,0u,1.,lampGroup(m));}
         let z=1.-a*(1.-c);
         let d=basis(-m.z.xyz)*vec3f(disk(b,1.-z*z),z);
         let pdf=1./(tau*(1.-c));
-        return Light(d,far,m.emit.xyz*(2./(1.+c))*pdf,pick*pdf,false,none,0u,1.);
+        return Light(d,far,m.emit.xyz*(2./(1.+c))*pdf,pick*pdf,false,none,0u,1.,lampGroup(m));
     }
     let point=portalDraw(m,p,a,b);
     let q=point.xyz;
@@ -204,10 +211,10 @@ fn propose(p:vec3f,a:f32,b:f32,u:f32,last:bool,pilot:bool)->Light {
     // Keep a partly closed projector selectable for neighbours.
     var power=emitted(id,q,-d);
     if(pilot && m.finish.w==5.) {power=mix(power,m.emit.xyz,.5);}
-    return Light(d,length0,power,panelPdf(id,d,length0)*point.w,lampHiddenField(m),none,lampIgnore(m),lampSpecScale(m));
+    return Light(d,length0,power,panelPdf(id,d,length0)*point.w,lampHiddenField(m),none,lampIgnore(m),lampSpecScale(m),lampGroup(m));
 }
-struct Split { total:vec3f, diff:vec3f, }
-struct Candidate { p:vec3f, d:vec3f, flux:vec3f, diff:vec3f, distance:f32, star:u32, skip:u32, misW:f32, diffW:f32, }
+struct Split { total:vec3f, diff:vec3f, lamp:u32, }
+struct Candidate { p:vec3f, d:vec3f, flux:vec3f, diff:vec3f, distance:f32, star:u32, skip:u32, misW:f32, diffW:f32, lamp:u32, }
 fn importance(flux:vec3f)->f32 {return (flux.x+flux.y+flux.z)*(1./3.);}
 fn evaluateCandidate(s:Surface,l:Closure,u:vec3f,last:bool,pilot:bool)->Candidate {
     var p=surfOffset(s,s.geometric);
@@ -234,7 +241,7 @@ fn evaluateCandidate(s:Surface,l:Closure,u:vec3f,last:bool,pilot:bool)->Candidat
         diff=light.power*((dw/light.pdf)*e.matte);
         flux=light.power*((dw*e.matte+w*e.spec)/light.pdf);
     }
-    return Candidate(p,light.d,flux,diff,light.length,light.star,light.skip,w,dw);
+    return Candidate(p,light.d,flux,diff,light.length,light.star,light.skip,w,dw,light.lamp);
 }
 fn candidate(s:Surface,l:Closure,u:vec3f,last:bool)->Candidate {
     return evaluateCandidate(s,l,u,last,false);
@@ -271,5 +278,5 @@ fn connect(pick:Candidate,scale:f32,time:f32,key:u32,s:Surface,l:Closure)->Split
     }
     vis*=dimming(pick.p,pick.d,pick.distance,key,false);
     if(hasFire) {vis*=soot(ray,pick.distance,time,random01(key+47u));}
-    return Split(vis*flux*scale,vis*diff*scale);
+    return Split(vis*flux*scale,vis*diff*scale,pick.lamp);
 }

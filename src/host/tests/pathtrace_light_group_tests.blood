@@ -1,10 +1,10 @@
-/// Hermetic MetalRT and Linux/Windows CPU integration tests for per-light-group
+/// Hermetic MetalRT, wgpu and Linux/Windows CPU integration tests for per-light-group
 /// linear EXR AOVs (`BLOODSHOT_AOV=group0..group7` and `light_groups` shorthand).
 /// Verifies bit-identical beauty when disabled/enabled, exact zero cross-talk
 /// isolation across directional/spot/area/point/emissive/env and Medium3D
 /// (direct + emission) and ReSTIR DI, `sum(group0..7) == beauty` within fp16
-/// tolerance, subset selection, 2-run byte-identical EXR replay, wgpu auto
-/// fallback/rejection on non-macOS, and rejection of `light_group = 8` in both
+/// tolerance, subset selection, 2-run byte-identical EXR replay, the same checks on
+/// wgpu where there is a hardware adapter, and rejection of `light_group = 8` in both
 /// CPU lint and native tracer validation.
 namespace bloodshot
 
@@ -26,6 +26,7 @@ priv struct LightGroupStats {
     priv max_r: f32
     priv max_g: f32
     priv max_b: f32
+    priv mean: f32
 }
 
 priv fn light_group_rm_dir(path: str) -> bool needs { std.os.Libc } {
@@ -78,6 +79,7 @@ priv fn light_group_stats(img: DecodedExr) -> LightGroupStats {
     let mr = 0.0f32
     let mg = 0.0f32
     let mb = 0.0f32
+    let total = 0.0f32
     let n = img.rgba.len() / 4
     for i in 0..n {
         let o = i * 4
@@ -88,14 +90,15 @@ priv fn light_group_stats(img: DecodedExr) -> LightGroupStats {
         assert std.f32.is_finite(r) && std.f32.is_finite(g) && std.f32.is_finite(b)
         assert r >= 0.0 && g >= 0.0 && b >= 0.0
         assert a == 1.0
+        total += r + g + b
         if r > mr { mr = r }
         if g > mg { mg = g }
         if b > mb { mb = b }
     }
-    LightGroupStats { max_r: mr, max_g: mg, max_b: mb }
+    LightGroupStats { max_r: mr, max_g: mg, max_b: mb, mean: total / n.to_f32() }
 }
 
-priv fn light_group_surface_scene(grouped: bool, restir: bool, tick: u64) -> (Geometry3D, Scene3D) {
+priv fn light_group_surface_scene(grouped: bool, restir: bool, tick: u64, firefly: f32 = 0.0) -> (Geometry3D, Scene3D) {
     let g = Geometry3D {}
     let sphere = g.add(Mesh3D.sphere(0.65, 3))
     let bulb = g.add(Mesh3D.sphere(0.28, 2))
@@ -107,7 +110,7 @@ priv fn light_group_surface_scene(grouped: bool, restir: bool, tick: u64) -> (Ge
         Camera3D { eye: v3(0.0, 0.8, 4.2), target: v3(0.0, 0.0, 0.0), focus_distance: 4.2, fov_y_deg: 45.0 },
         Trace3D {
             sample_key: .Some(tick), spp: 16u32, bounces: 3u32, denoise_passes: 0u32,
-            firefly_limit: 0.0, exposure: 1.5, environment: v3(0.05, 0.05, 0.05),
+            firefly_limit: firefly, exposure: 1.5, environment: v3(0.05, 0.05, 0.05),
             candidates: cands, neighbours: nbrs,
         },
     )
@@ -286,18 +289,91 @@ priv fn light_group_run_child(role: str) -> bool needs { Host, std.sys.Fs } fail
         let (g, s) = light_group_surface_scene(true, false, 77u64)
         return try { let _ = trace_size(g, s, LG_W, LG_H)?; false } catch { Error { .. } => true }
     }
-    if role == "auto_fb" {
+    if role == "gpu_auto" {
         let (g, s) = light_group_surface_scene(true, false, 77u64)
         let _ = trace_size(g, s, 4u32, 4u32)?
         return true
     }
-    if role == "wgpu_reject" {
-        let (g, s) = light_group_surface_scene(true, false, 77u64)
-        return try { let _ = trace_size(g, s, 4u32, 4u32)?; false } catch {
-            Error { detail, .. } => detail.contains("unsupported on wgpu")
-        }
+    if role == "gpu_off" || role == "gpu_on" || role == "gpu_restir" || role == "gpu_clamp" {
+        let restir = role == "gpu_restir"
+        let limit = if role == "gpu_clamp" { 0.5f32 } else { 0.0f32 }
+        let (g, s) = light_group_surface_scene(true, restir, if restir { 78u64 } else { 77u64 }, limit)
+        let px = trace_size(g, s, LG_W, LG_H)?
+        light_group_write_f32s("target/lg_test_ref/${role}.bin", px.view_of())?
+        return true
+    }
+    if role == "gpu_vol" {
+        let (g, s) = light_group_volume_scene(79u64)?
+        let px = trace_size(g, s, LG_VOL_W, LG_VOL_H)?
+        light_group_write_f32s("target/lg_test_ref/gpu_vol.bin", px.view_of())?
+        return true
     }
     false
+}
+
+// Each light stays in its own group, and groups that no light is in stay black.
+priv fn light_group_assert_surface(st: [LightGroupStats]) {
+    assert st[0].max_r > 0.01 && st[0].max_g > 0.01 && st[0].max_b > 0.01
+    assert st[1].max_r > 0.1 && st[1].max_g == 0.0 && st[1].max_b == 0.0
+    assert st[2].max_g > 0.1 && st[2].max_r == 0.0 && st[2].max_b == 0.0
+    assert st[3].max_b > 0.1 && st[3].max_r == 0.0 && st[3].max_g == 0.0
+    for k in 4..8u64 {
+        assert st[k].max_r == 0.0 && st[k].max_g == 0.0 && st[k].max_b == 0.0
+    }
+}
+
+priv fn light_group_assert_volume(st: [LightGroupStats]) {
+    assert st[0].max_r > 0.005 && st[0].max_g > 0.005 && st[0].max_b > 0.005
+    assert st[1].max_r > 0.01 && st[1].max_g == 0.0 && st[1].max_b == 0.0
+    assert st[3].max_b > 0.01 && st[3].max_r == 0.0 && st[3].max_g == 0.0
+    assert st[7].max_g > 0.01 && st[7].max_r == 0.0 && st[7].max_b == 0.0
+    for k in [2u64, 4u64, 5u64, 6u64] {
+        assert st[k].max_r == 0.0 && st[k].max_g == 0.0 && st[k].max_b == 0.0
+    }
+}
+
+// The two tracers follow the same samples, so each group has the same light in it.
+priv fn light_group_assert_same(cpu: [LightGroupStats], gpu: [LightGroupStats]) needs { std.sys.Stdio } {
+    for k in 0..8u64 {
+        let gap = std.f32.abs(cpu[k].mean - gpu[k].mean)
+        std.sys.Stdio.eprintln("LG_MEAN group$k: cpu=${cpu[k].mean} wgpu=${gpu[k].mean}")
+        assert gap <= 0.03 * cpu[k].mean + 0.0001
+    }
+}
+
+// The same scenes on wgpu, where BLOODSHOT_TRACE=auto takes a hardware adapter.
+priv fn light_group_check_wgpu(root: str, cpu: [LightGroupStats], cpu_vol: [LightGroupStats])
+    needs { Host, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Error, std.sys.IoError } {
+    let auto_err = light_group_spawn(LightGroupRole {
+        role: "gpu_auto", dir: "${root}/auto", filter: "group1", trace_mode: "auto", gpu_info: true,
+    })?
+    assert light_group_exists("${root}/auto/f77_group1.exr")
+    assert !auto_err.contains("unsupported on wgpu")
+    if !auto_err.contains("trace: wgpu 4x4") { return }
+    let _ = light_group_spawn(LightGroupRole { role: "gpu_off", trace_mode: "wgpu" })?
+    for role in ["gpu_on", "gpu_restir", "gpu_clamp", "gpu_vol"] {
+        let _ = light_group_spawn(LightGroupRole {
+            role: role.clone(), dir: "${root}/${role}", filter: "light_groups", trace_mode: "wgpu",
+        })?
+    }
+    let off = std.sys.Fs.read("target/lg_test_ref/gpu_off.bin")?
+    let on = std.sys.Fs.read("target/lg_test_ref/gpu_on.bin")?
+    assert std.bytes.eq(off.view_of(), on.view_of())
+    let beauty = light_group_read_f32s("target/lg_test_ref/gpu_on.bin")?
+    let st = light_group_check_sum("wgpu surface", "${root}/gpu_on", 77u64, LG_W, LG_H, beauty.view_of())?
+    light_group_assert_surface(st.view_of())
+    light_group_assert_same(cpu, st.view_of())
+    let r_beauty = light_group_read_f32s("target/lg_test_ref/gpu_restir.bin")?
+    let rst = light_group_check_sum("wgpu restir", "${root}/gpu_restir", 78u64, LG_W, LG_H, r_beauty.view_of())?
+    light_group_assert_surface(rst.view_of())
+    // The groups share what a firefly limit takes away.
+    let c_beauty = light_group_read_f32s("target/lg_test_ref/gpu_clamp.bin")?
+    assert !std.bytes.eq(std.sys.Fs.read("target/lg_test_ref/gpu_clamp.bin")?.view_of(), on.view_of())
+    let _ = light_group_check_sum("wgpu clamp", "${root}/gpu_clamp", 77u64, LG_W, LG_H, c_beauty.view_of())?
+    let v_beauty = light_group_read_f32s("target/lg_test_ref/gpu_vol.bin")?
+    let vst = light_group_check_sum("wgpu volume", "${root}/gpu_vol", 79u64, LG_VOL_W, LG_VOL_H, v_beauty.view_of())?
+    light_group_assert_volume(vst.view_of())
+    light_group_assert_same(cpu_vol, vst.view_of())
 }
 
 priv fn light_group_expect_invalid(g: Geometry3D, s: Scene3D) needs { Host } {
@@ -355,7 +431,7 @@ test "bloodshot.gpu: per-light-group EXR AOVs isolate lights, sum to beauty, and
         let dir_sub = "target/lg_test_sub"
         let dir_restir = "target/lg_test_restir"
         let dir_vol = "target/lg_test_vol"
-        let dir_fb = "target/lg_test_fb"
+        let dir_gpu = "target/lg_test_gpu"
         std.sys.Fs.make_dir_all("target") ?? ()
         defer {
             let _ = light_group_rm_dir(dir_ref)
@@ -364,7 +440,7 @@ test "bloodshot.gpu: per-light-group EXR AOVs isolate lights, sum to beauty, and
             let _ = light_group_rm_dir(dir_sub)
             let _ = light_group_rm_dir(dir_restir)
             let _ = light_group_rm_dir(dir_vol)
-            let _ = light_group_rm_dir(dir_fb)
+            let _ = light_group_rm_dir(dir_gpu)
         }
         let _ = light_group_rm_dir(dir_ref)
         let _ = light_group_rm_dir(dir_a)
@@ -372,7 +448,7 @@ test "bloodshot.gpu: per-light-group EXR AOVs isolate lights, sum to beauty, and
         let _ = light_group_rm_dir(dir_sub)
         let _ = light_group_rm_dir(dir_restir)
         let _ = light_group_rm_dir(dir_vol)
-        let _ = light_group_rm_dir(dir_fb)
+        let _ = light_group_rm_dir(dir_gpu)
         std.sys.Fs.make_dir_all(dir_ref)?
 
         let _ = light_group_spawn(LightGroupRole { role: "ref_ungrouped" })?
@@ -383,17 +459,6 @@ test "bloodshot.gpu: per-light-group EXR AOVs isolate lights, sum to beauty, and
         let _ = light_group_spawn(LightGroupRole { role: "restir", dir: dir_restir.clone(), filter: "light_groups" })?
         let _ = light_group_spawn(LightGroupRole { role: "vol", dir: dir_vol.clone(), filter: "light_groups" })?
         let _ = light_group_spawn(LightGroupRole { role: "bad_aov", dir: dir_sub.clone(), filter: "group8" })?
-        if std.os.target_os() != 1u8 {
-            let fb_err = light_group_spawn(LightGroupRole {
-                role: "auto_fb", dir: dir_fb.clone(), filter: "group1", trace_mode: "auto", gpu_info: true,
-            })?
-            assert fb_err.contains("trace: CPU (Scene3D light-group AOVs are unsupported on wgpu)")
-            assert light_group_exists("${dir_fb}/f77_group1.exr")
-            let _ = light_group_spawn(LightGroupRole {
-                role: "wgpu_reject", dir: dir_fb.clone(), filter: "group1", trace_mode: "wgpu",
-            })?
-        }
-
         // Bit-identical beauty when light-group AOVs are off (grouped vs ungrouped) and on vs off.
         let ungrouped = std.sys.Fs.read("${dir_ref}/ungrouped.bin")?
         let off = std.sys.Fs.read("${dir_ref}/off.bin")?
@@ -424,23 +489,12 @@ test "bloodshot.gpu: per-light-group EXR AOVs isolate lights, sum to beauty, and
         std.sys.Stdio.eprintln(
             "LG_PEAKS surface: g0=(${st[0].max_r},${st[0].max_g},${st[0].max_b}) g1=(${st[1].max_r},${st[1].max_g},${st[1].max_b}) g2=(${st[2].max_r},${st[2].max_g},${st[2].max_b}) g3=(${st[3].max_r},${st[3].max_g},${st[3].max_b})"
         )
-        assert st[0].max_r > 0.01 && st[0].max_g > 0.01 && st[0].max_b > 0.01
-        assert st[1].max_r > 0.1 && st[1].max_g == 0.0 && st[1].max_b == 0.0
-        assert st[2].max_g > 0.1 && st[2].max_r == 0.0 && st[2].max_b == 0.0
-        assert st[3].max_b > 0.1 && st[3].max_r == 0.0 && st[3].max_g == 0.0
-        for k in 4..8u64 {
-            assert st[k].max_r == 0.0 && st[k].max_g == 0.0 && st[k].max_b == 0.0
-        }
+        light_group_assert_surface(st.view_of())
 
         // ReSTIR DI isolation & energy conservation.
         let r_beauty = light_group_read_f32s("${dir_ref}/restir.bin")?
         let rst = light_group_check_sum("restir", dir_restir, 78u64, LG_W, LG_H, r_beauty.view_of())?
-        assert rst[1].max_r > 0.1 && rst[1].max_g == 0.0 && rst[1].max_b == 0.0
-        assert rst[2].max_g > 0.1 && rst[2].max_r == 0.0 && rst[2].max_b == 0.0
-        assert rst[3].max_b > 0.1 && rst[3].max_r == 0.0 && rst[3].max_g == 0.0
-        for k in 4..8u64 {
-            assert rst[k].max_r == 0.0 && rst[k].max_g == 0.0 && rst[k].max_b == 0.0
-        }
+        light_group_assert_surface(rst.view_of())
 
         // Medium3D (direct sun + direct softbox + volume emission) isolation & energy conservation.
         let v_beauty = light_group_read_f32s("${dir_ref}/vol.bin")?
@@ -448,12 +502,7 @@ test "bloodshot.gpu: per-light-group EXR AOVs isolate lights, sum to beauty, and
         std.sys.Stdio.eprintln(
             "LG_PEAKS volume: g0=(${vst[0].max_r},${vst[0].max_g},${vst[0].max_b}) g1=(${vst[1].max_r},${vst[1].max_g},${vst[1].max_b}) g3=(${vst[3].max_r},${vst[3].max_g},${vst[3].max_b}) g7=(${vst[7].max_r},${vst[7].max_g},${vst[7].max_b})"
         )
-        assert vst[0].max_r > 0.005 && vst[0].max_g > 0.005 && vst[0].max_b > 0.005
-        assert vst[1].max_r > 0.01 && vst[1].max_g == 0.0 && vst[1].max_b == 0.0
-        assert vst[3].max_b > 0.01 && vst[3].max_r == 0.0 && vst[3].max_g == 0.0
-        assert vst[7].max_g > 0.01 && vst[7].max_r == 0.0 && vst[7].max_b == 0.0
-        for k in [2u64, 4u64, 5u64, 6u64] {
-            assert vst[k].max_r == 0.0 && vst[k].max_g == 0.0 && vst[k].max_b == 0.0
-        }
+        light_group_assert_volume(vst.view_of())
+        if std.os.target_os() != 1u8 { light_group_check_wgpu(dir_gpu, st.view_of(), vst.view_of())? }
     }
 }

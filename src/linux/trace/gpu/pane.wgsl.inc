@@ -212,26 +212,31 @@ fn dust(p:vec3f,n:vec3f,thick:f32,time:f32,u:vec2f)->vec3f {
 }
 // W records that the segment ends at an emitter or the visible sky. A
 // completely black terminal is distinct from a path needing continuation.
-fn terminal(r:Ray,hit:Hit,time:f32,sky:bool,width:f32)->vec4f {
+// Tallies the light times `scale`.
+fn terminal(r:Ray,hit:Hit,time:f32,sky:bool,width:f32,scale:vec3f)->vec4f {
     if(hit.id==none) {
         if(!sky) {return vec4f(0);}
-        return vec4f(escape(r.d,0.,none),1);
+        return vec4f(escape(r.d,0.,none,scale),1);
     }
     let m=objects[hit.id];
     if(hasMaps && m.finish.w==-3. && m.pbr.y!=0.) {
         if(studioBackface(m,-r.d)) {return vec4f(0,0,0,1);}
-        return vec4f(panelGlow(hit,r,time,width)*lampSpecScale(m),1);
+        let glow=panelGlow(hit,r,time,width)*lampSpecScale(m);
+        tally(lampGroup(m),scale*glow);
+        return vec4f(glow,1);
     }
     if(m.finish.w==4. || !(m.finish.w>0. || (m.medium.w<=1. && m.pbr.y==0. && peak(m.emit.xyz)>0.))) {
         return vec4f(0);
     }
-    return vec4f(emitted(hit.id,r.o+r.d*hit.t,-r.d)*lampSpecScale(m),1);
+    let light=emitted(hit.id,r.o+r.d*hit.t,-r.d)*lampSpecScale(m);
+    tally(lampGroup(m),scale*light);
+    return vec4f(light,1);
 }
 fn paneLight(r:Ray,time:f32,pitch:f32,walked:f32)->vec4f {
     if(hasFire || (hasLocal && cam.mists!=0u) || (hasVolume && cam.clusters!=0u)) {return vec4f(0);}
     let hit=intersect(r,time,4u,far);
     if(hasLocal && hit.id!=none && cam.fog0.x>0.) {return vec4f(0);}
-    let light=terminal(r,hit,time,true,pitch*(walked+hit.t));
+    let light=terminal(r,hit,time,true,pitch*(walked+hit.t),vec3f(0));
     let trans=attenuation(r.o,r.d,hit.t,hash32(u32(time*16777216.)));
     return vec4f(light.xyz*trans,light.w);
 }
@@ -347,7 +352,7 @@ fn panes(start:Segment,time:f32,n:Net,depth:u32,pitch:f32,share:vec3f,exterior:b
 
 // As in pt_glint, use the next bounce's sample keys for a cover. If the
 // continuation does not terminate on light, discard the probe entirely.
-fn glint(r:Ray,time:f32,n:Net,depth:u32,mask:u32,width:f32,pitch:f32)->vec4f {
+fn glint(r:Ray,time:f32,n:Net,depth:u32,mask:u32,width:f32,pitch:f32,scale:vec3f)->vec4f {
     if(hasFire || (hasLocal && cam.mists!=0u) || (hasVolume && cam.clusters!=0u)) {return vec4f(0);}
     let hit=intersect(r,time,mask,far);
     let sky=cam.shutter.z>0.;
@@ -356,7 +361,7 @@ fn glint(r:Ray,time:f32,n:Net,depth:u32,mask:u32,width:f32,pitch:f32)->vec4f {
         s=panes(s,time,n,1u,pitch,vec3f(1),true,0.,0.);
     }
     if(hasLocal && s.h.id!=none && cam.fog0.x>0.) {return vec4f(0);}
-    let light=terminal(s.r,s.h,time,sky,width+pitch*s.h.t);
     let trans=attenuation(r.o,r.d,hit.t,hash32(n.seed+n.sample*53u+(depth+1u)*12u));
+    let light=terminal(s.r,s.h,time,sky,width+pitch*s.h.t,scale*s.weight*trans);
     return vec4f(light.xyz*s.weight*trans,light.w);
 }

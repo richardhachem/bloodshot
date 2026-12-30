@@ -20,7 +20,7 @@ pub struct PointLight3D {
     /// Optional linear equirectangular IES photometric profile baked via
     /// `IesProfile.to_map` (packed into `INST_CTL + 5`; nadir = `direction`).
     pub ies_map:Map3D=Map3D {}
-    /// Per-light-group AOV index in `0..7` (`BLOODSHOT_AOV=group0..group7`, MetalRT).
+    /// Per-light-group AOV index in `0..7` (`BLOODSHOT_AOV=group0..group7`).
     pub light_group: u8 = 0u8
 }
 

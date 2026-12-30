@@ -250,7 +250,7 @@ priv fn probe_render_text(sec: ProbeSection) -> str {
             "  --negative   scene-linear Rec.709 ZIP HALF EXR (pre-grade, post-exposure, no 2D ink, A=1, requires --stills, no overwrite)\n"
         )
         o.push("  AOVs         BLOODSHOT_AOV_DIR/f<tick>_<name>.exr (ZIP HALF, lin_rec709_scene): albedo,normal,")
-        o.push("roughness,depth,diffuse,specular,id (+ opt-in volume,sky,transmittance,matte; MetalRT group0..group7 or light_groups)\n")
+        o.push("roughness,depth,diffuse,specular,id (+ opt-in volume,sky,transmittance,matte, group0..group7 or light_groups)\n")
     }
     if sec is .All || sec is .Materials {
         o.push("[materials]\n")

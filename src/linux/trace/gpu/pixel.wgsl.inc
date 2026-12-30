@@ -54,10 +54,15 @@ fn trace(@builtin(workgroup_id) block:vec3u,@builtin(local_invocation_index) lan
     var shadow=vec4f(0);
     let coff=moff+select(0u,strip,hasMedia);
     if(hasCatcher && cam.first!=0u) {shadow=pixels[i+coff].total;}
+    let loff=i+coff+select(0u,strip,hasCatcher);
+    lampsLoad(loff,strip);
+    var lampScale=vec3f(1);
     for(var j=cam.first;j<min(cam.end,pixel.samples);j++) {
         let n=Net(seed,j);
         let t=draw(n,select(2u,4u,cam.sky.w>0. || cam.shutter.x>0.));
+        lampsStart();
         let s=path(lens(t),p,n,t,pixel.samples);
+        lampsEnd();
         if(j==0u || pixel.id==paneImage) {
             pixel.normalZ=s.normalZ;
             pixel.tintRough=s.tintRough;
@@ -123,6 +128,7 @@ fn trace(@builtin(workgroup_id) block:vec3u,@builtin(local_invocation_index) lan
         }
     }
     if(cam.end==cam.count) {
+        let raw=pixel.total.xyz+gpix.total.xyz;
         if(cam.limits.x>0. && pixel.samples>=4u) {
             let knee=max(cam.limits.x,4.*pixel.third);
             if(split) {
@@ -142,6 +148,9 @@ fn trace(@builtin(workgroup_id) block:vec3u,@builtin(local_invocation_index) lan
                 pixel.total+=select(adjustment,vec4f(adjustment.xyz,0.),meter);
             }
         }
+        // The lamps share what the firefly limit took, so they still add up to the picture.
+        let kept=pixel.total.xyz+gpix.total.xyz;
+        lampScale=select(kept/raw,vec3f(1),kept==raw)*(cam.quality.w/f32(pixel.samples));
         let count=f32(pixel.samples);
         let denom=max(1.,count-1.);
         // Vulkan OpFDiv allows 2.5 ULP (e.g. x * rcp(count) -> 0.99999994 for 24/24).
@@ -169,4 +178,5 @@ fn trace(@builtin(workgroup_id) block:vec3u,@builtin(local_invocation_index) lan
     if(split) {pixels[i+strip]=gpix;}
     if(hasMedia) {pixels[i+moff]=mpix;}
     if(hasCatcher) {pixels[i+coff].total=shadow;}
+    lampsStore(loff,strip,lampScale);
 }

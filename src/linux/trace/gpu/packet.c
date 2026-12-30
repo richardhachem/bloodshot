@@ -155,7 +155,6 @@ const char *pt_layout(const Exposure *e,size_t storage,bool triangles,Layout *p)
   if (w->dome && w->c[BS_CAM_HDRI_SOURCE]>0.f &&
       w->c[BS_CAM_HDRI_SOURCE]!=floorf(w->c[BS_CAM_HDRI_SOURCE]))
     return "Scene3D Environment3D.linear_filter is unsupported on wgpu";
-  if (e->groups) return "Scene3D light-group AOVs are unsupported on wgpu";
   if (e->matte) {
     // Under auto/unset, fall back to CPU so matte is written instead of skipped;
     // explicit BLOODSHOT_TRACE=wgpu still renders other AOVs and skips matte.
@@ -230,7 +229,8 @@ const char *pt_layout(const Exposure *e,size_t storage,bool triangles,Layout *p)
   p->rows=262144/e->width;
   if (!p->rows) p->rows=1;
   if (p->rows>e->height) p->rows=e->height;
-  while (tile_bytes(e,p->rows)>storage) {
+  // With light groups a pixel has up to six records.
+  while (tile_bytes(e,p->rows)>storage || (e->groups && 6ull*p->rows*e->width*sizeof(Pixel)>storage)) {
     p->rows/=2;
     if (!p->rows) return "Scene3D fields exceed a wgpu storage buffer";
   }

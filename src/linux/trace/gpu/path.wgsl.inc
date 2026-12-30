@@ -94,6 +94,7 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
             let v=flame(r,hit.t,time,draw(n,key+12u),select(vec3f(1),fireShare,pdf>0.));
             let add=weight*v.xyz;
             sample.light+=add;
+            tally(0u,add);
             if(hasMedia && depth==0u) {sample.vol+=add;}
             weight*=v.w;
         }
@@ -107,6 +108,7 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
             hit=tail.h;
             mask=tail.mask;
             weight=tail.weight;
+            tally(0u,tail.sum-sample.light);
             sample.light=tail.sum;
             pdf=tail.pdf;
             if(hasMedia && depth==0u) {sample.vol+=tail.vol;}
@@ -140,13 +142,13 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
             }
             var esc:vec3f;
             if(terminal) {
-                esc=weight*escapeDirect(r.d,pdf);
+                esc=weight*escapeDirect(r.d,pdf,weight);
             } else {
                 var back=none;
                 if(first && cam.backdrop!=none) {
                     back=cam.backdrop+(p.y-cam.origin)*cam.size.x+p.x;
                 }
-                esc=weight*escape(r.d,pdf,back);
+                esc=weight*escape(r.d,pdf,back,weight);
             }
             sample.light+=esc;
             if(hasMedia && first && mask==1u) {sample.sky=esc;}
@@ -163,6 +165,7 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
             if(fog.w>0.) {
                 let add=weight*(fog.w*fog.xyz);
                 sample.light+=add;
+                tally(0u,add);
                 weight*=1.-fog.w;
                 if(hasMedia && first && mask==1u) {sample.vol+=add;sample.trans*=1.-fog.w;}
                 fogOp=min(cam.fog1.w,fogOp+(1.-fogOp)*fog.w);
@@ -180,7 +183,9 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
                 if(medium.pbr.y==0.) {
                     let integral=select(vec3f(hit.t),(1.-trD)/max(sigmaT,vec3f(1.e-6)),
                                         sigmaT>vec3f(1.e-6));
-                    sample.light+=weight*medium.emit.xyz*integral;
+                    let glow=weight*medium.emit.xyz*integral;
+                    sample.light+=glow;
+                    tally(lampGroup(medium),glow);
                 }
                 if(terminal) {
                     weight*=trD;
@@ -209,7 +214,11 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
                 let att=exp(-sigmaA*flight);
                 let integral=select(vec3f(flight),(1.-att)/max(sigmaA,vec3f(1.e-6)),
                                     sigmaA>vec3f(1.e-6));
-                if(medium.pbr.y==0.) {sample.light+=weight*medium.emit.xyz*integral;}
+                if(medium.pbr.y==0.) {
+                    let glow=weight*medium.emit.xyz*integral;
+                    sample.light+=glow;
+                    tally(lampGroup(medium),glow);
+                }
                 weight*=att;
             }
             if(flight<hit.t) {
@@ -272,6 +281,7 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
                 sample.meter=dot(value,vec3f(.6,.32,.08));
             }
             sample.light+=value;
+            tally(lampGroup(m),value);
             if(split && depth==1u && (ss<1. || ds<1.) && peak(diffPart)>0.) {
                 let dp=(diffPart*ds)/max(diffPart*ds+(vec3f(1)-diffPart)*ss,vec3f(1.e-10));
                 sample.diff+=value*dp;
@@ -314,6 +324,7 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
             }
             let value=weight*em;
             sample.light+=value;
+            tally(lampGroup(m),value);
             if(split && depth==1u && (ss<1. || ds<1.) && peak(diffPart)>0.) {
                 let dp=(diffPart*ds)/max(diffPart*ds+(vec3f(1)-diffPart)*ss,vec3f(1.e-10));
                 sample.diff+=value*dp;
@@ -346,7 +357,9 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
             if(hasDetail && m.finish.w==0. && m.lamp.x>0.) {
                 var ink=m.cone.xyz;
                 if(m.maps.x!=0.) {ink*=s.base/max(m.base.xyz,vec3f(1.e-5));}
-                sample.light+=negative(ink)*(m.lamp.x/max(1.e-5,cam.quality.w));
+                let stain=negative(ink)*(m.lamp.x/max(1.e-5,cam.quality.w));
+                sample.light+=stain;
+                tally(0u,stain);
                 if(m.lamp.x>=1.) {break;}
                 weight*=1.-m.lamp.x;
             }
@@ -393,7 +406,7 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
             } else {probe=probe && !(trRough>0.) && ct>0.;}
             var found=false;
             if(probe) {
-                let light=glint(Ray(surfOffset(s,s.geometric),refl),time,n,depth,bounce,width,spread);
+                let light=glint(Ray(surfOffset(s,s.geometric),refl),time,n,depth,bounce,width,spread,weight*rho);
                 found=light.w!=0.;
                 if(found) {sample.light+=weight*rho*light.xyz;}
             }
@@ -552,9 +565,14 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
         let last=depth+1u==maxDepth && !finalMis;
         let primarySplit=split && first && sample.id!=paneImage;
         var sun=Split();
-        if(hasDirect) {sun=direct(s,l,n,key,time,last,p,hit.t);}
+        if(hasDirect) {
+            sun=direct(s,l,n,key,time,last,p,hit.t);
+            tally(sun.lamp,weight*(1.-water)*sun.total);
+        }
+        if(hasGrid) {tally(0u,weight*(1.-water)*cached);}
         if(hasFire) {
             let th=thermal(s,l,-r.d,n,key,time,last);
+            tally(0u,weight*(1.-water)*th.total);
             sun.total+=th.total;
             sun.diff+=th.diff;
         }

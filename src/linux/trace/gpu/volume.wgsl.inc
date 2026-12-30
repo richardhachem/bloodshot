@@ -180,7 +180,8 @@ fn similar(m:Phase,scatters:u32)->f32 {
     let g=(1.-m.share)*m.g-m.share*m.back;
     return select(1.,max(1.-g,.05),g>.05);
 }
-fn volumeLight(p:vec3f,m:Phase,u:vec3f,time:f32,murk:Murk)->vec3f {
+// Tallies the light times `scale`.
+fn volumeLight(p:vec3f,m:Phase,u:vec3f,time:f32,murk:Murk,scale:vec3f)->vec3f {
     if(cam.lights==0u && cam.envP<=0.) {return vec3f(0);}
     let light=propose(p,u.x,u.y,u.z,false,false);
     if(!(light.pdf>0.) || peak(light.power)<=0. || (m.sealed && !light.delta)) {return vec3f(0);}
@@ -194,7 +195,9 @@ fn volumeLight(p:vec3f,m:Phase,u:vec3f,time:f32,murk:Murk)->vec3f {
     if(seen.skipped && share>1.e-12) {share=1.;}
     if(hasStar && light.star!=none) {trans*=coronaT(objects[light.star],ray,light.length,murk.seed+4u);}
     trans*=attenuation(p,light.d,light.length,murk.seed+3u);
-    return trans*light.power*(f*share/light.pdf);
+    let power=trans*light.power*(f*share/light.pdf);
+    tally(light.lamp,scale*power);
+    return power;
 }
 fn eyeFog(v:ptr<function,VolumePath>,dist:f32,op:f32)->vec4f {
     let r=(*v).r;
@@ -205,6 +208,7 @@ fn volumeVeil(v:ptr<function,VolumePath>,dist:f32) {
     if(fog.w<=0.) {return;}
     let add=(*v).weight*(fog.w*fog.xyz);
     (*v).sum+=add;
+    tally(0u,add);
     if((*v).mask==1u) {(*v).veil+=add;}
     (*v).weight*=1.-fog.w;
     (*v).fogOp=min(cam.fog1.w,(*v).fogOp+(1.-(*v).fogOp)*fog.w);
@@ -275,7 +279,7 @@ fn walkVolume(v:ptr<function,VolumePath>,owner:u32,reach:f32,time:f32,n:Net,key:
             if(emit) {
                 let add=(*v).weight*(h.e/b.rate);
                 if(hazy) {glow+=add;middle+=b.t*peak(add);heft+=peak(add);}
-                else {(*v).sum+=add;}
+                else {(*v).sum+=add;tally(lampGroup(box),add);}
             }
             if(!terminal) {
                 walk=hash32(walk+0x85ebca6bu);
@@ -302,6 +306,8 @@ fn walkVolume(v:ptr<function,VolumePath>,owner:u32,reach:f32,time:f32,n:Net,key:
             let fog=eyeFog(v,part.near+middle/heft,0.);
             let add=lost*(fog.w*fog.xyz);
             (*v).sum+=add+glow*(1.-fog.w);
+            tally(0u,add);
+            tally(lampGroup(box),glow*(1.-fog.w));
             if(mask==1u) {(*v).veil+=add;}
         }
         if(stop>=0. && !gather && hazy) {volumeVeil(v,part.near+stop);}
@@ -319,7 +325,7 @@ fn walkVolume(v:ptr<function,VolumePath>,owner:u32,reach:f32,time:f32,n:Net,key:
                 where0=spot;
                 murk.rate=8.;
             } else if(similarity) {murk.scale=similar(base,next);}
-            (*v).sum+=power*volumeLight(org+where0*dir,phase,u,time,murk);
+            (*v).sum+=power*volumeLight(org+where0*dir,phase,u,time,murk,power);
         }
         if(stop<0.) {
             if(owner!=none) {return;}
