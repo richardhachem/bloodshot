@@ -28,7 +28,14 @@ enum { BS_EXR_PATH_MAX = PATH_MAX };
 #include <dispatch/dispatch.h>
 #define EXR_LANES(n) dispatch_apply((n), DISPATCH_APPLY_AUTO, ^(size_t lane) {
 #define EXR_JOIN })
+static inline void bs_exr_lanes(unsigned n, void (*fn)(void *context, unsigned lane), void *context) {
+    dispatch_apply(n, DISPATCH_APPLY_AUTO, ^(size_t lane) { fn(context, (unsigned)lane); });
+}
 #else
+#include "../linux/rows.h"
+static inline void bs_exr_lanes(unsigned n, void (*fn)(void *context, unsigned lane), void *context) {
+    bs_rows(n, fn, context);
+}
 #define EXR_LANES(n) for (size_t lane = 0; lane < (n); ++lane) {
 #define EXR_JOIN }
 #if !defined(_WIN32)

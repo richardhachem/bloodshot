@@ -491,6 +491,23 @@ static bool write_at(int fd, const uint8_t *p, size_t n, uint64_t offset, Error 
 #endif
 }
 
+typedef struct {
+    const BsExrFile *file;
+    const BsExrPlan *plan;
+    const uint8_t *src;
+    uint8_t *scratch, *records;
+    size_t stride, raw, first, count, lanes;
+} PackJob;
+
+// One worker's share of a batch: every `lanes`-th chunk, in its own two planes.
+static void pack_lane(void *context, unsigned lane) {
+    const PackJob *p = context;
+    uint8_t *planes = p->scratch + lane * 2 * p->raw;
+    for (size_t j = lane; j < p->count; j += p->lanes)
+        bs_exr_pack_chunk(p->file, p->plan, p->src, p->stride, p->first + j, planes, planes + p->raw,
+                          p->records + j * (p->raw + 8));
+}
+
 static bool write_frame(int fd, const BsLinearExrInfo *info, const void *pixels, size_t stride, Error e) {
     OutputHeader header;
     if (!make_header(&header, info, e) || !write_at(fd, header.bytes, header.used, 0, e)) return false;
@@ -515,16 +532,12 @@ static bool write_frame(int fd, const BsLinearExrInfo *info, const void *pixels,
     uint8_t *scratch = (uint8_t *)offsets + table;
     uint8_t *records = scratch + workers * 2 * raw;
     uint64_t pos = header.used + table;
-    const uint8_t *src = pixels;
-    const BsExrFile *file = &f;
     bool ok = true;
     for (size_t first = 0; ok && first < count; first += batch) {
         size_t n = count - first < batch ? count - first : batch;
-        EXR_LANES(workers)
-            uint8_t *planes = scratch + lane * 2 * raw;
-            for (size_t j = lane; j < n; j += workers)
-                bs_exr_pack_chunk(file, &plan, src, stride, first + j, planes, planes + raw, records + j * slot);
-        EXR_JOIN;
+        PackJob job = {.file = &f, .plan = &plan, .src = pixels, .scratch = scratch, .records = records,
+                       .stride = stride, .raw = raw, .first = first, .count = n, .lanes = workers};
+        bs_exr_lanes((unsigned)workers, pack_lane, &job);
         for (size_t j = 0; ok && j < n; j++) {
             const uint8_t *record = records + j * slot;
             uint32_t stored = word(record + 4);

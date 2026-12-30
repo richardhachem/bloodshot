@@ -3,6 +3,7 @@
 // metadata, and pixel encoding of guides, raw diffuse/specular, and eye media.
 #include "aov.h"
 #include "../../mac/linear_exr.h"
+#include "../rows.h"
 #include <ctype.h>
 #include <errno.h>
 #include <math.h>
@@ -237,11 +238,11 @@ static BsHalf aov_half_clamp(float v, float cap) {
   return bs_half_from_float(isfinite(v) ? bound(v, 0.f, cap) : 0.f);
 }
 
-static void aov_pack_channel(const Exposure *e, size_t pixels, unsigned bit, BsHalf *dst) {
+static void aov_pack_channel(const Exposure *e, size_t from, size_t to, unsigned bit, BsHalf *dst) {
   if (bit & PtAovLightGroups) {
     unsigned k = 0u;
     while (k + 1u < PtLightGroupCount && ((unsigned)PtAovGroup0 << k) != bit) ++k;
-    for (size_t i = 0; i < pixels; ++i) {
+    for (size_t i = from; i < to; ++i) {
       V c = e->groups[i].g[k];
       BsHalf *o = dst + 4u * i;
       o[0] = aov_half_clamp(c.x, 65000.f);
@@ -253,7 +254,7 @@ static void aov_pack_channel(const Exposure *e, size_t pixels, unsigned bit, BsH
   }
   if (bit & (PtAovLighting | PtAovMedia | PtAovMatte)) {
     const float cap = (bit == PtAovTransmittance || bit == PtAovMatte) ? 1.f : 65000.f;
-    for (size_t i = 0; i < pixels; ++i) {
+    for (size_t i = from; i < to; ++i) {
       V c = bit == PtAovDiffuse ? e->output[i].xyz :
             bit == PtAovSpecular ? e->glossy[i].xyz :
             bit == PtAovVolume ? e->media[i].volume :
@@ -267,7 +268,7 @@ static void aov_pack_channel(const Exposure *e, size_t pixels, unsigned bit, BsH
     }
     return;
   }
-  for (size_t i = 0; i < pixels; ++i) {
+  for (size_t i = from; i < to; ++i) {
     const Guide *g = e->guide + i;
     BsHalf *o = dst + 4u * i;
     if (bit == PtAovAlbedo) {
@@ -304,6 +305,17 @@ static void aov_pack_channel(const Exposure *e, size_t pixels, unsigned bit, BsH
       }
     }
   }
+}
+
+typedef struct {
+  const Exposure *e;
+  size_t width;
+  unsigned bit;
+  BsHalf *dst;
+} AovPack;
+static void aov_pack_row(void *context, unsigned y) {
+  const AovPack *p = context;
+  aov_pack_channel(p->e, y * p->width, (y + 1u) * p->width, p->bit, p->dst);
 }
 
 static const char *aov_write_file(const char *dir, uint32_t tick, const char *name,
@@ -363,7 +375,8 @@ const char *pt_aov_write(const PtAov *aov, unsigned subset, const Exposure *e, u
   for (unsigned i = 0; !err && i < AovChannelCount; ++i) {
     unsigned bit = aov_channels[i].bit;
     if (!(mask & bit)) continue;
-    aov_pack_channel(e, pixels, bit, pack);
+    AovPack job = {.e = e, .width = aov->w, .bit = bit, .dst = pack};
+    bs_rows(aov->h, aov_pack_row, &job);
     err = aov_write_file(aov->dir, tick, aov_channels[i].name, &info, pack);
   }
   free(pack);
