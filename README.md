@@ -61,7 +61,7 @@ processor for what a card cannot do.
 - The first picture of a new kind of scene can take up to 40 seconds, while the driver prepares its shaders.
 - Fur is slow: about 50 times the cost of plain paint. Snow is still drawn by the processor.
 - Lamps mirrored in moving glass can wobble slightly after AI cleanup.
-- 9 of the project's tests fail on Windows with this fork. None of them is new since the last official version was merged.
+- 7 of the project's tests fail on Windows with this fork. None of them is new since the last official version was merged.
 
 ### Install this fork
 
