@@ -386,7 +386,7 @@ priv fn probe_env_json() -> str {
             desc: "Set to 0 to trace wgpu rays in the shader instead of on ray tracing hardware.",
         }),
         probe_env_item(ProbeEnvItem {
-            name: "BLOODSHOT_GPU_DENOISE", values: "0|1", def_val: "1, or 0 on Windows", scope: "pathtrace",
+            name: "BLOODSHOT_GPU_DENOISE", values: "0|1", def_val: "1; on Windows only for tested cards (RTX A4000, RTX 6000 Ada)", scope: "pathtrace",
             desc: "Denoises plates that wgpu traced on the GPU (1) or on the CPU (0).",
         }),
         probe_env_item(ProbeEnvItem {

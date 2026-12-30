@@ -183,20 +183,28 @@ static const char *denoise(Compute *g,Denoise *d,const Exposure *e,V4 *tmp) {
     fprintf(stderr,"trace: denoiser on the GPU, %u passes, %u strips\n",passes,strips);
   return NULL;
 }
-// Off on Windows until we know why an RTX 5090's driver reset there during a test
-// run of this filter (driver 617.24). BLOODSHOT_GPU_DENOISE=1 turns it on.
+// An RTX 5090's driver reset on Windows during a test run of this filter (driver
+// 617.24), and we don't know why. There it is on by default only for the cards that
+// drew hundreds of frames with it without a reset. BLOODSHOT_GPU_DENOISE=1 turns it on.
+static bool by_default(const char *adapter) {
 #ifdef _WIN32
-static const bool by_default=false;
+  static const char *const tested[]={"NVIDIA RTX A4000 (","NVIDIA RTX 6000 Ada Generation ("};
+  for (unsigned j=0;j<sizeof tested/sizeof tested[0];j++)
+    if (strstr(adapter,tested[j])) return true;
+  return false;
 #else
-static const bool by_default=true;
+  (void)adapter;
+  return true;
 #endif
+}
 // False leaves the plate untouched for the CPU filter. BLOODSHOT_GPU_DENOISE=0
 // always does, and so do software adapters and integrated GPUs, where a pass
 // over a whole plate could take longer than the watchdog allows.
 bool pt_filter_gpu(const Exposure *e,V4 *tmp) {
   const char *want=getenv("BLOODSHOT_GPU_DENOISE");
-  if (!(want ? strcmp(want,"0")!=0 : by_default) || !e->world->c[BS_CAM_DENOISE_PASSES]) return false;
+  if ((want && !strcmp(want,"0")) || !e->world->c[BS_CAM_DENOISE_PASSES]) return false;
   Compute *g=bs_compute();
+  if (!want && !by_default(g->adapter)) return false;
   if (!g->device || g->software || pt_adapter_is_integrated(g->adapter)) return false;
   Denoise *d=state(g->device);
   if (!d || d->off) return false;
