@@ -500,7 +500,8 @@ fn panelGlow(h:Hit,r:Ray,time:f32,width:f32)->vec3f {
 // Project a Burley diffusion sample onto the same connected sheet.
 // Use geometric normals for path lengths and the local map for light.
 struct SkinPoint { point:vec3f, n:vec3f, facet:vec3f, valid:bool, }
-fn skinHit(id:u32,start:vec3f,axis:vec3f,reach:f32,time:f32,width:f32,side:f32)->SkinPoint {
+fn metalMapped(m:Object)->bool {return hasMaps && m.emit.w>0. && (m.pbr.x>0. || m.pbr.z>0.);}
+fn skinHit(id:u32,start:vec3f,axis:vec3f,reach:f32,time:f32,width:f32,side:f32,metalU:f32)->SkinPoint {
     var at:SkinPoint;
     let h=intersect(Ray(start,-axis),time,nearestShadow,reach);
     if(h.id!=id) {return at;}
@@ -508,15 +509,22 @@ fn skinHit(id:u32,start:vec3f,axis:vec3f,reach:f32,time:f32,width:f32,side:f32)-
     var n=f.normal;
     if(dot(n,axis)*side<.66 || abs(dot(f.g,axis))<.66) {return at;}
     let g=select(-f.g,f.g,dot(n,f.g)>0.);
-    if(hasMaps && any(m.maps.yz>vec2f(0))) {
+    let metals=metalMapped(m);
+    if(hasMaps && (metals || any(m.maps.yz>vec2f(0)))) {
         let st=f.st+h.uv.x*f.u+h.uv.y*f.v;
         let uv=footprint(st,f.u,f.v,f.edge,f.other,-axis,m.maps.w,width,basis(-axis));
-        for(var j=0u;j<2u;j++) {
-            let map=select(m.maps.z,m.maps.y,j==1u);
-            if(!(map>0.)) {continue;}
-            let texel=textureMap(map,false,uv);
+        // An exit counts by the part of the surface there that is not metal.
+        let maps=vec4f(m.maps.z,select(vec2f(0),m.pbr.xz,metals),m.maps.y);
+        var metal=m.emit.w;
+        for(var j=0u;j<4u;j++) {
+            if(!(maps[j]>0.)) {continue;}
+            let texel=textureMap(maps[j],false,uv);
             if(j==0u) {
                 if(texel.y<.5) {return at;}
+                continue;
+            }
+            if(j<3u) {
+                metal*=select(texel.x,texel.z,j==1u);
                 continue;
             }
             let b=faceAxes(f,n);
@@ -526,6 +534,7 @@ fn skinHit(id:u32,start:vec3f,axis:vec3f,reach:f32,time:f32,width:f32,side:f32)-
             if(z<0.) {slope*=min(1.,-.8*dot(n,g)/z);}
             n=unit(n+slope);
         }
+        if(metals && (metal>=1. || (metal>0. && metalU<metal))) {return at;}
     }
     return SkinPoint(start-axis*h.t,n,g,true);
 }
@@ -660,7 +669,11 @@ fn diffusePatch(id:u32,s:Surface,time:f32,width:f32,u:f32,salt:u32)->Diffusion {
     var wanted=reach>length(offset(p,axis)-p);
     for(var j=0u;j<2u;j++) {
         var out:SkinPoint;
-        if(wanted) {out=skinHit(id,probe.o,probe.d,span,time,width,side);}
+        if(wanted) {
+            var metalU=1.;
+            if(metalMapped(m)) {metalU=random01(salt^select(0x27d4eb2fu,0x517cc1b7u,j==0u));}
+            out=skinHit(id,probe.o,probe.d,span,time,width,side,metalU);
+        }
         if(j==0u) {
             if(out.valid) {
                 at=out;

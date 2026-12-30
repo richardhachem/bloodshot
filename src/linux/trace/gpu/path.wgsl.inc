@@ -42,7 +42,7 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
     var r=primary(lens0,p,n);
     var weight=vec3f(1);
     var lastGloss=vec3f(0);
-    var pdf=0.;var lastDist=0.;
+    var pdf=0.;var lastDist=0.;var lastLtPos=vec3f(0);var lastLtN=vec3f(0);
     var fireShare=vec3f(1);
     var spread=2.*lens0.slope/f32(cam.size.y);
     var width=0.;
@@ -158,20 +158,6 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
             if(sample.id!=paneImage) {sample.id=hit.id;}
             sample.normalZ.w=(gapped+hit.t)*dot(r.d,lens0.axes[2]);
         } else if(branch==0u && depth==gaps+1u) {sample.second=hit.t;}
-        if(hasLocal && !terminal && fogPath && inside==none && cam.fog0.x>0.) {
-            var from0=r.o;var reach=hit.t;var prior=fogDist;
-            if(hasSheer && first) {from0-=gapped*r.d;reach+=gapped;prior=0.;}
-            let fog=analyticFog(from0,r.d,reach,prior,fogOp);
-            if(fog.w>0.) {
-                let add=weight*(fog.w*fog.xyz);
-                sample.light+=add;
-                tally(0u,add);
-                weight*=1.-fog.w;
-                if(hasMedia && first && mask==1u) {sample.vol+=add;sample.trans*=1.-fog.w;}
-                fogOp=min(cam.fog1.w,fogOp+(1.-fogOp)*fog.w);
-            }
-            fogDist+=hit.t;
-        }
         let m=objects[hit.id];
         if(hasGlass && inside!=none && !(hasVolume && mediumId(inside)!=0u)) {
             let medium=objects[inside];
@@ -237,6 +223,37 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
                 continue;
             }
         }
+        if(hasHoldout && first && mask==1u && isHoldout(m)) {
+            var bg=vec3f(0);
+            if(cam.backdrop!=none) {bg=aux[cam.backdrop+(p.y-cam.origin)*cam.size.x+p.x].xyz;}
+            var backing=bg*(1.-m.lamp.x);
+            if(hasMedia) {sample.sky=weight*backing;}
+            if(m.lamp.x>0.) {
+                var ink=m.cone.xyz;
+                if(hasMaps && m.maps.x>0.) {
+                    let hs=surface(hit,r,time,width+spread*hit.t,lens0.axes,true,false);
+                    ink*=hs.base/max(m.base.xyz,vec3f(1.e-5));
+                }
+                backing+=negative(ink)*(m.lamp.x/max(1.e-5,cam.quality.w));
+            }
+            sample.light+=weight*backing;
+            tally(0u,weight*backing);
+            break;
+        }
+        if(hasLocal && !terminal && fogPath && inside==none && cam.fog0.x>0.) {
+            var from0=r.o;var reach=hit.t;var prior=fogDist;
+            if(hasSheer && first) {from0-=gapped*r.d;reach+=gapped;prior=0.;}
+            let fog=analyticFog(from0,r.d,reach,prior,fogOp);
+            if(fog.w>0.) {
+                let add=weight*(fog.w*fog.xyz);
+                sample.light+=add;
+                tally(0u,add);
+                weight*=1.-fog.w;
+                if(hasMedia && first && mask==1u) {sample.vol+=add;sample.trans*=1.-fog.w;}
+                fogOp=min(cam.fog1.w,fogOp+(1.-fogOp)*fog.w);
+            }
+            fogDist+=hit.t;
+        }
         if(hasSheer && m.finish.w==0. && m.medium.w<=1. && thinCross<16u) {
             let gap=sheerGap(hit,r.d,time);
             if(gap>0. && random01((n.seed+key+0x9e3779b9u*n.sample)^0x6d2b79f5u)<gap) {
@@ -262,7 +279,7 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
             var k=1.;
             if(pdf>0. && m.finish.w>0. && m.finish.w!=4.) {
                 let lr=Ray(r.o-r.d*lastDist,r.d);
-                k=balance(pdf,panelPdf(hit.id,lr.d,hit.t+lastDist)*portalDensity(m,lr,hit.t+lastDist));
+                k=balance(pdf,panelPdf(hit.id,lr.d,hit.t+lastDist,lastLtPos,lastLtN)*portalDensity(m,lr,hit.t+lastDist));
             }
             if(hasStar && m.finish.w==4.) {
                 let omega=tau*cap(m,m.offset.xyz-(r.o-r.d*lastDist));
@@ -601,6 +618,7 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
         var f=evaluate(l,d,s.axes);
         pdf=f.pdf;lastDist=0.;
         if(!(pdf>1.e-9)) {break;}
+        if(cam.lights!=0u) {lastLtPos=select(surfOffset(s,s.geometric),s.point,hasFiber && l.fiber);lastLtN=lightPickNormal(s,l);}
         if(probeW>0.) {f.matte*=1.-probeW;}
         if(hasFire) {fireShare=fireCone(l,s,-r.d,d)*f.spec/max(vec3f(1.e-12),f.matte+f.spec);}
         let total=f.matte+f.spec;

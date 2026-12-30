@@ -16,6 +16,7 @@ float pt_density(const float *c,V p);
 float pt_density_world(const World *w,V p);
 float pt_comb(const float *c,V origin,V delta,float tau,unsigned seed,unsigned taps);
 float pt_air(const float *c,V p,V d,float length,unsigned seed);
+float pt_air_ends(const float *c,V p,V d,float length,unsigned seed,const float *d0,const float *d1);
 float pt_air_world(const World *w,V p,V d,float length,unsigned seed);
 // `seen` is for rays from the eye. Others, also those behind glass or a mirror,
 // take fewer steps, with the same mean and slightly more noise.

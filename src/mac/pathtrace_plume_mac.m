@@ -12,8 +12,7 @@
 enum { Clear, Predict, React, Diverge, Poisson, Project, Refine, Cluster, Prefix, Gather, Illuminate, Pipelines };
 enum { TickHz=BsPlumeTickHz, Sweeps=12, Anchors=BsPlumeAnchors, Period=48 };
 static id<MTLComputePipelineState> kernel[Pipelines];
-static id<MTLLibrary> g_fireLib;
-static BsMetalDigest g_fireDigest;
+static NSString *g_fireMsl;
 // Shared single-solve scratch textures (plumes integrate sequentially and finish
 // before the next slot begins; only single-plume ae36 retains spin..movingGas).
 static id<MTLTexture> g_advection, g_movingGas, g_spin, g_provisional, g_pressure[2], g_rhs;
@@ -116,8 +115,14 @@ void bs_fire_forget(void) {
     bs_aether_forget();
 }
 
-id<MTLLibrary> bs_plume_library(void) { return g_fireLib; }
-BsMetalDigest bs_plume_library_digest(void) { return g_fireDigest; }
+bool bs_plume_compile_pipelines(const char *kind, NSString *const *names, size_t count,
+                                id<MTLComputePipelineState> __strong *out, char *err, size_t cap) {
+    if (!g_fireMsl) {
+        g_fireMsl=[@[bs_fire_fluid(),@"#define AE_PREPASS 1",bs_trace_maps(),@"#undef AE_PREPASS",
+                     bs_fire_shading(),bs_aether_vol_msl()] componentsJoinedByString:@"\n"];
+    }
+    return bs_metal_compile_pipelines(g_fireMsl,kind,names,count,out,err,cap);
+}
 
 void bs_plume_capture_steam_scratch(id<MTLTexture> __strong out[6]) {
     out[0]=g_spin; out[1]=g_provisional;
@@ -129,21 +134,8 @@ bool bs_plume_ready(char *err,size_t cap) {
         @"empty_fire",@"predict_fire",@"react_fire",@"diverge_fire",@"poisson_fire",
         @"project_fire",@"refine_fire",@"cluster_fire",@"prefix_fire",@"gather_fire",@"illuminate_fire"
     };
-    if (kernel[Illuminate] && g_fireLib) return true;
-    id<MTLDevice> dev=bs_metal_device();
-    if (!dev) { bs_err_set(err,cap,"MTLCreateSystemDefaultDevice returned nil"); return false; }
-    double libMs=0.0;
-    if (!g_fireLib) {
-        NSString *text=[[bs_fire_fluid() stringByAppendingString:bs_fire_shading()] stringByAppendingString:bs_aether_vol_msl()];
-        const bool measure=getenv("BLOODSHOT_GPU_INFO")!=NULL;
-        const uint64_t t0=measure ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0u;
-        NSError *ne=nil;
-        g_fireLib=[dev newLibraryWithSource:text options:nil error:&ne];
-        if (!g_fireLib) { bs_err_set_ns(err,cap,"Scene3D fluid shader compile failed",ne); return false; }
-        if (measure) libMs=(double)(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)-t0)*1.0e-6;
-        g_fireDigest=bs_metal_library_digest(dev,nil,text);
-    }
-    return bs_metal_archive_library_pipelines(g_fireLib,g_fireDigest,"plume",names,Pipelines,libMs,kernel,err,cap);
+    if (kernel[Illuminate]) return true;
+    return bs_plume_compile_pipelines("plume",names,Pipelines,kernel,err,cap);
 }
 
 static bool image(id<MTLTexture> __strong *out,MTLSize n,MTLPixelFormat format) {
@@ -256,20 +248,28 @@ bool bs_plume_storage(BsPlumeSlot *sl,const BsFireBox *s,char *err,size_t cap) {
     return false;
 }
 
-static bool run(id<MTLCommandBuffer> cb,BsPlumeSlot *sl,int pass,const BsFireBox *s,
-                NSArray<id<MTLTexture>> *args,char *err,size_t cap) {
-    id<MTLComputeCommandEncoder> ce=bs_metal_compute(cb,"Scene3D fluid step",err,cap);
-    if (!ce) return false;
+static void run_enc(id<MTLComputeCommandEncoder> ce,BsPlumeSlot *sl,int pass,const BsFireBox *s,
+                    id<MTLTexture> __unsafe_unretained const *args,NSUInteger nargs) {
     [ce setComputePipelineState:kernel[pass]];
     if (pass!=Clear) [ce setBytes:s length:sizeof(*s) atIndex:0];
     if (pass>=Cluster) [ce setBuffer:sl->lights offset:0 atIndex:1];
-    for (NSUInteger j=0;j<args.count;++j)
+    for (NSUInteger j=0;j<nargs;++j)
         [ce setTexture:args[j] atIndex:j];
     MTLSize n=bs_plume_cell_count(s), group=MTLSizeMake(4,4,4);
     if (pass==Refine) n=MTLSizeMake(n.width*2,n.height*2,n.depth*2);
     if (pass==Prefix) n=group=MTLSizeMake(MIN((NSUInteger)256,kernel[Prefix].maxTotalThreadsPerThreadgroup),1,1);
     if (pass==Gather) n=MTLSizeMake((n.width+23)/24,(n.height+23)/24,(n.depth+23)/24);
     [ce dispatchThreads:n threadsPerThreadgroup:group];
+}
+
+static bool run(id<MTLCommandBuffer> cb,BsPlumeSlot *sl,int pass,const BsFireBox *s,
+                NSArray<id<MTLTexture>> *args,char *err,size_t cap) {
+    id<MTLComputeCommandEncoder> ce=bs_metal_compute(cb,"Scene3D fluid step",err,cap);
+    if (!ce) return false;
+    id<MTLTexture> __unsafe_unretained buf[16];
+    NSUInteger nargs=MIN(args.count,(NSUInteger)16);
+    for (NSUInteger j=0;j<nargs;++j) buf[j]=args[j];
+    run_enc(ce,sl,pass,s,buf,nargs);
     [ce endEncoding];
     return true;
 }
@@ -390,6 +390,11 @@ static bool advance(BsPlumeSlot *sl,BsFireBox box,int target,BsPlumePipe *pipe,c
         int stop=MIN(from+8,target);
         id<MTLCommandBuffer> cb=restoreCb ? restoreCb : [bs_metal_queue() commandBuffer];
         restoreCb=nil;
+        // Reuse one serial compute encoder across consecutive fluid steps and
+        // all Poisson sweeps (all 3D textures are MTLHazardTrackingModeTracked);
+        // close before Aether passes or checkpoint blits.
+        id<MTLComputeCommandEncoder> stepCe=nil;
+        const MTLSize cells=bs_plume_cell_count(&box), cellGroup=MTLSizeMake(4,4,4);
         for (int step=from+1;step<=stop;++step) {
             State *a=sl->state+((step-1)&1), *b=sl->state+(step&1);
             box.clock.x=step*box.grid.w;
@@ -398,6 +403,7 @@ static bool advance(BsPlumeSlot *sl,BsFireBox box,int target,BsPlumePipe *pipe,c
             bool hasSettle=!(sl->solverFlags & BsPlumeCoupled) && box.solver.z>0.f;
             bool hasVisc=!(sl->solverFlags & BsPlumeCoupled) && sl->viscosity>0.f;
             if ((sl->solverFlags & BsPlumeAetherSimMask) || hasMov || hasSettle || hasVisc) {
+                if (stepCe) { [stepCe endEncoding]; stepCe=nil; }
                 BsFireBox simBox = box;
                 if ((sl->solverFlags & BsPlumeSteamOnly) && simd_reduce_max(simBox.power.xyz) <= 0.f) {
                     simBox.power.xyz = simd_make_float3(1.f, 1.f, 1.f);
@@ -417,16 +423,31 @@ static bool advance(BsPlumeSlot *sl,BsFireBox box,int target,BsPlumePipe *pipe,c
                         .viscosity = hasVisc ? sl->viscosity : 0.f,
                     }, err, cap)) return false;
             } else {
-                if (!run(cb,sl,Predict,&box,@[a->flow,a->gas,g_advection,g_movingGas,g_spin,
-                                              a->restA,a->restB,b->restA,b->restB],err,cap) ||
-                    !run(cb,sl,React,&box,@[a->flow,a->gas,a->skin,g_advection,g_movingGas,g_spin,sl->shape,
-                                            g_provisional,b->gas,b->skin,a->ash,b->ash,g_pressure[1]],err,cap) ||
-                    !run(cb,sl,Diverge,&box,@[g_provisional,b->gas,sl->shape,g_rhs,g_pressure[0],g_pressure[1]],err,cap)) return false;
-                for (int p=0;p<Sweeps;++p)
-                    if (!run(cb,sl,Poisson,&box,@[g_pressure[p&1],g_rhs,sl->shape,g_pressure[1-(p&1)]],err,cap)) return false;
-                if (!run(cb,sl,Project,&box,@[g_provisional,g_pressure[Sweeps&1],sl->shape,b->flow],err,cap)) return false;
+                if (!stepCe) {
+                    stepCe=bs_metal_compute(cb,"Scene3D fluid step",err,cap);
+                    if (!stepCe) return false;
+                }
+                id<MTLTexture> __unsafe_unretained pred[]={a->flow,a->gas,g_advection,g_movingGas,g_spin,
+                                                           a->restA,a->restB,b->restA,b->restB};
+                id<MTLTexture> __unsafe_unretained react[]={a->flow,a->gas,a->skin,g_advection,g_movingGas,g_spin,sl->shape,
+                                                            g_provisional,b->gas,b->skin,a->ash,b->ash,g_pressure[1]};
+                id<MTLTexture> __unsafe_unretained div[]={g_provisional,b->gas,sl->shape,g_rhs,g_pressure[0],g_pressure[1]};
+                run_enc(stepCe,sl,Predict,&box,pred,9);
+                run_enc(stepCe,sl,React,&box,react,13);
+                run_enc(stepCe,sl,Diverge,&box,div,6);
+                [stepCe setComputePipelineState:kernel[Poisson]];
+                [stepCe setTexture:g_rhs atIndex:1];
+                [stepCe setTexture:sl->shape atIndex:2];
+                for (int p=0;p<Sweeps;++p) {
+                    [stepCe setTexture:g_pressure[p&1] atIndex:0];
+                    [stepCe setTexture:g_pressure[1-(p&1)] atIndex:3];
+                    [stepCe dispatchThreads:cells threadsPerThreadgroup:cellGroup];
+                }
+                id<MTLTexture> __unsafe_unretained proj[]={g_provisional,g_pressure[Sweeps&1],sl->shape,b->flow};
+                run_enc(stepCe,sl,Project,&box,proj,4);
             }
             if (!(step%Period) && allowCkpt) {
+                if (stepCe) { [stepCe endEncoding]; stepCe=nil; }
                 int j=(step/Period)%nAnchors;
                 if (!snapshot(cb,&box,b,sl->anchor+j,err,cap)) return false;
                 if (isFm && !bs_aether_fm_save(cb,(unsigned)j,step,false,err,cap)) return false;
@@ -434,6 +455,7 @@ static bool advance(BsPlumeSlot *sl,BsFireBox box,int target,BsPlumePipe *pipe,c
                 pipe->pendingAnchor[j]=step;
             }
         }
+        if (stepCe) [stepCe endEncoding];
         // Invalidate destinations before committing so a mid-buffer GPU error
         // cannot leave stale state or anchor ticks pointing at partial writes.
         sl->solved=-1;
@@ -519,17 +541,35 @@ bool bs_plume_expose(BsTrace *frame,BsPlumeSlot *sl,bool updateLeaves,id<MTLBuff
                     !run(cb,sl,Gather,&box,@[],err,cap)) goto fail;
             }
             if (sl->renderMode > 0) {
+                BsPlumeShadow shadow = {0};
+                bool needShadow = !coupled && (sl->renderMode == 1 || sl->renderMode == 2 ||
+                                               sl->renderMode == 4 || sl->renderMode == BS_PLUME_RENDER_NEUMANN_P1);
+                if (needShadow) {
+                    if (!bs_plume_shadow_tree(cb, frame, sl->lightIgnore, &shadow, err, cap)) goto fail;
+                    memcpy(shadow.lightObj, sl->lightObj, sizeof(shadow.lightObj));
+                }
                 if (!bs_aether_shade(cb, &(BsAetherShadeSpec){
                         .frame = frame, .box = &box, .au = &sl->aetherUni, .shape = sl->shape,
                         .bodyA = a->skin, .bodyB = b->skin, .volume = sl->volume, .scatter = sl->scatter,
-                        .lights = sl->lights, .halfIdx = t, .doLight = true,
+                        .lights = sl->lights, .shadow = needShadow ? &shadow : NULL, .halfIdx = t, .doLight = true,
                         .copyPrefilter = (sl->rest36[0] != nil),
                     }, err, cap)) goto fail;
                 if (steamOnly && (sl->renderMode == 2 || sl->renderMode == BS_PLUME_RENDER_NEUMANN_P1 || coupled)) {
                     if (!run(cb,sl,Prefix,&box,@[],err,cap) || !run(cb,sl,Gather,&box,@[],err,cap)) goto fail;
                 }
             } else {
-                if (!run(cb,sl,Illuminate,&box,@[a->gas,b->gas,a->skin,b->skin,sl->scatter,sl->volume],err,cap)) goto fail;
+                id<MTLComputeCommandEncoder> ce=bs_metal_compute(cb,"Scene3D fire illuminate",err,cap);
+                if (!ce) goto fail;
+                [ce setComputePipelineState:kernel[Illuminate]];
+                [ce setBytes:&box length:sizeof(box) atIndex:0];
+                [ce setBuffer:sl->lights offset:0 atIndex:1];
+                if (frame->objects) [ce setBuffer:frame->objects offset:0 atIndex:3];
+                bs_maps_bind(ce);
+                [ce setBytes:sl->lightObj length:sizeof(sl->lightObj) atIndex:7];
+                id<MTLTexture> __unsafe_unretained texs[6]={a->gas,b->gas,a->skin,b->skin,sl->scatter,sl->volume};
+                for (NSUInteger j=0;j<6;++j) [ce setTexture:texs[j] atIndex:j];
+                [ce dispatchThreads:bs_plume_cell_count(&box) threadsPerThreadgroup:MTLSizeMake(4,4,4)];
+                [ce endEncoding];
             }
         }
         if (t==0 && !impact && ends[0]==ends[1] && !logGpu) {
@@ -546,12 +586,14 @@ bool bs_plume_expose(BsTrace *frame,BsPlumeSlot *sl,bool updateLeaves,id<MTLBuff
     // Drain every committed buffer before returning so majBounds CPU readback
     // and published checkpoint ticks only observe completed GPU work.
     if (!pipe_drain(&pipe,err,cap)) goto fail;
+    bs_plume_shadow_commit();
     if (pipe.dirtySolved) sl->solved=pipe.curSolved;
     for (int j=0;j<Anchors;++j)
         if (pipe.pendingAnchor[j]>=0) sl->keyTick[j]=pipe.pendingAnchor[j];
     if (pipe.pendingHold>=0) sl->holdTick=pipe.pendingHold;
     return true;
 fail:
+    bs_plume_shadow_discard();
     (void)pipe_drain(&pipe,NULL,0u);
     sl->solved=-1;
     return false;

@@ -2,7 +2,7 @@
         // Refraction must keep the incident path's visibility, even on exit.
         uint reflection_mask=reflected_visibility(o);
         if (glass) {
-            if (o.finish.w==0 && o.media.w>0) {
+            if (has_thin_glass && o.finish.w==0 && o.media.w>0) {
                 float eta=1.f/effIor;
                 float ci=saturate(abs(dot(r.direction,n)));
                 DielectricBoundary b=dielectric_boundary(ci,eta);
@@ -21,8 +21,8 @@
 #else
                 if (inside<0 && surfDepth<4 && depth+1<limit && peak(r_slab)>1e-7f && (!has_cryo || !cold.lo.w)) {
 #endif
-                    float3 start=ray_origin(pos,surf.geometric);
-                    PathHit spec=first_hit(scene,objects,order,ray(start,refl,0.f,INFINITY),reflection_mask,time);
+                    float3 start=ray_origin_err(pos,surf.geometric,surf.err);
+                    PathHit spec=forward_first_hit(scene,objects,order,ray(start,refl,0.f,INFINITY),reflection_mask,time);
                     uint lampId=spec.instance_id;
                     float reach=lampId==~0u ? INFINITY : spec.distance;
                     float3 toward=refl, cover=1;
@@ -54,7 +54,7 @@
                         float3 reflW=weight*cover*(r_slab*transmittance(cam,start,toward,cam.air.w,airKey+1));
                         float smoke=1.f;
 #if !BS_SURFACE_ONLY
-                        if (has_thermal && !is_null_texture(hot)) smoke=thermal_shadow_all(bank,hot,cam,start,toward,INFINITY,time,vars.y,aether.excl,uint(aether.gndRad.w),aether.sunRad.w>0.5f);
+                        if (has_thermal && !is_null_texture(hot)) smoke=thermal_shadow_all(bank,hot,cam,start,toward,INFINITY,time,vars.y,aether.excl,uint(aether.gndRad.w),aether.sunRad.w>0.5f,aether.ext.look1.w);
 #endif
                         float3 flux=eval_mirror_sky(bank,objects,cam,env,cdf,toward,skipPhotonLamp,write_light_groups ? reflW*smoke : float3(0),lg);
 #if !BS_SURFACE_ONLY
@@ -77,7 +77,7 @@
                             float tr=transmittance(cam,start,toward,reach,airKey+1);
 #if !BS_SURFACE_ONLY
                             if (has_thermal && !is_null_texture(hot))
-                                tr*=thermal_shadow_all(bank,hot,cam,start,toward,reach,time,vars.y,aether.excl,uint(aether.gndRad.w),aether.sunRad.w>0.5f);
+                                tr*=thermal_shadow_all(bank,hot,cam,start,toward,reach,time,vars.y,aether.excl,uint(aether.gndRad.w),aether.sunRad.w>0.5f,aether.ext.look1.w);
 #endif
                             float3 mirror=weight*cover*(r_slab*tr)*flux;
                             if (!surfDepth && protect) glint+=mirror;
@@ -89,7 +89,7 @@
                 }
                 if (primary && !surfDepth && split_glass(cam) && splitCount<2u && o.closeY.w==0 && peak(r_slab)>1e-4f) {
                     splits[splitCount++]=PaneSplit{
-                        ray_origin(pos,surf.geometric), refl, weight*r_slab,
+                        ray_origin_err(pos,surf.geometric,surf.err), refl, weight*r_slab,
                         eyeChain ? apparent : (aired+hit.distance), false
                     };
                     r_slab=0;
@@ -123,7 +123,7 @@
                     last_gloss=float3(1.f);
                     last_pdf=0; last_dist=0;
                 }
-                r=ray(ray_origin(pos,transmit ? -surf.geometric : surf.geometric),out,0.f,INFINITY);
+                r=ray(ray_origin_err(pos,transmit ? -surf.geometric : surf.geometric,surf.err),out,0.f,INFINITY);
                 BS_PATH_CONTINUE;
             }
             bool split=has_dispersion && o.optic.z>0 && lambda==0;
@@ -150,7 +150,7 @@
                 trRough=max(trRough,sqrt(minAlpha));
             float3 out;
             bool isTir=false;
-            if (trRough>0.f) {
+            if (has_rough_glass && trRough>0.f) {
                 float alpha=max(1e-4f,trRough*trRough);
                 float2 a=float2(alpha);
                 float3 lv=axes_local(surf.frame,v);
@@ -203,11 +203,11 @@
 #else
                 bool tryGlassNee=inside<0 && surfDepth<4 && surfDepth+1<uint(cam.quality.y) && (!has_cryo || !cold.lo.w);
 #endif
-                if (tryGlassNee && planar_lights && !split_glass(cam) && !has_motion)
-                    tryGlassNee=glass_nee_may_hit(objects,uint(cam.limits.y),ray_origin(pos,surf.geometric),out);
+                if (tryGlassNee && planar_lights && !split_glass(cam))
+                    tryGlassNee=glass_nee_may_hit(objects,uint(cam.limits.y),ray_origin_err(pos,surf.geometric,surf.err),out);
                 if (tryGlassNee) {
-                    float3 start=ray_origin(pos,surf.geometric);
-                    PathHit spec=first_hit(scene,objects,order,ray(start,out,0.f,INFINITY),reflection_mask,time);
+                    float3 start=ray_origin_err(pos,surf.geometric,surf.err);
+                    PathHit spec=forward_first_hit(scene,objects,order,ray(start,out,0.f,INFINITY),reflection_mask,time);
                     uint lampId=spec.instance_id;
                     float reach=lampId==~0u ? INFINITY : spec.distance;
                     float3 toward=out, cover=1;
@@ -244,7 +244,7 @@
                         float3 reflW=weight*cover*(rho*transmittance(cam,start,toward,cam.air.w,airKey+1));
                         float smoke=1.f;
 #if !BS_SURFACE_ONLY
-                        if (has_thermal && !is_null_texture(hot)) smoke=thermal_shadow_all(bank,hot,cam,start,toward,INFINITY,time,vars.y,aether.excl,uint(aether.gndRad.w),aether.sunRad.w>0.5f);
+                        if (has_thermal && !is_null_texture(hot)) smoke=thermal_shadow_all(bank,hot,cam,start,toward,INFINITY,time,vars.y,aether.excl,uint(aether.gndRad.w),aether.sunRad.w>0.5f,aether.ext.look1.w);
 #endif
                         float3 flux=eval_mirror_sky(bank,objects,cam,env,cdf,toward,skipPhotonLamp,write_light_groups ? reflW*smoke : float3(0),lg);
 #if !BS_SURFACE_ONLY
@@ -268,7 +268,7 @@
                             float tr=transmittance(cam,start,toward,reach,airKey+1);
 #if !BS_SURFACE_ONLY
                             if (has_thermal && !is_null_texture(hot))
-                                tr*=thermal_shadow_all(bank,hot,cam,start,toward,reach,time,vars.y,aether.excl,uint(aether.gndRad.w),aether.sunRad.w>0.5f);
+                                tr*=thermal_shadow_all(bank,hot,cam,start,toward,reach,time,vars.y,aether.excl,uint(aether.gndRad.w),aether.sunRad.w>0.5f,aether.ext.look1.w);
 #endif
                             float3 mirror=weight*cover*(rho*tr)*flux;
                             if (!surfDepth && protect) glint+=mirror;
@@ -295,7 +295,7 @@
                 }
                 if (!sphereHit && eyeChain && surfDepth==1 && hitId==inside && media.n==1 && depth+2<limit) {
                     RearPath branch;
-                    ray bounce=ray(ray_origin(pos,surf.geometric),out,0.f,INFINITY);
+                    ray bounce=ray(ray_origin_err(pos,surf.geometric,surf.err),out,0.f,INFINITY);
                     if (rear_light(scene,order,objects,vertices,indices,bank,cam,hit.instance_id,
                                    bounce,reflection_mask,time,width,spread,branch)) {
                         float3 mirror=weight*rho*branch.flux;
@@ -346,12 +346,12 @@
                 last_gloss=float3(1.f);
                 if (split) lambda=0;
             }
-            if (trRough>0.f) {
+            if (has_rough_glass && trRough>0.f) {
                 float trAlpha=max(1e-4f,trRough*trRough);
                 spread=max(spread,trAlpha);
                 if (filterGlossy>0.f) minAlpha=filter_glossy_alpha(minAlpha,trAlpha,filterGlossy);
             }
-            r=ray(ray_origin(pos,dot(n,out)<0 ? -surf.geometric : surf.geometric),out,0.f,INFINITY);
+            r=ray(ray_origin_err(pos,dot(n,out)<0 ? -surf.geometric : surf.geometric,surf.err),out,0.f,INFINITY);
             // A transmitted connection remains a proposal in the launch
             // direction. TIR and sampled reflections are distinct paths.
             if (!studio_mis || o.finish.w!=-6 || dot(n,out)>=0) { last_pdf=0; last_dist=0; }
@@ -378,7 +378,7 @@
                 guide.specular=mix(F,cf+(1-cf)*F,m.coat);
             } else guide.specular=F;
         }
-        float3 origin=is_fiber(m) ? pos : ray_origin(pos,surf.geometric);
+        float3 origin=is_fiber(m) ? pos : ray_origin_err(pos,surf.geometric,surf.err);
         if (has_local_light && localLight.x>0 && !surfDepth && primary && !is_fiber(m) && any(m.kd>0)) {
             float2 u=nested(net.c,salt+0x7ebf5b1du,s).xy;
             float2 disk=polar(u.x)*sqrt(u.y);
@@ -412,7 +412,7 @@
                 }
                 weight*=gain/(1-spec);
                 pos=at.p;
-                origin=ray_origin(pos,at.facet);
+                origin=ray_origin_err(pos,at.facet,surf.err);
                 n=at.n;
                 v=n;
                 float3 tangent=basis_x(n);
@@ -452,7 +452,7 @@
 #if !BS_SURFACE_ONLY
             if ((has_thermal && !is_null_texture(hot)) || (has_cryo && cold.lo.w>0)) {
                 float3 toSun=normalize(-objects[uint(cam.tuning.w)-1].z.xyz);
-                if (has_thermal && !is_null_texture(hot)) smoke=thermal_shadow_all(bank,hot,cam,origin,toSun,1e5f,time,uniform01(airKey.x),aether.excl,uint(aether.gndRad.w),aether.sunRad.w>0.5f);
+                if (has_thermal && !is_null_texture(hot)) smoke=thermal_shadow_all(bank,hot,cam,origin,toSun,1e5f,time,uniform01(airKey.x),aether.excl,uint(aether.gndRad.w),aether.sunRad.w>0.5f,aether.ext.look1.w);
                 if (has_cryo) smoke*=exp(-cryo_tau(cold,origin,toSun,1e5f));
             }
 #endif
@@ -480,7 +480,7 @@
                 direct_light(scene,objects,bank,cam,env,cdf,origin,v,m,vars.xyz,last,time,
                              pixel,hash32(salt+s*2039u),airKey+3,reuse ? (aired+hit.distance) : 0.f,samples,guides,directGroup
 #if !BS_SURFACE_ONLY
-                             ,hot,cold,aether.excl,uint(aether.gndRad.w),aether.sunRad.w>0.5f
+                             ,hot,cold,aether.excl,uint(aether.gndRad.w),aether.sunRad.w>0.5f,aether.ext.look1.w
 #endif
                              );
             if (subject) {
@@ -510,15 +510,19 @@
                 }
             } else if (!((uint(aether.mode.y) & 32u) != 0u && aether.mode.x > 0.5f && int(aether.mode.x + 0.5f) != 2 &&
                          int(aether.mode.x + 0.5f) != 5)) {
-                float3 z=nested(net.c,salt+0x46d2fu,s).xyz;
                 uint fFlags = uint(aether.mode.y);
-                uint fStrata = (fFlags & 64u) != 0u ? 8u : (((fFlags & 2048u) != 0u && !surfDepth) ? 4u : 1u);
-                Response f=fire_incident(scene,objects,bank,cam,hot,cold,embers,origin,v,m,z,time,airKey+43,last,fStrata,aether.excl,uint(aether.gndRad.w),aether.sunRad.w>0.5f);
-                if (!surfDepth) {
-                    result.diffuse+=weight*f.diffuse*(1-water);
-                    result.glossy+=weight*f.gloss*(1-water);
-                } else add_light(result,weight*(1-water)*(f.diffuse+f.gloss),diffuse_part);
-                lg_add(lg,0u,weight*(1-water)*(f.diffuse+f.gloss));
+                float lScale = ((fFlags & 32u) == 0u) ? aether.ext.look4.y : 1.f;
+                if (lScale > 0.f) {
+                    float3 z=nested(net.c,salt+0x46d2fu,s).xyz;
+                    uint fStrata = (fFlags & 64u) != 0u ? 8u : (((fFlags & 2048u) != 0u && !surfDepth) ? 4u : 1u);
+                    Response f=fire_incident(scene,objects,bank,cam,hot,cold,embers,origin,v,m,z,time,airKey+43,last,fStrata,aether.excl,uint(aether.gndRad.w),aether.sunRad.w>0.5f,aether.ext.look1.w);
+                    if (lScale != 1.f) { f.diffuse *= lScale; f.gloss *= lScale; }
+                    if (!surfDepth) {
+                        result.diffuse+=weight*f.diffuse*(1-water);
+                        result.glossy+=weight*f.gloss*(1-water);
+                    } else add_light(result,weight*(1-water)*(f.diffuse+f.gloss),diffuse_part);
+                    lg_add(lg,0u,weight*(1-water)*(f.diffuse+f.gloss));
+                }
             }
         }
 #endif
@@ -546,7 +550,7 @@
         if (!is_fiber(m) && (dot(refN,l)<=0 || (m.through==0 && dot(m.facet,l)<=0)) && (m.through==0 || bs.z<m.ps+m.pc)) break;
         Response f=evaluate(m,v,l);
         last_pdf=f.pdf; last_dist=0;
-        if (has_light_tree) { last_lt_pos=origin; last_lt_n=light_tree_normal(m); }
+        if (has_light_tree || has_small_light_pick) { last_lt_pos=origin; last_lt_n=light_tree_normal(m); }
         if (last_pdf<1e-9f) break;
         if (probeW>0.f) f.diffuse*=1.f-probeW;
         float3 total=f.diffuse+f.gloss;

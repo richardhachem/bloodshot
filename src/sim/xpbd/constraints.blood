@@ -132,43 +132,50 @@ priv fn solve_xpbd_distance(mut w: XpbdWorld, h: f32, h2: f32) {
     for i in 0..n { project_xpbd_distance(mut w, n - 1 - i, inv_h, inv_h2, 1.0) }
 }
 
+/// Scalar `f32` inner loop (avoids cross-unit `V3` calls and 64-byte particle copies).
 @inline
 priv fn project_xpbd_distance(mut w: XpbdWorld, i: u64, inv_h: f32, inv_h2: f32, omega: f32) {
     let c = w.dists[i]
     if !c.active { return }
-    let ia = c.a.to_u64()
-    let ib = c.b.to_u64()
-    let pa = w.particles[ia]
-    let pb = w.particles[ib]
-    let w_sum = pa.inv_mass + pb.inv_mass
+    let (ia, ib) = (c.a.to_u64(), c.b.to_u64())
+    let (wa, wb) = (w.particles[ia].inv_mass, w.particles[ib].inv_mass)
+    let w_sum = wa + wb
     if !(w_sum > 0.0) { return }
-    let d = pb.pos.sub(pa.pos)
-    let len = d.length()
-    if !(len > 1.0e-8) || !std.f32.is_finite(len) { return }
+    let (pa, pb) = (w.particles[ia].pos, w.particles[ib].pos)
+    let (dx, dy, dz) = (pb.x - pa.x, pb.y - pa.y, pb.z - pa.z)
+    let inf = std.f32.INFINITY
+    let len = std.f32.sqrt(dx * dx + dy * dy + dz * dz)
+    if !(len > 1.0e-8 && len < inf) { return }
     let alpha_t = c.compliance * inv_h2
     let err_c = len - c.rest_len
     let lam = w.lambda_dist[i]
-    let n = d.mul(1.0 / len)
+    let inv_len = 1.0 / len
+    let (nx, ny, nz) = (dx * inv_len, dy * inv_len, dz * inv_len)
     let dlam = if c.damping > 0.0 && c.compliance > 0.0 {
         // Macklin, Müller & Chentanez 2016, Eq. 26: beta = damping / alpha => gamma = damping / h.
         let gamma = c.damping * inv_h
         let denom = (1.0 + gamma) * w_sum + alpha_t
-        if !(denom > 1.0e-20) || !std.f32.is_finite(denom) { return }
-        let d_rel = n.dot(pb.pos.sub(pb.prev).sub(pa.pos.sub(pa.prev)))
+        if !(denom > 1.0e-20 && denom < inf) { return }
+        let (qa, qb) = (w.particles[ia].prev, w.particles[ib].prev)
+        let d_rel = nx * ((pb.x - qb.x) - (pa.x - qa.x))
+            + ny * ((pb.y - qb.y) - (pa.y - qa.y))
+            + nz * ((pb.z - qb.z) - (pa.z - qa.z))
         -(err_c + alpha_t * lam + gamma * d_rel) / denom
     } else {
         let denom = w_sum + alpha_t
-        if !(denom > 1.0e-20) || !std.f32.is_finite(denom) { return }
+        if !(denom > 1.0e-20 && denom < inf) { return }
         -(err_c + alpha_t * lam) / denom
     }
-    if !std.f32.is_finite(dlam) { return }
+    if !(dlam > -inf && dlam < inf) { return }
     dlam *= omega
     w.lambda_dist[i] = lam + dlam
-    if pa.inv_mass > 0.0 {
-        w.particles[ia].pos = pa.pos.sub(n.mul(pa.inv_mass * dlam))
+    if wa > 0.0 {
+        let s = wa * dlam
+        w.particles[ia].pos = V3 { x: pa.x - nx * s, y: pa.y - ny * s, z: pa.z - nz * s }
     }
-    if pb.inv_mass > 0.0 {
-        w.particles[ib].pos = pb.pos.add(n.mul(pb.inv_mass * dlam))
+    if wb > 0.0 {
+        let s = wb * dlam
+        w.particles[ib].pos = V3 { x: pb.x + nx * s, y: pb.y + ny * s, z: pb.z + nz * s }
     }
 }
 
@@ -191,37 +198,38 @@ priv fn solve_xpbd_bend(mut w: XpbdWorld, h: f32, h2: f32, allow_plastic: bool) 
     for i in 0..n { project_xpbd_bend(mut w, n - 1 - i, step, false) }
 }
 
+/// Scalar `f32` inner loop (avoids cross-unit `V3` calls and 64-byte particle copies).
 priv fn project_xpbd_bend(mut w: XpbdWorld, i: u64, step: BendStep, allow_plastic: bool) {
     let b = w.bends[i]
     if !b.active { return }
-    let ia = b.a.to_u64()
-    let ib = b.b.to_u64()
-    let ic = b.c.to_u64()
-    let id = b.d.to_u64()
-    let pa = w.particles[ia]
-    let pb = w.particles[ib]
-    let pc = w.particles[ic]
-    let pd = w.particles[id]
-    let w_sum = pa.inv_mass + pb.inv_mass + pc.inv_mass + pd.inv_mass
+    let (ia, ib, ic, id) = (b.a.to_u64(), b.b.to_u64(), b.c.to_u64(), b.d.to_u64())
+    let (wa, wb) = (w.particles[ia].inv_mass, w.particles[ib].inv_mass)
+    let (wc, wd) = (w.particles[ic].inv_mass, w.particles[id].inv_mass)
+    let w_sum = wa + wb + wc + wd
     if !(w_sum > 0.0) && !(allow_plastic && b.creep > 0.0) { return }
 
-    let e = pb.pos.sub(pa.pos)
-    let e2 = e.dot(e)
-    if !(e2 > 1.0e-14) || !std.f32.is_finite(e2) { return }
+    let (pa, pb) = (w.particles[ia].pos, w.particles[ib].pos)
+    let (ex, ey, ez) = (pb.x - pa.x, pb.y - pa.y, pb.z - pa.z)
+    let inf = std.f32.INFINITY
+    let e2 = ex * ex + ey * ey + ez * ez
+    if !(e2 > 1.0e-14 && e2 < inf) { return }
     let e_len = std.f32.sqrt(e2)
-    let ec = pc.pos.sub(pa.pos)
-    let ed = pd.pos.sub(pa.pos)
-    let n0 = e.cross(ec)
-    let n1 = ed.cross(e)
-    let l0 = n0.length()
-    let l1 = n1.length()
+    let (pc, pd) = (w.particles[ic].pos, w.particles[id].pos)
+    let (ecx, ecy, ecz) = (pc.x - pa.x, pc.y - pa.y, pc.z - pa.z)
+    let (edx, edy, edz) = (pd.x - pa.x, pd.y - pa.y, pd.z - pa.z)
+    let (n0x, n0y, n0z) = (ey * ecz - ez * ecy, ez * ecx - ex * ecz, ex * ecy - ey * ecx)
+    let (n1x, n1y, n1z) = (edy * ez - edz * ey, edz * ex - edx * ez, edx * ey - edy * ex)
+    let l0 = std.f32.sqrt(n0x * n0x + n0y * n0y + n0z * n0z)
+    let l1 = std.f32.sqrt(n1x * n1x + n1y * n1y + n1z * n1z)
     if !(l0 > 1.0e-10) || !(l1 > 1.0e-10) { return }
 
-    let u0 = n0.mul(1.0 / l0)
-    let u1 = n1.mul(1.0 / l1)
-    let e_hat = e.mul(1.0 / e_len)
-    let phi = std.f32.atan2(u1.cross(u0).dot(e_hat), u0.dot(u1))
-    if !std.f32.is_finite(phi) { return }
+    let (il0, il1, ile) = (1.0 / l0, 1.0 / l1, 1.0 / e_len)
+    let (u0x, u0y, u0z) = (n0x * il0, n0y * il0, n0z * il0)
+    let (u1x, u1y, u1z) = (n1x * il1, n1y * il1, n1z * il1)
+    let (ehx, ehy, ehz) = (ex * ile, ey * ile, ez * ile)
+    let sin_p = (u1y * u0z - u1z * u0y) * ehx + (u1z * u0x - u1x * u0z) * ehy + (u1x * u0y - u1y * u0x) * ehz
+    let phi = std.f32.atan2(sin_p, u0x * u1x + u0y * u1y + u0z * u1z)
+    if !(phi > -inf && phi < inf) { return }
 
     let rest = b.rest_angle
     let diff = wrap_angle_pi(phi - rest)
@@ -256,19 +264,25 @@ priv fn project_xpbd_bend(mut w: XpbdWorld, i: u64, step: BendStep, allow_plasti
     let l0_safe = if l0 < min_l { min_l } else { l0 }
     let l1_safe = if l1 < min_l { min_l } else { l1 }
 
-    let gc = u0.mul(e_len / l0_safe)
-    let gd = u1.mul(e_len / l1_safe)
-    let t0 = ec.dot(e) / e2
-    let t1 = ed.dot(e) / e2
-    let ga = gc.mul(-(1.0 - t0)).sub(gd.mul(1.0 - t1))
-    let gb = gc.mul(-t0).sub(gd.mul(t1))
+    let (sc0, sc1) = (e_len / l0_safe, e_len / l1_safe)
+    let (gcx, gcy, gcz) = (u0x * sc0, u0y * sc0, u0z * sc0)
+    let (gdx, gdy, gdz) = (u1x * sc1, u1y * sc1, u1z * sc1)
+    let t0 = (ecx * ex + ecy * ey + ecz * ez) / e2
+    let t1 = (edx * ex + edy * ey + edz * ez) / e2
+    let (mt0, mt1) = (-(1.0 - t0), 1.0 - t1)
+    let (gax, gay, gaz) = (gcx * mt0 - gdx * mt1, gcy * mt0 - gdy * mt1, gcz * mt0 - gdz * mt1)
+    let (gbx, gby, gbz) = (gcx * (-t0) - gdx * t1, gcy * (-t0) - gdy * t1, gcz * (-t0) - gdz * t1)
 
-    let w_grad = pa.inv_mass * ga.dot(ga) + pb.inv_mass * gb.dot(gb) +
-                 pc.inv_mass * gc.dot(gc) + pd.inv_mass * gd.dot(gd)
+    let w_grad = wa * (gax * gax + gay * gay + gaz * gaz) + wb * (gbx * gbx + gby * gby + gbz * gbz) +
+                 wc * (gcx * gcx + gcy * gcy + gcz * gcz) + wd * (gdx * gdx + gdy * gdy + gdz * gdz)
     let alpha_t = b.compliance * step.inv_h2
     let d_rel = if has_damp || has_hyst {
-        ga.dot(pa.pos.sub(pa.prev)) + gb.dot(pb.pos.sub(pb.prev)) +
-        gc.dot(pc.pos.sub(pc.prev)) + gd.dot(pd.pos.sub(pd.prev))
+        let (qa, qb) = (w.particles[ia].prev, w.particles[ib].prev)
+        let (qc, qd) = (w.particles[ic].prev, w.particles[id].prev)
+        (gax * (pa.x - qa.x) + gay * (pa.y - qa.y) + gaz * (pa.z - qa.z)) +
+        (gbx * (pb.x - qb.x) + gby * (pb.y - qb.y) + gbz * (pb.z - qb.z)) +
+        (gcx * (pc.x - qc.x) + gcy * (pc.y - qc.y) + gcz * (pc.z - qc.z)) +
+        (gdx * (pd.x - qd.x) + gdy * (pd.y - qd.y) + gdz * (pd.z - qd.z))
     } else {
         0.0
     }
@@ -277,20 +291,20 @@ priv fn project_xpbd_bend(mut w: XpbdWorld, i: u64, step: BendStep, allow_plasti
     if has_damp {
         let gamma = b.damping * step.inv_h
         let denom = (1.0 + gamma) * w_grad + alpha_t
-        if denom > 1.0e-20 && std.f32.is_finite(denom) {
+        if denom > 1.0e-20 && denom < inf {
             let lam = w.lambda_bend[i]
             let raw = -(diff + alpha_t * lam + gamma * d_rel) / denom
-            if std.f32.is_finite(raw) {
+            if raw > -inf && raw < inf {
                 dlam = raw * sliver_w
                 w.lambda_bend[i] = lam + dlam
             }
         }
     } else {
         let denom = w_grad + alpha_t
-        if !(denom > 1.0e-20) || !std.f32.is_finite(denom) { return }
+        if !(denom > 1.0e-20 && denom < inf) { return }
         let lam = w.lambda_bend[i]
         let raw = -(diff + alpha_t * lam) / denom
-        if !std.f32.is_finite(raw) { return }
+        if !(raw > -inf && raw < inf) { return }
         dlam = if sliver_w < 1.0 { raw * sliver_w } else { raw }
         w.lambda_bend[i] = lam + dlam
     }
@@ -298,23 +312,24 @@ priv fn project_xpbd_bend(mut w: XpbdWorld, i: u64, step: BendStep, allow_plasti
     // Box-clamped dry-friction hinge multiplier |lambda_f| <= T_c * h^2 opposing
     // substep dihedral motion; stops small-amplitude ringing dead in finite time.
     let dlam_total = dlam
-    if has_hyst && w_grad > 1.0e-20 && std.f32.is_finite(w_grad) {
+    if has_hyst && w_grad > 1.0e-20 && w_grad < inf {
         let d_after = d_rel + w_grad * dlam
         let lam_max = b.hysteresis * step.h2
         let lam_f = w.lambda_bend_f[i]
-        let lam_f_new = clamp_f32(lam_f - d_after / w_grad, -lam_max, lam_max)
+        let cand = lam_f - d_after / w_grad
+        let lam_f_new = if cand < -lam_max { -lam_max } else if cand > lam_max { lam_max } else { cand }
         let dlam_f = (lam_f_new - lam_f) * sliver_w
-        if std.f32.is_finite(dlam_f) {
+        if dlam_f > -inf && dlam_f < inf {
             w.lambda_bend_f[i] = lam_f + dlam_f
             dlam_total += dlam_f
         }
     }
 
     if dlam_total == 0.0 && (has_damp || has_hyst) { return }
-    if pa.inv_mass > 0.0 { w.particles[ia].pos = pa.pos.add(ga.mul(pa.inv_mass * dlam_total)) }
-    if pb.inv_mass > 0.0 { w.particles[ib].pos = pb.pos.add(gb.mul(pb.inv_mass * dlam_total)) }
-    if pc.inv_mass > 0.0 { w.particles[ic].pos = pc.pos.add(gc.mul(pc.inv_mass * dlam_total)) }
-    if pd.inv_mass > 0.0 { w.particles[id].pos = pd.pos.add(gd.mul(pd.inv_mass * dlam_total)) }
+    if wa > 0.0 { let s = wa * dlam_total; w.particles[ia].pos = V3 { x: pa.x + gax * s, y: pa.y + gay * s, z: pa.z + gaz * s } }
+    if wb > 0.0 { let s = wb * dlam_total; w.particles[ib].pos = V3 { x: pb.x + gbx * s, y: pb.y + gby * s, z: pb.z + gbz * s } }
+    if wc > 0.0 { let s = wc * dlam_total; w.particles[ic].pos = V3 { x: pc.x + gcx * s, y: pc.y + gcy * s, z: pc.z + gcz * s } }
+    if wd > 0.0 { let s = wd * dlam_total; w.particles[id].pos = V3 { x: pd.x + gdx * s, y: pd.y + gdy * s, z: pd.z + gdz * s } }
 }
 
 /// Inversion-safe tetrahedral hydrostatic (signed-volume) and optional
@@ -473,194 +488,4 @@ priv fn solve_xpbd_rods(mut w: XpbdWorld, h2: f32) {
         w.rod_segs[k0].twist = t0
         w.rod_segs[k1].twist = t1
     }
-}
-
-@inline
-priv fn xpbd_tri_has_vertex(t: XpbdTri, v: u32) -> bool {
-    t.a == v || t.b == v || t.c == v
-}
-
-@inline
-priv fn xpbd_tri_has_edge(t: XpbdTri, u: u32, v: u32) -> bool {
-    xpbd_tri_has_vertex(t, u) && xpbd_tri_has_vertex(t, v)
-}
-
-@inline
-priv fn xpbd_tri_replace_vertex(t: XpbdTri, old_v: u32, new_v: u32) -> XpbdTri {
-    XpbdTri {
-        a: if t.a == old_v { new_v } else { t.a },
-        b: if t.b == old_v { new_v } else { t.b },
-        c: if t.c == old_v { new_v } else { t.c },
-        body: t.body,
-        aero: t.aero,
-    }
-}
-
-/// Try splitting unpinned vertex `v` along the plane perpendicular to `u - v`.
-/// Returns `true` when incident triangles partition into two non-empty sides.
-priv fn XpbdWorld.try_split_vertex(mut w: XpbdWorld, v: u32, u: u32) -> bool {
-    let pv = w.particles[v.to_u64()]
-    if !(pv.inv_mass > 0.0) { return false }
-    let pu = w.particles[u.to_u64()]
-    let dir = vector_unit_or(pu.pos.sub(pv.pos), v3(0.0, 0.0, 0.0))
-    if !(dir.dot(dir) > 0.5) { return false }
-
-    let pos_tris: Vec<u64> = []
-    let neg_tris: Vec<u64> = []
-    for ti in 0..w.tris.len() {
-        let tr = w.tris[ti]
-        if tr.body != pv.body || !xpbd_tri_has_vertex(tr, v) { continue }
-        let (o0, o1) = if tr.a == v { (tr.b, tr.c) }
-            else if tr.b == v { (tr.c, tr.a) }
-            else { (tr.a, tr.b) }
-        let mid = w.particles[o0.to_u64()].pos.add(w.particles[o1.to_u64()].pos).mul(0.5)
-        if mid.sub(pv.pos).dot(dir) > 0.0 {
-            pos_tris.push(ti)
-        } else {
-            neg_tris.push(ti)
-        }
-    }
-    if pos_tris.is_empty() || neg_tris.is_empty() { return false }
-
-    // Clone vertex `v` with conserved total mass (each half gets 2 * inv_mass).
-    let v_new = w.particles.len().to_u32()
-    let half_inv = pv.inv_mass * 2.0
-    let half_rest = pv.rest_inv_mass * 2.0
-    w.particles[v.to_u64()].inv_mass = half_inv
-    w.particles[v.to_u64()].rest_inv_mass = half_rest
-    w.particles.push(XpbdParticle {
-        pos: pv.pos, prev: pv.prev, vel: pv.vel, uv: pv.uv,
-        inv_mass: half_inv, rest_inv_mass: half_rest,
-        radius: pv.radius, friction: pv.friction, body: pv.body,
-    })
-
-    for k in 0..pos_tris.len() {
-        let ti = pos_tris[k]
-        w.tris[ti] = xpbd_tri_replace_vertex(w.tris[ti], v, v_new)
-    }
-    record_split_tear_edges(mut w, pos_tris.view_of(), neg_tris.view_of(), v, v_new)
-
-    // Rewire or duplicate distance constraints incident to `v`.
-    let nd = w.dists.len()
-    for di in 0..nd {
-        let dc = w.dists[di]
-        if !dc.active || (dc.a != v && dc.b != v) { continue }
-        let other = if dc.a == v { dc.b } else { dc.a }
-        let in_pos = for k in 0..pos_tris.len() {
-            if xpbd_tri_has_edge(w.tris[pos_tris[k]], v_new, other) { break true }
-        } else { false }
-        let in_neg = for k in 0..neg_tris.len() {
-            if xpbd_tri_has_edge(w.tris[neg_tris[k]], v, other) { break true }
-        } else { false }
-        if in_pos && in_neg {
-            w.dists.push(XpbdDist {
-                a: v_new, b: other, rest_len: dc.rest_len,
-                compliance: dc.compliance, damping: dc.damping,
-                tear_strain: dc.tear_strain, active: true,
-            })
-        } else if in_pos {
-            if dc.a == v { w.dists[di].a = v_new } else { w.dists[di].b = v_new }
-        } else if !in_neg {
-            w.dists[di].active = false
-        }
-    }
-
-    // Rewire or deactivate dihedral bend constraints touching `v`.
-    for bi in 0..w.bends.len() {
-        let bc = w.bends[bi]
-        if !bc.active { continue }
-        if bc.a != v && bc.b != v && bc.c != v && bc.d != v { continue }
-        let t0_pos = w.tri_side_matches(pos_tris.view_of(), v, v_new, bc.a, bc.b, bc.c)
-        let t0_neg = w.tri_side_matches(neg_tris.view_of(), v, v, bc.a, bc.b, bc.c)
-        let t1_pos = w.tri_side_matches(pos_tris.view_of(), v, v_new, bc.b, bc.a, bc.d)
-        let t1_neg = w.tri_side_matches(neg_tris.view_of(), v, v, bc.b, bc.a, bc.d)
-        if bc.a == v || bc.b == v {
-            if t0_pos && t1_pos {
-                if bc.a == v { w.bends[bi].a = v_new } else { w.bends[bi].b = v_new }
-            } else if !(t0_neg && t1_neg) {
-                w.bends[bi].active = false
-            }
-        } else if bc.c == v {
-            if t0_pos { w.bends[bi].c = v_new }
-            else if !t0_neg { w.bends[bi].active = false }
-        } else if bc.d == v {
-            if t1_pos { w.bends[bi].d = v_new }
-            else if !t1_neg { w.bends[bi].active = false }
-        }
-    }
-
-    w.topo_dirty = true
-    w.lra_dirty = true
-    true
-}
-
-priv fn XpbdWorld.tri_side_matches(
-    w: XpbdWorld, list: [u64], old_v: u32, rep_v: u32, x: u32, y: u32, z: u32,
-) -> bool {
-    let rx = if x == old_v { rep_v } else { x }
-    let ry = if y == old_v { rep_v } else { y }
-    let rz = if z == old_v { rep_v } else { z }
-    for k in 0..list.len() {
-        let tr = w.tris[list[k]]
-        if xpbd_tri_has_vertex(tr, rx) && xpbd_tri_has_vertex(tr, ry) && xpbd_tri_has_vertex(tr, rz) { return true }
-    }
-    false
-}
-
-/// Deterministically tear over-stressed cloth edges (highest strain first,
-/// tie-broken by lowest constraint index), up to `cfg.max_tears_per_step`.
-/// Each over-stressed edge is handled at most once per step so newly split
-/// seams relax on the following step instead of re-splitting in place.
-priv fn apply_xpbd_tearing(mut w: XpbdWorld) -> u32 {
-    let budget = w.cfg.max_tears_per_step
-    if budget == 0 { return 0 }
-    let cands: Vec<(f32, u64)> = []
-    for i in 0..w.dists.len() {
-        let dc = w.dists[i]
-        if !dc.active || !(dc.tear_strain > 0.0) || !(dc.rest_len > 1.0e-8) { continue }
-        let len = w.particles[dc.b.to_u64()].pos.distance(w.particles[dc.a.to_u64()].pos)
-        if !std.f32.is_finite(len) { continue }
-        let excess = (len - dc.rest_len) / dc.rest_len - dc.tear_strain
-        if excess > 0.0 { cands.push((excess, i)) }
-    }
-    if cands.is_empty() { return 0 }
-    // Deterministic insertion sort by descending excess, ascending index.
-    let k: u64 = 1
-    while k < cands.len() {
-        let cur = cands[k]
-        let j = k
-        while j > 0 {
-            let prev = cands[j - 1]
-            let before = cur.0 > prev.0 || (cur.0 == prev.0 && cur.1 < prev.1)
-            if !before { break }
-            cands[j] = prev
-            j -= 1
-        }
-        cands[j] = cur
-        k += 1
-    }
-
-    let split_verts = Set.new<u32>()
-    let tears: u32 = 0
-    for ci in 0..cands.len() {
-        if tears >= budget { break }
-        let idx = cands[ci].1
-        let dc = w.dists[idx]
-        if !dc.active { continue }
-        if split_verts.contains(dc.a) || split_verts.contains(dc.b) { continue }
-        let (first, second) = if dc.a <= dc.b { (dc.a, dc.b) } else { (dc.b, dc.a) }
-        let did_split = if w.try_split_vertex(first, second) {
-            let _ = split_verts.insert(first)
-            true
-        } else if w.try_split_vertex(second, first) {
-            let _ = split_verts.insert(second)
-            true
-        } else {
-            false
-        }
-        if !did_split { continue }
-        tears += 1
-        w.tear_count += 1
-    }
-    tears
 }

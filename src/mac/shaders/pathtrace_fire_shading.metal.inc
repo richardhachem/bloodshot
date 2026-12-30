@@ -385,9 +385,28 @@ float vent_t(Grid image,constant FireBox &s,float3 uv,float3 d) {
     }
     return exp(-depth*stop);
 }
+// Directional shaping factor shared by illuminate_fire (SingleScatter),
+// ae_direct_l01 (MipCone/MipSH/Hybrid residual), and ae_r5_init (NeumannP1).
+// `outgoing` is unit-length from the lamp toward the receiving smoke voxel.
+inline float plume_lamp_beam(FireLight q,device const Object &o,float3 outgoing,
+                             device const MapBank &bank) {
+    float area=q.center.w;
+    float mu=dot(q.axis.xyz,outgoing);
+    if (area<0.f) {
+        float beam=q.axis.w<0.f ? 1.f : smoothstep(q.axis.w,q.flux.w,mu);
+        if (beam>0.f && o.lamp.y>0.f) beam*=point_ies_gain(o,outgoing,bank);
+        return beam;
+    }
+    if (o.finish.w==5.f) return spot_beam_gain(o,outgoing,bank)*max(mu,0.f);
+    if (o.finish.w==4.f) return 1.f; // spherical star emitter
+    return q.axis.w<-1.5f ? max(mu,0.f) : abs(mu);
+}
+
 // A changing blue discharge can cross a steady white practical in one
 // exposure. Both illuminate the smoke, as do the finite lobes of the fire.
 kernel void illuminate_fire(constant FireBox &s [[buffer(0)]],device const CoalLight *lights [[buffer(1)]],
+                            device const Object *obj [[buffer(3)]],device const MapBank &bank [[buffer(6)]],
+                            constant uint *lightObj [[buffer(7)]],
                             Grid gas0 [[texture(0)]],Grid gas1 [[texture(1)]],Grid body0 [[texture(2)]],
                             Grid body1 [[texture(3)]],Output glow [[texture(4)]],Grid image [[texture(5)]],
                             uint3 i [[thread_position_in_grid]]) {
@@ -405,26 +424,37 @@ kernel void illuminate_fire(constant FireBox &s [[buffer(0)]],device const CoalL
             if (!q.center.w) break;
             float3 d=q.center.xyz-p;
             float area=q.center.w;
-            float mu=-dot(q.axis.xyz,d)*rsqrt(max(dot(d,d),1e-9f));
-            float beam=q.axis.w<0 ? 1.f : smoothstep(q.axis.w,q.flux.w,mu);
-            if (area>0 && (q.axis.w>=0 || q.axis.w<-1.5f)) beam*=max(mu,0.f);
+            float3 outgoing=-d*rsqrt(max(dot(d,d),1e-9f));
+            float beam=plume_lamp_beam(q,obj[lightObj[j]],outgoing,bank);
             if (beam>0) {
                 float vis=s.streams.w>0 ? vent_t(image,s,uv,d) : smoke_t(gas1,s,uv,d);
+                float kScat=mix(.0194f,.0337f,s.span.w);
+                if (s.ext.look2.z>0.f && vis>0.f) {
+                    float bw=.5f*clamp(12.566371f*kScat,0.f,.99f);
+                    float v1=sqrt(vis),v2=sqrt(v1),v3=sqrt(v2);
+                    vis+=min(s.ext.look2.z,2.f)*(bw*v1+(bw*bw)*v2+(bw*bw*bw)*v3);
+                }
                 float gain=area<0 ? beam/(dot(d,d)-area) : area*beam/(dot(d,d)+area);
-                light+=q.flux.xyz*gain*vis*mix(.0194f,.0337f,s.span.w);
+                light+=q.flux.xyz*gain*vis*kScat;
             }
         }
-        uint3 size=uint3(s.grid.xyz)/4,tiles=smoke_tiles(size);
-        uint begin=size.x*size.y*size.z;
-        float3 fill=0;
-        for (uint j=0;j<tiles.x*tiles.y*tiles.z;++j) {
-            CoalLight src=lights[begin+j];
-            if (src.power.w<1e-7f) continue;
-            float3 d=src.center.xyz-p;
-            float vis=smoke_t(gas1,s,uv,d);
-            fill+=src.power.xyz*(vis/(dot(d,d)+src.center.w+.0051f));
+        float fsScale=s.ext.look3.w;
+        if (fsScale>0.f) {
+            uint3 size=uint3(s.grid.xyz)/4,tiles=smoke_tiles(size);
+            uint begin=size.x*size.y*size.z;
+            float fsTight=s.ext.look4.x;
+            float3 fill=0;
+            for (uint j=0;j<tiles.x*tiles.y*tiles.z;++j) {
+                CoalLight src=lights[begin+j];
+                if (src.power.w<1e-7f) continue;
+                float3 d=src.center.xyz-p;
+                float vis=smoke_t(gas1,s,uv,d);
+                if (fsTight!=1.f) vis=powr(max(vis,0.f),fsTight);
+                fill+=src.power.xyz*(vis/(dot(d,d)+src.center.w+.0051f));
+            }
+            if (fsScale!=1.f) fill*=fsScale;
+            light+=fill*(mix(.109f,.035f,s.span.w)/12.566371f);
         }
-        light+=fill*(mix(.109f,.035f,s.span.w)/12.566371f);
         // Pale ash scatters a larger fraction of incident light than
         // black soot. Keep it out of the emissive importance table.
         float3 tint=s.streams.w>0 ? float3(.96f,.97f,.98f) : float3(.77f,.85f,.93f);

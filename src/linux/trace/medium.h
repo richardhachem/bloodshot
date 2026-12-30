@@ -4,6 +4,18 @@
 #pragma once
 #include "mat_ext.h"
 
+typedef struct PtMediums {
+  BsMedium3D *recs;
+  uint32_t count;
+  bool active, lit, bound;
+  uint64_t version;
+} PtMediums;
+
+static inline const BsMedium3D *pt_mediums_recs(const PtMediums *m, uint32_t *count) {
+  if (count) *count = m ? m->count : 0u;
+  return m ? m->recs : NULL;
+}
+
 typedef struct PtNullVol {
   V bmin, bmax;
   uint32_t inst, prio;
@@ -38,6 +50,9 @@ void pt_null_medium_shadow_solid(const World *w, V p, V d, float start, float en
 bool pt_null_medium_front(const World *w, Hit h, V dir, float time);
 Ray pt_cross_null_medium(const World *w, Hit h, Ray r, uint32_t mask, float time,
                          PtMediumStack *media, const Material **inside);
+void pt_cross_null_medium_shadow(const World *w, uint32_t hit_id, bool enter,
+                                 V p, V d, float t_prev, float t_next,
+                                 float time, unsigned ignore, PtMediumStack *media);
 V pt_analytic_null_tau(const World *w, V p, V d, float t0, float t1,
                        float time, uint32_t step, uint32_t seed);
 V pt_shadow_segment_tau(const World *w, const Object *o, V p, V d, float t0, float t1,

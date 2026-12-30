@@ -17,56 +17,170 @@ static inline float noise_row(unsigned x, unsigned hy) {
 static float noise(unsigned x, unsigned y, unsigned seed) {
   return noise_row(x, hash32(y + seed));
 }
-static float qnoise(float u, float v, unsigned seed) {
-  float fi = floorf(u), fj = floorf(v);
-  float fx = u - fi, fy = v - fj;
+// Frame-constant parameters and branchless 4-wide evaluator for 35mm RGB grain.
+// Preserves exact IEEE-754 evaluation order while hoisting frame/row terms,
+// avoiding floorf/sqrtf libm calls, and evaluating 4 channels in parallel.
+typedef int I4 __attribute__((ext_vector_type(4)));
+typedef unsigned U4 __attribute__((ext_vector_type(4)));
+typedef struct {
+  Pixel sx, sy;
+  U4 s0, s1;
+  float gs, chroma, wr, wg, wb;
+} GrainRgbSpec;
+typedef struct {
+  Pixel y1x, y1y, y2x, y2y;
+} GrainRgbRow;
+static inline U4 hash32_4(U4 x) {
+  x ^= x >> 16u;
+  x *= 0x7feb352du;
+  x ^= x >> 15u;
+  x *= 0x846ca68bu;
+  return x ^ (x >> 16u);
+}
+static inline float qnoise1(float u, float v, unsigned seed) {
+  // w, h <= 16384 and gs >= 0.75 keep |u|, |v| < 30000 < 2^23, matching floorf.
+  int ii = (int)u, jj = (int)v;
+  ii -= (float)ii > u;
+  jj -= (float)jj > v;
+  float fx = u - (float)ii, fy = v - (float)jj;
   fx = fx * fx * fx * (fx * (fx * 6.f - 15.f) + 10.f);
   fy = fy * fy * fy * (fy * (fy * 6.f - 15.f) + 10.f);
-  unsigned i = (unsigned)((int)fi + 1048576), j = (unsigned)((int)fj + 1048576);
+  unsigned i = (unsigned)(ii + 1048576), j = (unsigned)(jj + 1048576);
   unsigned hy0 = hash32(j + seed), hy1 = hash32(j + 1u + seed);
-  float a = (float)(hash32(i + hy0) >> 8) * (1.f - fx) + (float)(hash32(i + 1u + hy0) >> 8) * fx;
-  float b = (float)(hash32(i + hy1) >> 8) * (1.f - fx) + (float)(hash32(i + 1u + hy1) >> 8) * fx;
-  float vx = 1.f - 2.f * fx * (1.f - fx), vy = 1.f - 2.f * fy * (1.f - fy);
-  return ((a * (1.f - fy) + b * fy) * (1.f / 16777216.f) - .5f) / sqrtf(vx * vy);
+  float omx = 1.f - fx, omy = 1.f - fy;
+  float a = (float)(hash32(i + hy0) >> 8) * omx + (float)(hash32(i + 1u + hy0) >> 8) * fx;
+  float b = (float)(hash32(i + hy1) >> 8) * omx + (float)(hash32(i + 1u + hy1) >> 8) * fx;
+  float vx = 1.f - 2.f * fx * omx, vy = 1.f - 2.f * fy * omy;
+  return ((a * omy + b * fy) * (1.f / 16777216.f) - .5f) / __builtin_elementwise_sqrt(vx * vy);
 }
-static float cloud(float px, float py, unsigned seed) {
-  float sx = noise(17u, 53u, seed) * 256.f, sy = noise(97u, 131u, seed) * 256.f;
-  float q1x = .9238795f * px + .3826834f * py + sx;
-  float q1y = -.3826834f * px + .9238795f * py + sy;
-  float q2x = (.7986355f * px - .6018150f * py) * .52f + sy + 31.7f;
-  float q2y = (.6018150f * px + .7986355f * py) * .52f + sx + 19.3f;
-  return (qnoise(q1x, q1y, seed) + .55f * qnoise(q2x, q2y, seed ^ 0x9e3779b9u)) * 1.3077f;
+static inline Pixel qnoise4(Pixel u, Pixel v, U4 seed) {
+  I4 ii = __builtin_convertvector(u, I4), jj = __builtin_convertvector(v, I4);
+  ii += __builtin_convertvector(ii, Pixel) > u; // ext_vector_type compare yields -1/0
+  jj += __builtin_convertvector(jj, Pixel) > v;
+  Pixel fx = u - __builtin_convertvector(ii, Pixel);
+  Pixel fy = v - __builtin_convertvector(jj, Pixel);
+  fx = fx * fx * fx * (fx * (fx * 6.f - 15.f) + 10.f);
+  fy = fy * fy * fy * (fy * (fy * 6.f - 15.f) + 10.f);
+  U4 i = __builtin_convertvector(ii + 1048576, U4);
+  U4 j = __builtin_convertvector(jj + 1048576, U4);
+  U4 hy0 = hash32_4(j + seed), hy1 = hash32_4(j + 1u + seed);
+  Pixel c00 = __builtin_convertvector(__builtin_convertvector(hash32_4(i + hy0) >> 8u, I4), Pixel);
+  Pixel c10 = __builtin_convertvector(__builtin_convertvector(hash32_4(i + 1u + hy0) >> 8u, I4), Pixel);
+  Pixel c01 = __builtin_convertvector(__builtin_convertvector(hash32_4(i + hy1) >> 8u, I4), Pixel);
+  Pixel c11 = __builtin_convertvector(__builtin_convertvector(hash32_4(i + 1u + hy1) >> 8u, I4), Pixel);
+  Pixel omx = 1.f - fx, omy = 1.f - fy;
+  Pixel a = c00 * omx + c10 * fx, b = c01 * omx + c11 * fx;
+  Pixel vx = 1.f - 2.f * fx * omx, vy = 1.f - 2.f * fy * omy;
+  return ((a * omy + b * fy) * (1.f / 16777216.f) - .5f) / __builtin_elementwise_sqrt(vx * vy);
 }
-static RGB grain_rgb(unsigned x, unsigned y, float w, float size_ref, float chroma, unsigned seed) {
-  float gs = fmaxf(fmaxf(size_ref, 1.f) * (w / 1920.f), .75f);
+static void grain_rgb_init(GrainRgbSpec *g, float w, float size_ref, float chroma, unsigned seed) {
+  static const unsigned salts[4] = {0u, 0x85ebca6bu, 0xc2b2ae35u, 0x27d4eb2fu};
+  g->gs = fmaxf(fmaxf(size_ref, 1.f) * (w / 1920.f), .75f);
+  g->chroma = chroma;
   unsigned s = hash32(seed ^ 0x243f6a88u);
-  float px = (x + .5f) / gs, py = (y + .5f) / gs;
-  float luma = cloud(px, py, s);
-  if (chroma <= 0.f) return (RGB){luma, luma, luma};
-  float r = cloud(px + 17.3f, py + 5.1f, s ^ 0x85ebca6bu);
-  float g = cloud(px + 3.7f, py + 29.9f, s ^ 0xc2b2ae35u);
-  float b = cloud(px + 41.1f, py + 13.7f, s ^ 0x27d4eb2fu);
-  float nrm = 1.f / sqrtf(fmaxf(1.f - 2.f * chroma * (1.f - chroma), .25f));
-  float wr = (1.f + .06f * chroma) * nrm, wg = (1.f - .08f * chroma) * nrm, wb = (1.f + .12f * chroma) * nrm;
-  return (RGB){(luma + (r - luma) * chroma) * wr, (luma + (g - luma) * chroma) * wg, (luma + (b - luma) * chroma) * wb};
-}
-static float lattice(float u, float v, unsigned seed) {
-  int i = floorf(u), j = floorf(v);
-  float x = smooth(u - i, 1), y = smooth(v - j, 1);
-  i += 8192;
-  j += 8192;
-  return (1 - y) * ((1 - x) * noise(i, j, seed) + x * noise(i + 1, j, seed)) +
-         y * ((1 - x) * noise(i, j + 1, seed) + x * noise(i + 1, j + 1, seed));
-}
-static float tooth(float u, float v, unsigned seed) {
-  RGB c;
-  for (unsigned ch = 0; ch < 3; ch++) {
-    unsigned s = hash32(seed * 3 + ch + 1);
-    c[ch] = (lattice(u, v, s) +
-             .5f * lattice(2 * u + 7.31f, 2 * v + 7.31f, s ^ 0x68e31da4u)) /
-            1.5f;
+  for (int k = 0; k < 4; k++) {
+    unsigned sk = s ^ salts[k];
+    g->s0[k] = sk; g->s1[k] = sk ^ 0x9e3779b9u;
+    g->sx[k] = noise(17u, 53u, sk) * 256.f;
+    g->sy[k] = noise(97u, 131u, sk) * 256.f;
   }
-  return .5f + (dot(c, (RGB){.2126, .7152, .0722}) - .5f) * .7f;
+  float nrm = 1.f / sqrtf(fmaxf(1.f - 2.f * chroma * (1.f - chroma), .25f));
+  g->wr = (1.f + .06f * chroma) * nrm;
+  g->wg = (1.f - .08f * chroma) * nrm;
+  g->wb = (1.f + .12f * chroma) * nrm;
+}
+static void grain_rgb_row_init(GrainRgbRow *r, const GrainRgbSpec *g, unsigned y) {
+  float py = (y + .5f) / g->gs;
+  Pixel py4 = {py, py + 5.1f, py + 29.9f, py + 13.7f};
+  r->y1x = .3826834f * py4; r->y1y = .9238795f * py4;
+  r->y2x = .6018150f * py4; r->y2y = .7986355f * py4;
+}
+static inline RGB grain_rgb_eval(const GrainRgbRow *r, const GrainRgbSpec *g, unsigned x) {
+  float px = (x + .5f) / g->gs;
+  if (g->chroma <= 0.f) {
+    float q0 = qnoise1(.9238795f * px + r->y1x[0] + g->sx[0],
+                       -.3826834f * px + r->y1y[0] + g->sy[0], g->s0[0]);
+    float q1 = qnoise1((.7986355f * px - r->y2x[0]) * .52f + g->sy[0] + 31.7f,
+                       (.6018150f * px + r->y2y[0]) * .52f + g->sx[0] + 19.3f, g->s1[0]);
+    float l = (q0 + .55f * q1) * 1.3077f;
+    return (RGB){l, l, l};
+  }
+  Pixel px4 = {px, px + 17.3f, px + 3.7f, px + 41.1f};
+  Pixel q0 = qnoise4(.9238795f * px4 + r->y1x + g->sx,
+                     -.3826834f * px4 + r->y1y + g->sy, g->s0);
+  Pixel q1 = qnoise4((.7986355f * px4 - r->y2x) * .52f + g->sy + 31.7f,
+                     (.6018150f * px4 + r->y2y) * .52f + g->sx + 19.3f, g->s1);
+  Pixel cl = (q0 + .55f * q1) * 1.3077f;
+  float l = cl[0], ch = g->chroma;
+  return (RGB){(l + (cl[1] - l) * ch) * g->wr, (l + (cl[2] - l) * ch) * g->wg,
+               (l + (cl[3] - l) * ch) * g->wb};
+}
+// Row-cached lattice state for both paper-tooth seeds (4 and 9) across RGB.
+// Preserves the exact bilinear summation order while hoisting row hashes and
+// shifting cached corner samples across adjacent pixels in the same cell.
+typedef struct {
+  unsigned hy0[6], hy1[6];
+  float n00[6], n10[6], n01[6], n11[6];
+  float y, omy;
+  int cur_i;
+  bool valid;
+} ToothOctave;
+static void tooth_octave_init(ToothOctave *o, float v, unsigned xor_mask) {
+  static const unsigned seeds[2] = {4u, 9u};
+  int j = v >= 0.f ? (int)v : (int)floorf(v);
+  o->y = smooth(v - (float)j, 1);
+  o->omy = 1.f - o->y;
+  unsigned ju = (unsigned)(j + 8192);
+  for (unsigned t = 0; t < 2; t++) {
+    for (unsigned ch = 0; ch < 3; ch++) {
+      unsigned k = t * 3u + ch;
+      unsigned s = hash32(seeds[t] * 3u + ch + 1u) ^ xor_mask;
+      o->hy0[k] = hash32(ju + s);
+      o->hy1[k] = hash32(ju + 1u + s);
+    }
+  }
+  o->cur_i = 0;
+  o->valid = false;
+}
+static inline void tooth_octave_eval(ToothOctave *o, float u, float out[6]) {
+  int i = u >= 0.f ? (int)u : (int)floorf(u);
+  float x = smooth(u - (float)i, 1), omx = 1.f - x;
+  if (!o->valid || i != o->cur_i) {
+    unsigned iu = (unsigned)(i + 8192);
+    if (o->valid && i > o->cur_i && i - 1 == o->cur_i) {
+      for (unsigned k = 0; k < 6; k++) {
+        o->n00[k] = o->n10[k];
+        o->n01[k] = o->n11[k];
+        o->n10[k] = noise_row(iu + 1u, o->hy0[k]);
+        o->n11[k] = noise_row(iu + 1u, o->hy1[k]);
+      }
+    } else {
+      for (unsigned k = 0; k < 6; k++) {
+        o->n00[k] = noise_row(iu, o->hy0[k]);
+        o->n10[k] = noise_row(iu + 1u, o->hy0[k]);
+        o->n01[k] = noise_row(iu, o->hy1[k]);
+        o->n11[k] = noise_row(iu + 1u, o->hy1[k]);
+      }
+    }
+    o->cur_i = i;
+    o->valid = true;
+  }
+  const float y = o->y, omy = o->omy;
+  for (unsigned k = 0; k < 6; k++)
+    out[k] = omy * (omx * o->n00[k] + x * o->n10[k]) +
+             y * (omx * o->n01[k] + x * o->n11[k]);
+}
+static inline void tooth_pair(ToothOctave *o0, ToothOctave *o1, float u,
+                              float *t4, float *t9) {
+  float a0[6], a1[6];
+  tooth_octave_eval(o0, u, a0);
+  tooth_octave_eval(o1, 2.f * u + 7.31f, a1);
+  RGB c4 = {(a0[0] + .5f * a1[0]) / 1.5f, (a0[1] + .5f * a1[1]) / 1.5f,
+            (a0[2] + .5f * a1[2]) / 1.5f};
+  RGB c9 = {(a0[3] + .5f * a1[3]) / 1.5f, (a0[4] + .5f * a1[4]) / 1.5f,
+            (a0[5] + .5f * a1[5]) / 1.5f};
+  *t4 = .5f + (dot(c4, (RGB){.2126, .7152, .0722}) - .5f) * .7f;
+  *t9 = .5f + (dot(c9, (RGB){.2126, .7152, .0722}) - .5f) * .7f;
 }
 static inline Pixel edge(Plane p, float x, float y) {
   float mx = (float)(p.w - 1), my = (float)(p.h - 1);
@@ -155,20 +269,20 @@ typedef struct {
   float *dst_rgba;
   const float *amb_x;
   RGB amb_rgb;
-  unsigned w, h, seed, grain_a, grain_b;
+  GrainRgbSpec grgb;
+  unsigned w, h, grain_a, grain_b;
   float inv_w, inv_h, aspect, r2_scale, falloff;
-  float bloom, halation, ca, amb_v, inv_r2, tooth_amt, grain_amt, gsz, gch;
+  float bloom, halation, ca, amb_v, inv_r2, tooth_amt, grain_amt;
   bool glow, pyramid, sep_hal, has_amb, has_grain_rgb;
 } CinemaJob;
 static void cinema_row(void *ctx, unsigned y) {
   const CinemaJob *j = ctx;
   // Copy scalars into locals so uint8_t writes to row_bgra cannot alias them.
   const Plane src = j->src, core = j->core, tail = j->tail;
-  const unsigned w = j->w, h = j->h, seed = j->seed;
+  const unsigned w = j->w, h = j->h;
   const float inv_w = j->inv_w, aspect = j->aspect, r2_scale = j->r2_scale;
   const float falloff = j->falloff, bloom = j->bloom, halation = j->halation;
   const float ca = j->ca, tooth_amt = j->tooth_amt, grain_amt = j->grain_amt;
-  const float gsz = j->gsz, gch = j->gch;
   const bool glow = j->glow, pyramid = j->pyramid, sep_hal = j->sep_hal;
   const bool has_amb = j->has_amb, has_grain_rgb = j->has_grain_rgb;
   const bool has_ca = ca > 0.f, has_bloom = bloom > 0.f, has_hal = halation > 0.f;
@@ -182,7 +296,13 @@ static void cinema_row(void *ctx, unsigned y) {
   const float v = (fy + .5f) * j->inv_h, dy = v - .5f, dy2 = dy * dy;
   const float py_half = (fy + .5f) * .5f - .5f;
   const float py_qtr = (fy + .5f) * .25f - .5f;
-  const float tooth_scale = 459.f / (float)h, tooth_y = (fy + .5f) * tooth_scale;
+  const float tooth_scale = 459.f / (float)h;
+  ToothOctave tooth_o0, tooth_o1;
+  if (has_tooth) {
+    float tooth_y = (fy + .5f) * tooth_scale;
+    tooth_octave_init(&tooth_o0, tooth_y, 0u);
+    tooth_octave_init(&tooth_o1, 2.f * tooth_y + 7.31f, 0x68e31da4u);
+  }
   RGB amb_row = {0};
   if (has_amb) {
     float b = v - j->amb_v;
@@ -192,6 +312,9 @@ static void cinema_row(void *ctx, unsigned y) {
   const unsigned hy_d1 = row_bgra ? hash32(y + 0xb5297a4du) : 0u;
   unsigned hy_a0 = 0, hy_a1 = 0, hy_b0 = 0, hy_b1 = 0;
   float prev_b0 = 0.f, prev_b1 = 0.f;
+  const GrainRgbSpec grgb = j->grgb;
+  GrainRgbRow grgb_row;
+  if (has_grain && has_grain_rgb) grain_rgb_row_init(&grgb_row, &grgb, y);
   if (has_grain && !has_grain_rgb) {
     hy_a0 = hash32(y + j->grain_a);
     hy_a1 = hash32(y + (j->grain_a ^ 0x9e3779b9u));
@@ -248,9 +371,10 @@ static void cinema_row(void *ctx, unsigned y) {
         c[k] = bs_lin_to_srgb(c[k] * gain2);
     }
     if (has_tooth) {
-      float a = (fx + .5f) * tooth_scale;
-      c *= 1.f - .24f * tooth_amt * (1.f - unit(4.f * tooth(a, tooth_y, 4) - 1.1f));
-      c += .025f * tooth_amt * unit(2.6f - 4.f * tooth(a, tooth_y, 9)) * (1.f - c);
+      float t4, t9;
+      tooth_pair(&tooth_o0, &tooth_o1, (fx + .5f) * tooth_scale, &t4, &t9);
+      c *= 1.f - .24f * tooth_amt * (1.f - unit(4.f * t4 - 1.1f));
+      c += .025f * tooth_amt * unit(2.6f - 4.f * t9) * (1.f - c);
     }
     if (has_grain) {
       float l = dot(c, (RGB){.2126f, .7152f, .0722f});
@@ -259,7 +383,7 @@ static void cinema_row(void *ctx, unsigned y) {
         float hi_w = 1.f - smooth(fmaxf(0.f, l - .45f), .55f);
         float l2 = l * l;
         float dw = sin_w * (.2f + .8f * hi_w) * (1.f - l2 * l2);
-        c += grain_rgb(x, y, (float)w, gsz, gch, seed) * (grain_amt * dw);
+        c += grain_rgb_eval(&grgb_row, &grgb, x) * (grain_amt * dw);
       } else {
         float next_b0 = noise_row(x + 1u, hy_b0);
         float next_b1 = noise_row(x + 1u, hy_b1);
@@ -366,19 +490,22 @@ static uint64_t cinema_post_run(uint8_t *dst_bgra, float *dst_rgba, uint32_t w,
   bool has_grain_rgb = gp[BS_CINEMA_GRAIN_SIZE] > 0.f || gp[BS_CINEMA_GRAIN_CHROMA] > 0.f;
   float gsz = isfinite(gp[BS_CINEMA_GRAIN_SIZE]) ? fminf(BS_CINEMA_GRAIN_SIZE_MAX, fmaxf(0.f, gp[BS_CINEMA_GRAIN_SIZE])) : 0.f;
   float gch = isfinite(gp[BS_CINEMA_GRAIN_CHROMA]) ? fminf(1.f, fmaxf(0.f, gp[BS_CINEMA_GRAIN_CHROMA])) : 0.f;
+  GrainRgbSpec grgb = {0};
+  if (gp[BS_CINEMA_GRAIN] > 0.f && has_grain_rgb)
+    grain_rgb_init(&grgb, (float)w, gsz, gch, seed);
   unsigned grain_a = hash32(seed);
   CinemaJob job = {
       .src = src, .core = core, .tail = tail,
       .dst_bgra = dst_bgra, .dst_rgba = dst_rgba, .amb_x = amb_x,
       .amb_rgb = (RGB){gp[BS_CINEMA_AMB_R], gp[BS_CINEMA_AMB_G], gp[BS_CINEMA_AMB_B]} *
                  gp[BS_CINEMA_AMB_STRENGTH],
-      .w = w, .h = h, .seed = seed, .grain_a = grain_a, .grain_b = grain_a ^ 0x85ebca6bu,
+      .grgb = grgb,
+      .w = w, .h = h, .grain_a = grain_a, .grain_b = grain_a ^ 0x85ebca6bu,
       .inv_w = inv_w, .inv_h = inv_h, .aspect = aspect,
       .r2_scale = 4.f / (aspect * aspect + 1.f), .falloff = falloff,
       .bloom = gp[BS_CINEMA_BLOOM], .halation = gp[BS_CINEMA_HALATION],
       .ca = gp[BS_CINEMA_CA], .amb_v = gp[BS_CINEMA_AMB_V], .inv_r2 = inv_r2,
       .tooth_amt = gp[BS_CINEMA_TOOTH], .grain_amt = gp[BS_CINEMA_GRAIN],
-      .gsz = gsz, .gch = gch,
       .glow = glow, .pyramid = pyramid, .sep_hal = sep_hal,
       .has_amb = has_amb, .has_grain_rgb = has_grain_rgb,
   };
@@ -411,73 +538,4 @@ uint64_t bs_cinema_post_linear(float *rgba, uint64_t floats, uint32_t w,
     return reject("invalid cinema parameters");
   return cinema_post_run(NULL, rgba, w, h, p, seed);
 }
-uint64_t bloodshot_lens_apply_bgra_slice(uint8_t *dst, uint64_t bytes,
-                                            const uint8_t *hud, uint64_t nh,
-                                            uint32_t w, uint32_t h,
-                                            const float *p, uint64_t np) {
-  if (!w || !h || w > 8192 || h > 8192 || !dst || bytes < 4ull * w * h ||
-      np < 16 || !p || (p[14] && (!hud || nh < 4ull * w * h)))
-    return reject("invalid lens input");
-  if (bs_consume_fault())
-    return reject("MacroLens warp compute encoder unavailable");
-  bool src_owned = false, mid_owned = false;
-  Plane src = {layer_buf_get(1, (size_t)w * (size_t)h, &src_owned), (int)w, (int)h},
-        mid = {layer_buf_get(2, (size_t)w * (size_t)h, &mid_owned), (int)w, (int)h};
-  if (!src.v || !mid.v) {
-    layer_buf_put(src.v, src_owned);
-    layer_buf_put(mid.v, mid_owned);
-    return 0;
-  }
-  for (unsigned i = 0; i < w * h; i++)
-    src.v[i] = load(dst + 4 * i);
-  float d = .01745329252f, cx = cosf(p[0] * d), sx = sinf(p[0] * d),
-        cy = cosf(p[1] * d), sy = sinf(p[1] * d), cz = cosf(p[2] * d),
-        sz = sinf(p[2] * d);
-  RGB u = {cz * cy, sz * cy, -sy},
-      v = {cz * sy * sx - sz * cx, sz * sy * sx + cz * cx, cy * sx},
-      normal = cross(u, v);
-  float focal = fmaxf(.2f, p[8]), zoom = fmaxf(.05f, p[3]);
-  for (unsigned y = 0; y < h; y++)
-    for (unsigned x = 0; x < w; x++) {
-      RGB ray = {(x + .5f - w * p[6]) / h, (y + .5f - h * p[7]) / h, focal};
-      float t = focal * normal.z / fmaxf(.00001f, dot(ray, normal));
-      RGB pos = ray * t;
-      pos.z -= focal;
-      float a = dot(pos, u), b = dot(pos, v);
-      Pixel c = bilinear(src, w * p[4] + h * a / zoom - .5f,
-                         h * p[5] + h * b / zoom - .5f);
-      float q = (a * .62f + b * .78f + .18f) / .34f;
-      c.rgb += p[13] * expf(-q * q);
-      c.a = fminf(96, p[9]) * unit((fabsf(pos.z) - p[10]) * p[11]);
-      mid.v[y * w + x] = c;
-    }
-  float dx[64], dy[64];
-  for (int j = 0; j < 64; j++) {
-    float r = sqrtf((j + .5f) / 64);
-    dx[j] = r * cosf(j * 2.399963f);
-    dy[j] = r * sinf(j * 2.399963f);
-  }
-  for (unsigned y = 0; y < h; y++)
-    for (unsigned x = 0; x < w; x++) {
-      unsigned i = y * w + x;
-      Pixel c = mid.v[i];
-      float r = c.a;
-      if (r > .5f) {
-        RGB sum = {0};
-        for (int j = 0; j < 64; j++)
-          sum += edge(mid, x + dx[j] * r, y + dy[j] * r).rgb;
-        c.rgb = sum / 64.f;
-      }
-      float a = (x + .5f) / w - .5f, b = (y + .5f) / h - .5f;
-      c.rgb *= 1 - p[12] * 2 * (a * a + b * b);
-      c.a = 1;
-      if (p[14]) {
-        Pixel top = load(hud + 4 * i);
-        c = top + c * (1 - top.a);
-      }
-      store(dst + 4 * i, c);
-    }
-  layer_buf_put(mid.v, mid_owned);
-  layer_buf_put(src.v, src_owned);
-  return 1;
-}
+#include "optics_lens.h"

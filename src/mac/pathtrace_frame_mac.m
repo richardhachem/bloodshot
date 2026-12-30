@@ -12,6 +12,13 @@ typedef BsObject Object;
 static inline id<MTLBuffer> shared(const void *src, NSUInteger n) { return bs_trace_shared(src, n); }
 static inline bool error(char *err, size_t cap, const char *msg) { return bs_trace_err(err, cap, msg); }
 
+// A fixed placement in a moving TLAS needs one key, even when its mesh
+// deforms. Two identical keys still cost an interpolation during traversal.
+static uint32_t transform_keys(float mode) {
+    if (mode == BS_MOTION_SRT) return BS_MOTION_SRT_KEYS;
+    return mode == BS_MOTION_STATIC ? 1u : 2u;
+}
+
 static double det3_d(simd_double3 x, simd_double3 y, simd_double3 z) {
     return simd_dot(x, simd_cross(y, z));
 }
@@ -101,8 +108,7 @@ bool bs_trace_exposure(BsTrace *frame,const float *p,NSUInteger np,char *err,siz
     if (p[BS_CAM_HDRI_SOURCE] && p[BS_CAM_HDRI_SOURCE]!=-2 && p[BS_CAM_HDRI_SOURCE]!=-1 && (!dome || !dome[0] || dome[0]>16384))
         return error(err,cap,"invalid Scene3D environment index");
     NSUInteger count = (np-BsCameraFloats)/BsInstanceFloats, lights = 0;
-    // All instances in a moving TLAS must use motion descriptors, including
-    // fixed neighbours. Static exposures keep compact descriptors and fast traversal.
+    // Vertex poses and instance transforms vary independently.
     frame->deforming = false;
     frame->hasGroom = false;
     frame->groomStaticToken = 0;
@@ -189,12 +195,13 @@ bool bs_trace_exposure(BsTrace *frame,const float *p,NSUInteger np,char *err,siz
     if (p[BS_CAM_BLADES]<0 || p[BS_CAM_BLADES]>64 || floorf(p[BS_CAM_BLADES])!=p[BS_CAM_BLADES] ||
         (p[BS_CAM_BLADES]>0 && p[BS_CAM_BLADES]<3))
         return error(err,cap,"Scene3D pupil needs zero or 3 to 64 blades");
-    bool moving = frame->deforming;
+    // The plume shadow and canopy passes share the motion descriptor layout.
+    bool moving = pyro && frame->deforming;
     NSUInteger totalKeys = 0;
     for (NSUInteger k=0;k<count;++k) {
-        float mm = p[BsCameraFloats+k*BsInstanceFloats+BsCloseOffset+15];
+        float mm = p[BsCameraFloats+k*BsInstanceFloats+BS_DRAW_MOTION_SLOT];
         moving |= mm > 0;
-        totalKeys += (mm == BS_MOTION_SRT) ? BS_MOTION_SRT_KEYS : 2u;
+        totalKeys += transform_keys(mm);
     }
     NSUInteger stride = moving ? sizeof(MTLAccelerationStructureMotionInstanceDescriptor)
                                : sizeof(MTLAccelerationStructureInstanceDescriptor);
@@ -247,7 +254,10 @@ bool bs_trace_exposure(BsTrace *frame,const float *p,NSUInteger np,char *err,siz
         simd_float3x3 basis = { .columns = {o->x.xyz, o->y.xyz, o->z.xyz} };
         if (fabsf(simd_determinant(basis)) < 1e-12f) {
             bs_maps_discard();
-            return error(err, cap, "singular Scene3D transform");
+            if (err && cap)
+                snprintf(err, cap, "singular Scene3D transform (frame %u, object %zu, kind %d, mesh %u)",
+                         (unsigned)p[BS_CAM_SAMPLE_TICK], (size_t)k, (int)kind, (unsigned)mesh);
+            return false;
         }
         simd_float3x3 n = simd_transpose(simd_inverse(basis));
         float area = simd_length(simd_cross(o->x.xyz, o->y.xyz));
@@ -309,7 +319,7 @@ bool bs_trace_exposure(BsTrace *frame,const float *p,NSUInteger np,char *err,siz
                 bs_maps_discard();
                 return error(err,cap,"singular Scene3D motion transform");
             }
-            uint32_t nkeys = isSrt ? BS_MOTION_SRT_KEYS : 2u;
+            uint32_t nkeys = transform_keys(o->closeOrigin.w);
             uint32_t keyStart = (uint32_t)nextKey;
             nextKey += nkeys;
             MTLAccelerationStructureMotionInstanceDescriptor *descs = frame->descriptors.contents;
@@ -329,9 +339,9 @@ bool bs_trace_exposure(BsTrace *frame,const float *p,NSUInteger np,char *err,siz
                     memcpy(&keys[keyStart+key].columns[3],&ko,3*sizeof(float));
                 }
             } else {
-                for (int key=0;key<2;++key)
+                for (uint32_t key=0;key<nkeys;++key)
                     for (int col=0;col<4;++col)
-                    memcpy(&keys[keyStart+(uint32_t)key].columns[col],data+key*BsCloseOffset+col*4,3*sizeof(float));
+                        memcpy(&keys[keyStart+key].columns[col],data+key*BsCloseOffset+col*4,3*sizeof(float));
             }
         }
     }
@@ -347,12 +357,20 @@ bool bs_trace_exposure(BsTrace *frame,const float *p,NSUInteger np,char *err,siz
         frame->sceneMin = frame->sceneMax = (simd_float3){0};
     }
     // Conservative check for the glass mirror-NEE analytic panel pre-test:
-    // every visible non-star emitter must be one of <= 8 static unit-square
-    // XY panels, with no screen cards or unregistered emissive meshes.
-    bool planarLights = !moving && lights <= 8 && metas != NULL;
+    // Every visible non-star emitter must be a static unit-square
+    // XY panel, with no screen cards or unregistered emissive meshes.
+    bool planarLights = metas != NULL;
     for (NSUInteger k = 0; planarLights && k < lights; ++k) {
         const Object *o = &objects[k];
         if (o->finish.w == BS_DRAW_STAR || bs_trace_is_field(o->finish.w, o->lamp.w)) continue;
+        // Motion elsewhere in the TLAS does not move this aperture. Require
+        // identical endpoints, including the implicit keys of static instances.
+        if ((moving || frame->deforming) && ((o->span.y & BsTwoPoses) || o->closeOrigin.w != 0 ||
+            simd_any(o->origin.xyz != o->closeOrigin.xyz) || simd_any(o->x.xyz != o->closeX.xyz) ||
+            simd_any(o->y.xyz != o->closeY.xyz) || simd_any(o->z.xyz != o->closeZ.xyz))) {
+            planarLights = false;
+            break;
+        }
         uint32_t mi = (uint32_t)o->finish.z;
         if (mi >= metaCount) { planarLights = false; break; }
         const BsMeshMeta *mm = &metas[mi];
@@ -369,6 +387,28 @@ bool bs_trace_exposure(BsTrace *frame,const float *p,NSUInteger np,char *err,siz
                       o->base.x == 0.f && o->base.y == 0.f && o->base.z == 0.f;
         bool emissive = o->medium.w <= 1.f && o->pbr.y == 0.f && simd_reduce_max(o->emit.xyz) > 0.f;
         if (screen || emissive) planarLights = false;
+    }
+    // For larger rigs, one conservative box test replaces the per-aperture
+    // loop. Only finite stationary panels qualify. The two studio-list words
+    // of label are unused on positive-kind lights (only cards link lists).
+    if (planarLights && lights > BsPanelLoopMax) {
+        simd_float3 lo = simd_make_float3(INFINITY, INFINITY, INFINITY), hi = -lo;
+        for (NSUInteger k = 0; k < lights; ++k) {
+            const Object *o = objects + k;
+            if (o->finish.w != BS_DRAW_STUDIO_LIGHT && o->finish.w != BS_DRAW_SOFTBOX) {
+                planarLights = false;
+                break;
+            }
+            simd_float3 extent = 0.501f * (simd_abs(o->x.xyz) + simd_abs(o->y.xyz)) + 0.001f * simd_abs(o->z.xyz);
+            lo = simd_min(lo, o->origin.xyz - extent);
+            hi = simd_max(hi, o->origin.xyz + extent);
+        }
+        if (planarLights) {
+            for (int axis = 0; axis < 3; ++axis) {
+                simd_float2 interval = simd_make_float2(lo[axis], hi[axis]);
+                objects[axis].label.zw = __builtin_bit_cast(simd_uint2, interval);
+            }
+        }
     }
     frame->planarLightsOnly = planarLights;
     // Keep a single small directional sun from being starved by intense local or large distant emitters (unbiased: MIS uses ny.w).

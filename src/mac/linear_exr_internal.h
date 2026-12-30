@@ -24,20 +24,20 @@ enum { BS_EXR_PATH_MAX = BS_MEDIA_PATH_MAX };
 enum { BS_EXR_PATH_MAX = PATH_MAX };
 #endif
 
+typedef void (*BsExrLaneFn)(void *ctx, unsigned lane);
 #ifdef __APPLE__
 #include <dispatch/dispatch.h>
-#define EXR_LANES(n) dispatch_apply((n), DISPATCH_APPLY_AUTO, ^(size_t lane) {
-#define EXR_JOIN })
-static inline void bs_exr_lanes(unsigned n, void (*fn)(void *context, unsigned lane), void *context) {
-    dispatch_apply(n, DISPATCH_APPLY_AUTO, ^(size_t lane) { fn(context, (unsigned)lane); });
+static inline void bs_exr_parallel(size_t n, BsExrLaneFn fn, void *ctx) {
+    dispatch_apply(n, DISPATCH_APPLY_AUTO, ^(size_t lane) { fn(ctx, (unsigned)lane); });
 }
 #else
 #include "../linux/rows.h"
-static inline void bs_exr_lanes(unsigned n, void (*fn)(void *context, unsigned lane), void *context) {
-    bs_rows(n, fn, context);
+#if defined(__linux__) && defined(_GNU_SOURCE)
+#include <sched.h>
+#endif
+static inline void bs_exr_parallel(size_t n, BsExrLaneFn fn, void *ctx) {
+    bs_rows((unsigned)n, fn, ctx);
 }
-#define EXR_LANES(n) for (size_t lane = 0; lane < (n); ++lane) {
-#define EXR_JOIN }
 #if !defined(_WIN32)
 #define st_mtimespec st_mtim
 #define st_ctimespec st_ctim
@@ -46,6 +46,8 @@ static inline void bs_exr_lanes(unsigned n, void (*fn)(void *context, unsigned l
 
 #if defined(__ARM_NEON)
 #include <arm_neon.h>
+#elif defined(__SSE2__) && !defined(__APPLE__)
+#include <emmintrin.h>
 #endif
 
 // A HALF sample is a uint16_t word converted by linear_exr.h's bit-exact converters; no
@@ -66,11 +68,38 @@ enum {
     EXR_MAX_ATTRIBUTES = 128,
     EXR_MAX_SIDE = 8192,
     EXR_MAX_PIXELS = 8192 * 4320,
-    EXR_WORKERS = 8,
+    EXR_WORKERS = 24,
     EXR_MAX_CHANNELS = 64,
     EXR_LAYER_MAX = 128,
     EXR_HALF_ONE = 0x3c00,
 };
+
+// Clamp parallel EXR lanes to the host's available CPU count so smaller hosts do
+// not over-allocate per-lane scratch buffers while wide hosts saturate deflate.
+static inline size_t bs_exr_workers(size_t jobs) {
+    size_t cap = EXR_WORKERS;
+#if defined(__APPLE__)
+    const long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+    if (cpus > 0 && (size_t)cpus < cap) cap = (size_t)cpus;
+#elif defined(_WIN32)
+    size_t cpus = 0;
+    DWORD_PTR proc_mask = 0, sys_mask = 0;
+    if (GetProcessAffinityMask(GetCurrentProcess(), &proc_mask, &sys_mask) && proc_mask)
+        cpus = (size_t)__builtin_popcountll((unsigned long long)proc_mask);
+    if (!cpus) cpus = (size_t)GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+    if (cpus > 0 && cpus < cap) cap = cpus;
+#else
+    long cpus = 0;
+#if defined(__linux__) && defined(_GNU_SOURCE)
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    if (sched_getaffinity(0, sizeof set, &set) == 0) cpus = CPU_COUNT(&set);
+#endif
+    if (cpus <= 0) cpus = sysconf(_SC_NPROCESSORS_ONLN);
+    if (cpus > 0 && (size_t)cpus < cap) cap = (size_t)cpus;
+#endif
+    return jobs < cap ? jobs : cap;
+}
 
 // 1.0h, the alpha a layer without an alpha channel carries.
 enum { EXR_SAMPLE_CONST = 0, EXR_SAMPLE_HALF = 1, EXR_SAMPLE_FLOAT = 2 };

@@ -14,7 +14,8 @@
     if (!(has_maps && o.scatter.w > 0)) coatFrame = f;
     if (has_mat_ext && weftShare>0.f) weftRough=saturate(weftRough+(rough-weaveRoughPre));
     return Surface{f,coatFrame,saturate(base),saturate(rough),saturate(coatRough),front,water,ao,level,metallic,emission,pitch,geometric,
-        tissue,float2(0),mc,effCoat,weft,coatWiden,swatch,weftShare,saturate(weftRough)};
+        tissue,float2(0),mc,effCoat,weft,coatWiden,swatch,weftShare,saturate(weftRough),
+        tri_pos_err(basis,float3(a.p),float3(b.p),float3(c.p),geometric)};
 }
 
 float3 axes_local(Frame f, float3 x) { return float3(dot(x,f.t),dot(x,f.b),dot(x,f.n)); }
@@ -40,13 +41,15 @@ struct Lobes { float3 kd, f0, f0Diel, boost, substrate; float3 coatBoost, return
     float filmNm;
     half2 fwd;         // x = forward_g, y = forward_weight
     half2 weftTtScale; // weft TT (s_long, s_az) when clothMode != 0
+    float err;
     };
 Lobes finish(Surface s, device const Object &o,float3 view,device const MapBank &bank) {
     Lobes m;
     m.frame = s.frame;
     m.coatFrame = s.coatFrame;
-    m.through = o.finish.w==0 ? max(0.f, o.lamp.z) : 0.f;
+    m.through = has_diffuse_transmission && o.finish.w==0 ? max(0.f, o.lamp.z) : 0.f;
     m.facet = s.geometric;
+    m.err = s.err;
     m.footprint=s.footprint;
     m.regolith = has_regolith && o.finish.w == -2;
     m.material=&o;
@@ -320,7 +323,11 @@ float3 light_origin(Lobes m,float3 p,float3 l) {
         return p+m.facet*(dot(l,m.facet)<0 ? -bias : bias);
     }
     // p has already moved one offset toward the eye.
-    return m.through>0 && dot(m.frame.n,l)<0 ? ray_origin(p,-2*m.facet) : p;
+    if (m.through>0 && dot(m.frame.n,l)<0) {
+        float3 q=ray_origin(p,-2*m.facet);
+        return dot(p-q,m.facet)>=2.f*m.err ? q : ray_origin(p-(2.f*m.err)*m.facet,-2*m.facet);
+    }
+    return p;
 }
 Response evaluate(Lobes m, float3 view, float3 light) {
     if (is_fiber(m)) return fiber_evaluate(m.strand,m.frame.b,light);
@@ -371,8 +378,8 @@ Response evaluate(Lobes m, float3 view, float3 light) {
                 return Response{pigment*(1-m.through),float3(0),(1-m.through)*nl/pi};
             float att=1.f-m.fuzzWeight*m.fuzzLtc.z;
             float df=fuzz_eval_ltc(float3(v.x,v.y,nv),l,m.fuzzLtc.x,m.fuzzLtc.y);
-            return Response{pigment*(1-m.through)*att,
-                            m.fuzzColor*(m.fuzzWeight*m.fuzzLtc.z*df),
+            return Response{pigment*(1-m.through)*att+m.fuzzColor*(m.fuzzWeight*m.fuzzLtc.z*df),
+                            float3(0),
                             pd*(1-m.through)*nl/pi+pf*df};
         }
         float r2 = m.alpha.x;
@@ -448,8 +455,8 @@ Response evaluate(Lobes m, float3 view, float3 light) {
     if (has_fuzz && m.fuzzWeight>0.f) {
         float att=1.f-m.fuzzWeight*m.fuzzLtc.z;
         float df=fuzz_eval_ltc(float3(v.x,v.y,nv),l,m.fuzzLtc.x,m.fuzzLtc.y);
-        r.diffuse*=att;
-        r.gloss=r.gloss*att+m.fuzzColor*(m.fuzzWeight*m.fuzzLtc.z*df);
+        r.diffuse=r.diffuse*att+m.fuzzColor*(m.fuzzWeight*m.fuzzLtc.z*df);
+        r.gloss*=att;
         r.pdf+=pf*df;
     }
     return r;

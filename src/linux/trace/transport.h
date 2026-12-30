@@ -146,6 +146,8 @@ typedef struct {
   V4 *glossy;
   bool has_glossy,on_gpu; // on_gpu: this plate was traced there
   bool mean_guides; // guides keep the mean of every sample, also where surfaces meet
+  bool denoised; // a tracer that also filters on its device: the result is in output
+  const V4 *denoised_out; // or here, when output has to keep the raw plate
   Guide *guide;
   PtMedia *media;
   V *matte;
@@ -199,7 +201,32 @@ static inline float fresnel(float ci,float eta,float *ct) {
 }
 #pragma GCC visibility push(hidden)
 void pt_specialize(World *w);
-float pt_noise(V p);
+static inline int pt_floor_cell(float v,float *af) {
+  if (__builtin_expect(fabsf(v)<0x1p23f,1)) {
+    int i=(int)v;
+    float f=(float)i;
+    if (f>v) { i--; f-=1.f; }
+    *af=f;
+    return i;
+  }
+  float f=floorf(v);
+  *af=f;
+  return (int)bound(f,-2.e9f,2.e9f);
+}
+static inline float pt_relief_val(V p) {
+  float ax,ay,az;
+  int x=pt_floor_cell(p.x,&ax),y=pt_floor_cell(p.y,&ay),z=pt_floor_cell(p.z,&az);
+  V u=p-v3(ax,ay,az);
+  u=u*u*(3-2*u);
+  unsigned k=(unsigned)x+379u*(unsigned)y+104729u*(unsigned)z;
+  V4 l={uniform(k),uniform(k+1),uniform(k+379),uniform(k+380)};
+  k+=104729u;
+  V4 h={uniform(k),uniform(k+1),uniform(k+379),uniform(k+380)};
+  V4 q=l+u.z*(h-l);
+  V2 rows=q.xz+u.x*(q.yw-q.xz);
+  return lerp(rows.x,rows.y,u.y)-.5f;
+}
+static inline float pt_noise(V p) { return pt_relief_val(p)+.5f; }
 Surface pt_surface_yarn(const World *w,Hit hit,Ray ray,float time,float width,Axes frame,bool raster,bool allow_pom,float yarn);
 Surface pt_surface(const World *w,Hit hit,Ray ray,float time,float width,Axes frame,bool raster,bool allow_pom);
 Surface pt_sphere_surface(const World *w,Hit hit,Ray ray,float time,float width,Axes frame,bool raster);
@@ -214,7 +241,9 @@ V pt_fiber_scatter(const Fiber *f,V axis,float x,float y,float z);
 V pt_diffuse(const World *w,unsigned id,float time,float width,Net n,unsigned key,Surface *s,Lobes *l);
 V pt_film(const Material *m,float cosine);
 void pt_init_ggx(void);
+void pt_init_ggx_aniso(void);
 const void *pt_energy(size_t *n);
+const char *pt_vulkan(Scene *s,Exposure *e,bool force);
 const char *pt_gpu(Scene *s,Exposure *e,bool *active);
 Lobes pt_finish(const Material *m,const Surface *s,V view);
 Response pt_eval(const Lobes *l,V dir);

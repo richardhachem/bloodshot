@@ -127,11 +127,11 @@ kernel void pick_pixel(Tree tree [[buffer(0)]],
     const float3 n = surf.frame.n;
     const float3 refl = normalize(reflect(d, n));
     const Lobes m = finish(surf, o, v, bank);
-    const float3 origin = is_fiber(m) ? pos : ray_origin(pos, surf.geometric);
+    const float3 origin = is_fiber(m) ? pos : ray_origin_err(pos, surf.geometric, surf.err);
     const uint reflMask = reflected_visibility(o);
 
     // Exact mirror reflection ray (sees camera-hidden studio lights, silks, bounce cards).
-    auto rh = visible_hit(q, ray(origin, refl, 0.f, INFINITY), scene, reflMask, time);
+    auto rh = forward_visible_hit(q, ray(origin, refl, 0.f, INFINITY), scene, reflMask, time);
     const bool rHit = rh.type == intersection_type::triangle;
     uint rFlags = 0u;
     uint rDrawId = ~0u;
@@ -204,7 +204,8 @@ kernel void pick_pixel(Tree tree [[buffer(0)]],
 
         const bool isDelta = (kind == 8u) || (kind == 6u && lamp.cone.x >= 1.f) ||
                              lamp_is_hidden_field(lamp);
-        const uint ns = (kind == 8u || (kind == 6u && lamp.cone.x >= 1.f)) ? 1u : kPickLightSamples;
+        const bool pointDelta = (kind == 8u && !(lamp.lamp.z > 0.f));
+        const uint ns = (pointDelta || (kind == 6u && lamp.cone.x >= 1.f)) ? 1u : kPickLightSamples;
 
         float3 accDiff = 0.f, accSpec = 0.f, accCoat = 0.f;
         float unoccLum = 0.f, visSum = 0.f;
@@ -234,12 +235,22 @@ kernel void pick_pixel(Tree tree [[buffer(0)]],
                     dist = z - sqrt(max(0.f, z * z - d2 + sq(lamp.x.x)));
                     flux = stellar_flux(lamp, normalize(l * dist - to), l);
                 } else if (kind == 8u) {
-                    float3 dd = lamp.origin.xyz - light_origin(m, origin, lamp.origin.xyz - origin);
-                    float d2 = dot(dd, dd);
-                    if (d2 <= 0.f) continue;
-                    dist = sqrt(d2);
-                    l = dd / dist;
-                    flux = point_flux(lamp, -l, d2, bank);
+                    float3 loP = light_origin(m, origin, lamp.origin.xyz - origin);
+                    float d2 = 0.f, sgain = 1.f;
+                    if (lamp.lamp.z > 0.f) {
+                        if (!sample_point_sphere(lamp, loP, u, l, dist, d2, sgain)) continue;
+                        float3 loS = light_origin(m, origin, l);
+                        if (any(loS != loP)) {
+                            if (!sample_point_sphere(lamp, loS, u, l, dist, d2, sgain)) continue;
+                        }
+                    } else {
+                        float3 dd = lamp.origin.xyz - loP;
+                        d2 = dot(dd, dd);
+                        if (d2 <= 0.f) continue;
+                        dist = sqrt(d2);
+                        l = dd / dist;
+                    }
+                    flux = point_flux(lamp, -l, d2, bank) * sgain;
                     specScale = lamp.lamp.w;
                     pl = 1.f;
                     ignore = uint(lamp.cone.w);
@@ -356,7 +367,7 @@ kernel void pick_pixel(Tree tree [[buffer(0)]],
             if (fpdf <= 1e-12f) continue;
             float3 lo = light_origin(m, origin, wi);
             float start = fiber_exit(scene, objects, m, lo, wi, INFINITY, time, reflMask);
-            auto bh = visible_hit(q, ray(lo, wi, start, INFINITY), scene, reflMask, time);
+            auto bh = forward_visible_hit(q, ray(lo, wi, start, INFINITY), scene, reflMask, time);
             if (bh.type != intersection_type::triangle) {
                 float3 sky = sky_radiance(cam, wi);
                 if (hasDome) {
@@ -450,7 +461,7 @@ kernel void pick_pixel(Tree tree [[buffer(0)]],
                                               bw, cone_footprint(wi, bw), false);
                 if (peak(hs.emission) > 0.f) indirect += pick_fin3(thr * hs.emission);
                 Lobes hm = finish(hs, ho, -wi, bank);
-                float3 hOrig = is_fiber(hm) ? hp : ray_origin(hp, hs.geometric);
+                float3 hOrig = is_fiber(hm) ? hp : ray_origin_err(hp, hs.geometric, hs.err);
                 float3 u3 = pick_r3(s, seed ^ 0xa54ff53au);
                 Direct prop = proposal(objects, bank, cam, env, cdf, hOrig, -wi, hm, u3, true);
                 float3 pL = prop.f.diffuse + prop.f.gloss;

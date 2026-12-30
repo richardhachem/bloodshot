@@ -3,11 +3,11 @@ void thermal_segment(World scene, device const Object *objects, device const Map
                      ThermalGrid r5Ord, texture1d<float,access::sample> r5Lut,
                      constant AetherUni &au, constant Camera &cam, ray r, float end, float time, float u,
                      uint seed, thread float3 &power, thread float3 &radiance,
-                     AeMaps mx, float pitch, thread float4 *volHit = nullptr) {
+                     AeMaps mx, float pitch, thread float4 *volHit = nullptr, bool sceneLight = false) {
     uint pc = has_thermal ? plume_count(bank) : 0u;
     if (pc > 1u) {
         thermal_segment_multi(scene, objects, bank, q, map, soot, sootDir, au, cam, r, end, time, u, seed,
-                              power, radiance, pitch, volHit, mx.lut);
+                              power, radiance, pitch, volHit, mx.lut, sceneLight);
         return;
     }
     if ((uint(au.mode.y)&64u)!=0u) {
@@ -62,6 +62,7 @@ void thermal_segment(World scene, device const Object *objects, device const Map
                 if (keep <= 0.f) continue;
             }
             float4 cell = thermal_at(map, pos, time);
+            if (sceneLight && au.ext.look4.y != 1.f) cell.xyz *= au.ext.look4.y;
             constexpr sampler haze(coord::normalized, address::clamp_to_edge, filter::linear);
             if (cell.w > .0001f) cell.xyz += float3(soot.sample(haze, pos, level(0.f)).xyz);
             if (au.pt0Flux.w > 1.f) cell.xyz *= au.pt0Flux.w;
@@ -84,12 +85,13 @@ void thermal_segment(World scene, device const Object *objects, device const Map
     if (rng == 0u) rng = 1u;
 
     bool staticVol = au.sunRad.w > 0.5f;
-    AePhase phase = ae_phase_prep(au.albedo.w, au.optics.x);
+    AePhase phase = ae_phase_for(au.albedo.w, au.optics.x, w0, au.ext.look2, uint(au.mode.y));
 
     uint exclN = min(uint(au.gndRad.w), 16u);
+    uint nLights = uint(cam.limits.y);
     if (!cold && mode == 3) {
-        ae_walk_box(map,maj,boxC,boxE,ae_light_from_uni(au),phase,w0,r,end,time,rng,0,staticVol,
-                    power,radiance,feather,au.excl,exclN);
+        ae_walk_box(scene,objects,bank,nLights,map,maj,boxC,boxE,ae_light_from_uni(au),phase,w0,r,end,time,rng,0,staticVol,
+                    power,radiance,feather,au.excl,exclN,au.ext.look1.w,sceneLight ? au.ext.look4.y : 1.0f);
         return;
     }
 
@@ -103,10 +105,13 @@ void thermal_segment(World scene, device const Object *objects, device const Map
             return; // ray passed cleanly through volume!
         }
         float3 xp = r.origin + r.direction * tHit;
-        if (cell.a > 1e-5f && (uint(au.mode.y) & 32u) == 0u) radiance += power * (cell.rgb * emScale / cell.a);
+        if (cell.a > 1e-5f && (uint(au.mode.y) & 32u) == 0u) {
+            float emGain = (sceneLight && au.ext.look4.y != 1.0f) ? (emScale * au.ext.look4.y) : emScale;
+            radiance += power * (cell.rgb * emGain / cell.a);
+        }
         // Exact unbiased 1st-bounce NEE with HG-Draine Mie phase & ratio-tracking shadows
-        float3 s1 = ae_nee_box(map, maj, boxC, boxE, ae_light_from_uni(au), phase, xp, r.direction, time, 0.0f,
-                               rng, staticVol, feather, au.excl, exclN);
+        float3 s1 = ae_nee_box(scene, objects, bank, nLights, map, maj, boxC, boxE, ae_light_from_uni(au), phase, xp, r.direction, time, 0.0f,
+                               rng, staticVol, feather, au.excl, exclN, au.ext.look1.w);
         radiance += power * w0 * s1;
         // Zero-noise directional L0 + L1 multi-scattering residual (bounces 2..inf)
         radiance += power * ae_hybrid_residual(soot,sootDir,ae_box_uv(boxC,boxE,xp),r.direction) * emScale;
@@ -158,11 +163,11 @@ void thermal_segment(World scene, device const Object *objects, device const Map
     bool has36 = mode==2 && au.micro.z>0.f && !is_null_texture(mx.lut)
                  && !is_null_texture(mx.ao) && !is_null_texture(mx.bo)
                  && !is_null_texture(mx.ac) && !is_null_texture(mx.bc) && !is_null_texture(mx.flux);
-    bool v36 = has36 && steamOnly;
+    bool v36 = has36 && steamOnly && uint(au.ext.look0.x + 0.5f) != 3u;
     bool eye36 = has36 && volHit!=nullptr;
     float cut = has36 ? (eye36 ? .001f:.004f) : .0005f;
-    float strength = saturate((au.optics.y-.55f)/1.30f);
-    float4 clk = eye36 ? ae36_clock(au.micro,time,hWorld.y) : float4(0.f);
+    float strength = ae36_strength(au.optics.y, au.ext.look0);
+    float4 clk = eye36 ? ae36_clock(au.micro,time,hWorld.y,au.ext.meta.z) : float4(0.f);
     float priorQ = 0.f;
     bool gotN = false, split36 = false;
     float3 guideN = -r.direction;
@@ -249,12 +254,12 @@ void thermal_segment(World scene, device const Object *objects, device const Map
                 float3 v = float3(raw,0,0);
                 // On fire plumes, gate advected ae36 micro-detail strictly to cold, non-emissive smoke.
                 if (hi && raw>1e-4f && (steamOnly || dot(cv.rgb, luma) <= 0.0f)) {
-                    v = ae36_field(mx,wp,uvp,clk,au.micro.w,cell2,fp,raw,detail36);
+                    v = ae36_field(mx,wp,uvp,clk,au.micro.w,cell2,fp,raw,detail36,au.ext.look0);
                     cv.a = v.x;
                 }
                 if (!has36 && !comb && (steamOnly || peak(cv.rgb) <= 1e-4f) &&
                     cv.a > 1e-4f && (mode == 2 || mode == 5) && au.optics.y > 0.5f && (uint(au.mode.y) & 8u) != 0u) {
-                    cv.a = ae_skin_noise(cv.a, wp, cell2, max(fp, cell2), au.optics.y, au.optics.w);
+                    cv.a = ae_skin_noise(cv.a, wp, cell2, max(fp, cell2), au.optics.y, au.optics.w, au.ext.look0);
                 }
                 float keep = (occupied && feather > 0.f) ? ae_box_feather(uvp, feather) : 1.f;
                 if (au.gndRad.w > 0.0f && keep > 0.f && (cv.a > 0.0f || (!steamOnly && peak(cv.rgb) > 0.0f)))
@@ -272,11 +277,11 @@ void thermal_segment(World scene, device const Object *objects, device const Map
                         cv.rgb += float3(soot.sample(haze,uvp,level(0.f)).rgb) * (emScale * keep);
                     } else if (cv.a>1e-4f && (mode==3 || mode==4)) {
                         AeLightUni lu = ae_light_from_uni(au);
-                        l0 = w0*ae_nee_box(map,maj,boxC,boxE,lu,phase,wp,r.direction,time,0.f,rng,staticVol,feather,au.excl,exclN);
+                        l0 = w0*ae_nee_box(scene,objects,bank,nLights,map,maj,boxC,boxE,lu,phase,wp,r.direction,time,0.f,rng,staticVol,feather,au.excl,exclN,au.ext.look1.w);
                         if (mode==4) l0 += ae_hybrid_residual(soot,sootDir,uvp,r.direction) * emScale;
                         else {
                             float3 thru = w0, rd = ae_phase_sample_p(r.direction,phase,0.f,rng);
-                            ae_walk_box(map,maj,boxC,boxE,lu,phase,w0,ray(wp,rd,0.f,INFINITY),INFINITY,time,rng,1,staticVol,thru,l0,feather,au.excl,exclN);
+                            ae_walk_box(scene,objects,bank,nLights,map,maj,boxC,boxE,lu,phase,w0,ray(wp,rd,0.f,INFINITY),INFINITY,time,rng,1,staticVol,thru,l0,feather,au.excl,exclN,au.ext.look1.w);
                         }
                     } else if (cv.a>1e-4f && !is_null_texture(sootDir)) {
                         bool hiShade = primary && T >= 0.05f;
@@ -330,7 +335,7 @@ void thermal_segment(World scene, device const Object *objects, device const Map
                                     if (nl > 1e-5f) N = nm / nl;
                                 }
                                 if (hdl > 1e-5f)
-                                    fineMod = exp(-ae_fine_dtau_box(map, boxC, boxE, wp, hUnit, cv.a, cell2, time, staticVol)) *
+                                    fineMod = exp(-ae_fine_dtau_box(map, boxC, boxE, wp, hUnit, cv.a, cell2, time, staticVol, au.ext.look1.w)) *
                                     mix(0.84f, 1.16f, 0.5f + 0.5f * dot(N, hUnit));
                             }
                             float hemi = mix(0.80f, 1.16f, 0.5f + 0.5f * N.y);
@@ -419,7 +424,7 @@ void thermal_segment(World scene, device const Object *objects, device const Map
                                 float dTau = 0.0f;
                                 bool haveDTau = false;
                                 if (eSum > 1e-6f && dirY > 1e-5f) {
-                                    dTau = ae_fine_dtau_box(map, boxC, boxE, wp, hUnit, cv.a, cell2, time, staticVol);
+                                    dTau = ae_fine_dtau_box(map, boxC, boxE, wp, hUnit, cv.a, cell2, time, staticVol, au.ext.look1.w);
                                     haveDTau = true;
                                     float ndh = 0.5f + 0.5f * dot(N, hUnit);
                                     float fExt = exp(-dTau * 1.15f) * mix(0.70f, 1.28f, ndh);
@@ -434,7 +439,7 @@ void thermal_segment(World scene, device const Object *objects, device const Map
                                     bool reuseH = haveDTau && fireFrac > 0.25f;
                                     float3 fb = fireBase - wp;
                                     float3 mDir = reuseH ? hUnit : (fb * rsqrt(max(dot(fb, fb), 1e-4f)));
-                                    float dTauM = reuseH ? dTau : ae_fine_dtau_box(map, boxC, boxE, wp, mDir, cv.a, cell2, time, staticVol);
+                                    float dTauM = reuseH ? dTau : ae_fine_dtau_box(map, boxC, boxE, wp, mDir, cv.a, cell2, time, staticVol, au.ext.look1.w);
                                     float mFire = exp(-dTauM * 0.70f) * mix(0.55f, 1.42f, 0.5f + 0.5f * dot(N, mDir));
                                     mTilt = mix(mTilt, mFire, warmM);
                                 }
@@ -447,7 +452,7 @@ void thermal_segment(World scene, device const Object *objects, device const Map
                                 float md2 = dot(md36, md36);
                                 md36 = md2 > 1e-5f ? md36 * rsqrt(md2) : float3(0.0f, 1.0f, 0.0f);
                                 float2 mm = ae36_micro_mod(mx, map, boxC, boxE, clk, au.micro.w, wp, md36,
-                                                           time, cell2, fp, raw, v, detail36, hot);
+                                                           time, cell2, fp, raw, v, detail36, hot, au.ext.look0, au.ext.look1.w);
                                 lMulti *= mm.x;
                                 fineMod *= mm.y;
                             }
@@ -462,8 +467,11 @@ void thermal_segment(World scene, device const Object *objects, device const Map
                             }
                         }
                     }
-                    if (steamOnly && mode!=3 && mode!=4)
-                        l0 *= clamp(cv.r, mix(0.76f, 0.58f, saturate((au.optics.y - 1.6f) / 1.4f)), 1.02f);
+                    if (steamOnly && mode!=3 && mode!=4) {
+                        float crLo = (uint(au.ext.look0.x + 0.5f) == 3u) ? 0.55f
+                                   : mix(0.76f, 0.58f, saturate((au.optics.y - 1.6f) / 1.4f));
+                        l0 *= clamp(cv.r, crLo, 1.02f);
+                    }
                     if (cc.a>0) {
                         // cc.rgb is sigma_c * S_c. Keep thermal emission per
                         // unit length separate; it sees the same combined T.
@@ -480,7 +488,8 @@ void thermal_segment(World scene, device const Object *objects, device const Map
                         light += wStep * l0;
                     } else {
                         float spanInt = (tau < 0.001f) ? ds * (1.0f - 0.5f * tau) : (absorb / cv.a);
-                        light += T * (l0 * absorb + cv.rgb * spanInt);
+                        float3 em = (sceneLight && au.ext.look4.y != 1.0f) ? (cv.rgb * au.ext.look4.y) : cv.rgb;
+                        light += T * (l0 * absorb + em * spanInt);
                     }
                     if (volHit != nullptr && wStep > 1e-4f) {
                         float tMid = tc + ds * (tau > 1e-3f ? (1.0f / tau - tr / max(absorb, 1e-6f)) : (0.5f - tau / 12.0f));

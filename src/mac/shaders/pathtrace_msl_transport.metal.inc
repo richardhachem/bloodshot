@@ -168,11 +168,11 @@ __attribute__((noinline)) Light path(World scene,TieTable order,device const Ver
         }
         ray qr=r;
         if (preWalked) qr.max_distance=preW.stop;
-        PathHit hit=first_hit(scene,objects,order,qr,mask,time);
+        PathHit hit=forward_first_hit(scene,objects,order,qr,mask,time);
         if (has_null_medium_tlas) resolve_null_medium_hit(scene,objects,order,vertices,indices,bank,r,mask,time,hit);
         bool preScatter=preWalked && hit.instance_id==~0u;
 #else
-        PathHit hit=first_hit(scene,objects,order,r,mask,time);
+        PathHit hit=forward_first_hit(scene,objects,order,r,mask,time);
         const bool preScatter=false;
 #endif
         // Share only the series ORDER inside a small space/sample
@@ -469,9 +469,8 @@ __attribute__((noinline)) Light path(World scene,TieTable order,device const Ver
                     balance=mis(last_pdf,projected_pdf(o,launch));
                 else if (last_pdf>0 && o.finish.w>0) {
                     float d2=sq(hit.distance+last_dist);
-                    float lp=use_light_tree(bank)
-                        ? light_pdf_with_pmf(o,pos,r.direction,d2,light_tree_pmf(bank,last_lt_pos,last_lt_n,hit.instance_id))
-                        : light_pdf(o,pos,r.direction,d2);
+                    float pmf=finite_light_pmf(bank,objects,uint(cam.limits.y),last_lt_pos,last_lt_n,hit.instance_id);
+                    float lp=light_pdf_with_pmf(o,pos,r.direction,d2,pmf);
                     balance=mis(last_pdf,lp);
                 }
                 flux=screen ? screen_flux(o,hit,vertices,indices,bank,r.direction,width+spread*hit.distance,time) :
@@ -545,7 +544,7 @@ __attribute__((noinline)) Light path(World scene,TieTable order,device const Ver
             inside=medium_top(media);
             if (last_pdf>0.f) last_dist+=hit.distance;
             if (thinCrossings<16u) { ++thinCrossings; ++limit; }
-            r=ray(ray_origin(pos,-surf.geometric),r.direction,0.f,INFINITY);
+            r=ray(ray_origin_err(pos,-surf.geometric,surf.err),r.direction,0.f,INFINITY);
             BS_PATH_CONTINUE;
         }
         if (!solid && o.medium.w<=1 && (!has_fiber || surf.strand.y==0)) {
@@ -589,7 +588,7 @@ __attribute__((noinline)) Light path(World scene,TieTable order,device const Ver
             surfDepth<2u && !solid && (!has_fiber || surf.strand.y==0.f)) {
             float aoStr=hitExt->ao.w, aoRad=hitExt->weather_params.x;
             uint aoRays=surfDepth==0u ? 2u : 1u;
-            float3 aoOrg=ray_origin(pos,surf.geometric);
+            float3 aoOrg=ray_origin_err(pos,surf.geometric,surf.err);
             float3 aoT=basis_x(surf.geometric), aoB=cross(surf.geometric,aoT);
             float aoHits=0.f;
             World nook=scene;

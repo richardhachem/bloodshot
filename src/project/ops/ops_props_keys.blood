@@ -236,10 +236,16 @@ priv fn proj_opsp_scale_value(value: PJson, origin: PJson, factor: PJson) -> PJs
         }
         return PJson.Float(of + (vf - of) * ff)
     }
-    let vint = value is .Int(_) || value is .BigInt(_) || value is .Bool(_)
-    if vint && oi_o is .Some(oi) {
-        let diff = (vi_o ?? 0) - oi
-        return PJson.Float(of + diff.to_f64() * ff)
+    if vi_o is .Some(vi) && oi_o is .Some(oi) {
+        let neg = vi < oi
+        let (hi_v, lo_v) = if neg { (oi, vi) } else { (vi, oi) }
+        let mag: u64 = if hi_v >= 0 && lo_v < 0 {
+            hi_v.to_u64() + lo_v.unsigned_abs()
+        } else {
+            (hi_v - lo_v).to_u64()
+        }
+        let diff = if neg { -mag.to_f64() } else { mag.to_f64() }
+        return PJson.Float(of + diff * ff)
     }
     PJson.Float(of + (vf - of) * ff)
 }

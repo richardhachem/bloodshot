@@ -10,6 +10,9 @@ bool bs_aether_shade(id<MTLCommandBuffer> cb, const BsAetherShadeSpec *sp, char 
     NSUInteger w = (NSUInteger)box->grid.x, h = (NSUInteger)box->grid.y, d = (NSUInteger)box->grid.z;
     BsAetherSlot *sl = ae_slot();
     bool coupled = ((unsigned)au->mode.y & BsPlumeCoupled) != 0;
+    // Pass the exact CPU-computed outer-tick rest period to refine, capture, and ae36_clock (0 = legacy 144).
+    uint32_t restPer = ae_tex_rest_period(box);
+    au->ext.meta.z = (restPer != 144u) ? (float)restPer : 0.0f;
     // Coupled/impact plumes reuse micro.x/y/w for exhaust/steam-box/light counts
     // and never run ae36 micro-rest capture; keep micro.z strictly zero.
     if (coupled) au->micro.z = 0.f;
@@ -63,6 +66,7 @@ bool bs_aether_shade(id<MTLCommandBuffer> cb, const BsAetherShadeSpec *sp, char 
             id<MTLTexture> b = sp->halfIdx ? frame->steam[3] : g_ae.shDir;
             if (!ae_dispatch(cb, &(BsAeDispatchSpec){
                     .pass = Ae36Capture, .w = w, .h = h, .d = d, .b0 = box, .l0 = sizeof(*box),
+                    .b1 = &restPer, .l1 = sizeof(restPer),
                     .texList = @[ta0, tb0, ta1, tb1, a, b],
                 }, err, cap)) return false;
             if (sp->halfIdx) {
@@ -94,6 +98,7 @@ bool bs_aether_shade(id<MTLCommandBuffer> cb, const BsAetherShadeSpec *sp, char 
     } else if (mode == BS_PLUME_RENDER_NEUMANN_P1) {
         if (!bs_aether_r5_solve(cb, &(BsAetherR5Spec){
                 .box = box, .au = au, .dMip = g_ae.dMip, .shape = sp->shape, .lights = sp->lights,
+                .objects = frame->objects, .shadow = sp->shadow,
                 .bodyA = sp->bodyA, .bodyB = sp->bodyB, .scatter = sp->scatter, .outDir = sl->outDir,
             }, err, cap)) return false;
     } else if (mode == 1 || mode == 2 || mode == 4) {
@@ -103,7 +108,8 @@ bool bs_aether_shade(id<MTLCommandBuffer> cb, const BsAetherShadeSpec *sp, char 
             ? @[g_ae.dMip, g_ae.shL0, g_ae.shDir, g_ae.curlTmp] : @[g_ae.dMip, g_ae.shL0, g_ae.shDir];
         if (!ae_dispatch(cb, &(BsAeDispatchSpec){
                 .pass = AeDirectL01, .w = w, .h = h, .d = d,
-                .b0 = box, .l0 = sizeof(*box), .b1 = au, .l1 = sizeof(*au), .b2 = sp->lights, .texList = ins,
+                .b0 = box, .l0 = sizeof(*box), .b1 = au, .l1 = sizeof(*au),
+                .b2 = sp->lights, .b3 = frame->objects, .shadow = sp->shadow, .texList = ins,
             }, err, cap)) return false;
         if (wantFlux) frame->steam[5] = g_ae.curlTmp;
         if (!ae_gen_mips(cb, g_ae.shL0, err, cap) || !ae_gen_mips(cb, g_ae.shDir, err, cap)) return false;

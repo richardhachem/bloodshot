@@ -24,6 +24,18 @@ static bool paint_valid(const float *paint,uint32_t n) {
   }
   return true;
 }
+#ifndef _WIN32
+static _Thread_local uint64_t bvh_built, bvh_reused;
+static inline void bvh_stat_add(uint64_t b, uint64_t r) { bvh_built += b; bvh_reused += r; }
+uint64_t bloodshot_trace_bvh_stats(uint64_t *out, uint64_t len) {
+  if (!out || len < 2) return 0;
+  out[0] = bvh_built;
+  out[1] = bvh_reused;
+  return 1;
+}
+#else
+static inline void bvh_stat_add(uint64_t b, uint64_t r) { (void)b; (void)r; }
+#endif
 static void clear(Bank *b) {
   if (b->meshes)
     for (size_t j=0;j<b->ns/4;j++)
@@ -33,6 +45,7 @@ static void clear(Bank *b) {
   free(b->indices);
   free(b->meshes);
 }
+#include "scene_bvh_cache.h"
 #include "dyn_patch.h"
 static const char *geometry(Bank *b,Input in,const Patch *pose) {
   if (!in.v || !in.i || !in.s || !in.nv || !in.ni || !in.ns || in.nv%8 || in.ns%4 ||
@@ -87,6 +100,7 @@ static const char *geometry(Bank *b,Input in,const Patch *pose) {
       b->meshes[last]=m;
       memcpy(b->vertices+cut,tail,4*(nv-cut));
       b->version++;
+      bvh_stat_add(1, 0);
       return NULL;
     }
   }
@@ -113,7 +127,7 @@ static const char *geometry(Bank *b,Input in,const Patch *pose) {
     next.deform|=pair;
     if (s[k+1]&GroomBit) {
       if (pair || (s[k+1]&PaintBit) || s[k]+(uint64_t)n>nv/8 || s[k+2]+(uint64_t)s[k+3]>ni ||
-          !pt_groom_valid(next.vertices+8*s[k],n,s[k+3])) {
+          !pt_groom_valid(next.vertices+8ull*s[k],n,s[k+3])) {
         clear(&next); return "invalid Scene3D hair guide tape";
       }
       next.grooms=true;
@@ -123,16 +137,42 @@ static const char *geometry(Bank *b,Input in,const Patch *pose) {
         s[k+2]+(uint64_t)s[k+3]>ni) {
       clear(&next); return "invalid Scene3D triangle range";
     }
-    for (size_t j=s[k+2];j<s[k+2]+(size_t)s[k+3];j++) if (in.i[j]>=n) {
-      clear(&next); return "Scene3D index outside mesh";
-    }
-    if ((s[k+1]&PaintBit) && !paint_valid(next.vertices+8*(s[k]+pose_vertices(s[k+1])),n)) {
-      clear(&next); return "Scene3D paint outside [0,1]";
-    }
-    Mesh *m=next.meshes+k/4;
-    m->span=(Span){s[k],s[k+1],s[k+2],s[k+3]};
-    if (!pt_mesh(m,next.vertices+8*s[k],in.i)) goto oom;
+    next.meshes[k/4].span=(Span){s[k],s[k+1],s[k+2],s[k+3]};
   }
+  uint32_t new_n=ns/4;
+  uint32_t *donor=NULL;
+  if (b->meshes && b->ns) {
+    donor=malloc((size_t)new_n*sizeof(uint32_t));
+    if (!donor || !match_reusable_meshes(b,&next,donor)) { free(donor); goto oom; }
+  }
+  uint64_t built_now=0,reused_now=0;
+  for (uint32_t m=0;m<new_n;m++) {
+    const uint32_t *ms=s+4ull*m;
+    if (ms[1]&GroomBit) continue;
+    if (donor && donor[m]!=UINT32_MAX) { reused_now++; continue; }
+    uint32_t n=ms[1]&CountMask;
+    for (size_t j=ms[2];j<ms[2]+(size_t)ms[3];j++) if (in.i[j]>=n) {
+      free(donor); clear(&next); return "Scene3D index outside mesh";
+    }
+    if ((ms[1]&PaintBit) && !paint_valid(next.vertices+8ull*(ms[0]+pose_vertices(ms[1])),n)) {
+      free(donor); clear(&next); return "Scene3D paint outside [0,1]";
+    }
+    if (!pt_mesh(next.meshes+m,next.vertices+8ull*ms[0],in.i)) {
+      free(donor); goto oom;
+    }
+    built_now++;
+  }
+  if (donor) {
+    for (uint32_t m=0;m<new_n;m++) {
+      uint32_t o=donor[m];
+      if (o==UINT32_MAX) continue;
+      next.meshes[m].tree=b->meshes[o].tree;
+      next.meshes[m].flat=b->meshes[o].flat;
+      b->meshes[o].tree=(Tree){0};
+    }
+    free(donor);
+  }
+  bvh_stat_add(built_now, reused_now);
   clear(b);
   *b=next;
   return NULL;
@@ -285,7 +325,18 @@ const char *pt_prepare(Scene *s,Input in,const Patch *pose,unsigned control) {
         if (!srt_valid(oa,ob))
           return "Scene3D moving_instance_trs requires orthogonal (shear-free) transforms with matching handedness";
       } else if (!invertible(oa,ob)) {
-        return "singular Scene3D transform";
+        static _Thread_local char msg[192];
+        unsigned obj=(k-CameraWords)/DrawWords;
+        unsigned tick=(unsigned)c[BS_CAM_SAMPLE_TICK];
+        int kind=(int)q[BS_DRAW_KIND_SLOT];
+        unsigned mesh=(unsigned)q[BS_DRAW_MESH_SLOT];
+        if (age)
+          snprintf(msg,sizeof msg,"singular Scene3D transform (frame %u, history age %u, object %u, kind %d, mesh %u)",
+                   tick,age,obj,kind,mesh);
+        else
+          snprintf(msg,sizeof msg,"singular Scene3D transform (frame %u, object %u, kind %d, mesh %u)",
+                   tick,obj,kind,mesh);
+        return msg;
       }
     }
     if (jets && !burst) return "Scene3D streams require a burst plume";
@@ -304,6 +355,7 @@ const char *pt_prepare(Scene *s,Input in,const Patch *pose,unsigned control) {
   if ((err=pt_mat_ext_bind_pending(s->maps))) return err;
   if ((err=pt_spheres_bind_pending(s->maps))) return err;
   if ((err=pt_mediums_bind_pending(s->maps))) return err;
+  if ((err=pt_maps_flush(s->maps))) return err;
   if (s->bank.grooms && (err=pt_grow_guides(&s->bank,p,stride))) return err;
   float *packet=realloc(s->packet,in.np*4);
   if (!packet) return "cannot stage Scene3D packet";
@@ -387,17 +439,19 @@ const char *pt_world(World *w,Scene *s,const float *c) {
                      kind==BS_DRAW_DIFFUSER || kind==BS_DRAW_SILK;
     if (panel_light && m->cone.y>0.f) o->mask&=~(uint32_t)Shadow;
     if (pt_is_catcher(m)) { o->mask&=Primary; w->catcher=true; }
-    Box local=node_box(w->bank->meshes[o->mesh].tree.nodes[0]);
-    boxes[j]=box_transform(local,o->open);
-    if (o->moves) {
-      if (m->close_origin.w==BS_MOTION_SRT) {
-        for (int k=1;k<BS_MOTION_SRT_KEYS;k++) {
-          Box kb=box_transform(local,srt_pose_key(o->open,o->close,(float)k/(float)(BS_MOTION_SRT_KEYS-1)));
-          boxes[j]=include(include(boxes[j],kb.min),kb.max);
+    if (o->mask) {
+      Box local=node_box(w->bank->meshes[o->mesh].tree.nodes[0]);
+      boxes[j]=box_transform(local,o->open);
+      if (o->moves) {
+        if (m->close_origin.w==BS_MOTION_SRT) {
+          for (int k=1;k<BS_MOTION_SRT_KEYS;k++) {
+            Box kb=box_transform(local,srt_pose_key(o->open,o->close,(float)k/(float)(BS_MOTION_SRT_KEYS-1)));
+            boxes[j]=include(include(boxes[j],kb.min),kb.max);
+          }
+        } else {
+          Box end=box_transform(local,o->close);
+          boxes[j]=include(include(boxes[j],end.min),end.max);
         }
-      } else {
-        Box end=box_transform(local,o->close);
-        boxes[j]=include(include(boxes[j],end.min),end.max);
       }
     }
     if (kind==BS_DRAW_REGOLITH && m->medium.w<=1) w->orbit=o;
@@ -466,7 +520,27 @@ const char *pt_world(World *w,Scene *s,const float *c) {
       boxes[j]=box_transform(node_box(o->canopy->tree.nodes[0]),o->open);
     }
   }
-  if (!pt_build(&w->tree,boxes,count)) goto oom;
+  // Omit mask==0 handles (field lights, fog, mist, plumes, inactive or analytic
+  // null-medium boxes) so non-intersectable draws never enter the instance TLAS.
+  uint32_t active=0;
+  for (uint32_t j=0;j<count;j++) if (w->objects[j].mask) {
+    w->objects[j].box=boxes[j];
+    active++;
+  }
+  if (active==count) {
+    if (!pt_build(&w->tree,boxes,count)) goto oom;
+  } else if (active) {
+    uint32_t *ids=malloc((size_t)active*sizeof *ids);
+    if (!ids) goto oom;
+    for (uint32_t j=0,k=0;j<count;j++) if (w->objects[j].mask) {
+      boxes[k]=boxes[j];
+      ids[k++]=j;
+    }
+    bool ok=pt_build(&w->tree,boxes,active);
+    if (ok) for (uint32_t k=0;k<active;k++) w->tree.order[k]=ids[w->tree.order[k]];
+    free(ids);
+    if (!ok) goto oom;
+  }
   free(boxes);
   if (total>0 && !w->stellar && w->light_count>1) {
     unsigned sun=w->light_count,n_sun=0;

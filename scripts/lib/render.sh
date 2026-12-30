@@ -356,6 +356,7 @@ usage: bloodshot render <film> [out.mp4] [options]
   --from f34 --to f154          Exact half-open frame range (120 frames)
   --from 500ms --to 2.5s        Or use timestamps; bare numbers are milliseconds
   --fps 60 --size 1920x1080     Output rate and dimensions
+  --layout-size                 Render at 1 px per layout point (keeps framing, fps, shutter, audio)
   --shutter-samples auto        Or 1..16; --shutter-deg 0..360
   --shutter-range 0..60:8       Per-range [START, END) shutter taps (1..16); repeatable or comma-separated
   --set SPOT_IN=+500ms          Adjust a named cue. See bloodshot params <film>.
@@ -408,10 +409,19 @@ USAGE
     esac
   done
   if [[ -n "$render_timeout" && "$render_timeout" != "0" ]]; then
-    if ! [[ "$render_timeout" =~ ^[0-9]+$ ]] || (( render_timeout < 1 )); then
-      echo "bloodshot render: invalid --timeout '$render_timeout' (expected integer seconds >= 1)" >&2
+    local raw_timeout="$render_timeout"
+    if ! [[ "$render_timeout" =~ ^[0-9]+$ ]]; then
+      echo "bloodshot render: invalid --timeout '$raw_timeout' (expected integer seconds >= 1)" >&2
       exit 2
     fi
+    # Strip leading zeros before arithmetic so values like 08/010 are base-10, not octal.
+    render_timeout="${render_timeout#"${render_timeout%%[!0]*}"}"
+    if [[ -z "$render_timeout" ]] || (( ${#render_timeout} > 18 )) || (( 10#$render_timeout < 1 )); then
+      echo "bloodshot render: invalid --timeout '$raw_timeout' (expected integer seconds >= 1)" >&2
+      exit 2
+    fi
+  else
+    render_timeout=0
   fi
   ex="${render_pos[0]:-}"
   if [[ ${#render_pos[@]} -gt 2 ]]; then
@@ -420,7 +430,7 @@ USAGE
   fi
   build_if_needed "$ex"
   out="$(caller_path "${render_pos[1]:-$ROOT/target/${EXAMPLE_NAME}.mp4}")"
-  if (( render_timeout > 0 )); then
+  if (( 10#$render_timeout > 0 )); then
     wd_flag="$ROOT/target/.bloodshot_wd_$$.timeout"
     rm -f "$wd_flag"
     # Exec inside the backgrounded shell directly (not the subshell function

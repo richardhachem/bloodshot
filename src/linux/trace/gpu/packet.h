@@ -41,17 +41,28 @@ typedef struct TraceBuffers {
 // Exact counts include the cached prefix and each posed mesh instance.
 // Keep the sizes on the host; no bounds decision depends on the driver.
 typedef struct {
-  size_t nodes,words,vertices,sky,texels;
+  size_t nodes,words,vertices,sky,texels,light_tree_words;
   unsigned rows;
   // `triangles` adds the vertex triples that hardware ray queries look up.
   bool paged,triangles;
 } Layout;
 
+// One lamp as lamp_pick.h prepares it.
+enum { LampPicks=16 };
+typedef struct {
+  float center[3],r2;
+  float z[3],cos_e;
+  float flux,cos_outer,cos_in,pmf;
+  float x[3]; uint32_t kind; // of a point light, x[0] is its softening
+  float y[3],back; // how far it reaches behind its own plane
+  uint32_t id,spare[3];
+} LampPick;
 // film.wgsl.inc. Chunks use aligned uniform offsets, not queue writes to
-// one address between commands in a single submission.
+// one address between commands in a single submission. The Vulkan tracer has
+// its own, shorter Batch in ../packet_layout.h; no file includes both.
 typedef struct {
   float camera[CameraWords];
-  uint32_t width,height,top,lights,origin,rows,first,end,sky,align,sw,sh,mode;
+  uint32_t width,height,top,lights,origin,rows,first,end,sky,light_tree,sw,sh,mode;
   float env_p;
   uint32_t backdrop,di_base,di_origin,di_rows,di_fields,cells,iteration,panes;
   uint32_t stellar,draws,orbit,count,coal,clusters;
@@ -65,6 +76,8 @@ typedef struct {
   uint32_t tile,place; // moments.h: this dispatch draws every tile-th pixel, from `place`
   float moment;
   uint32_t spare;
+  float distant_mass,finite_mass,spares[2];
+  LampPick lamp[LampPicks];
 } Batch;
 // Above the ray mask in DrawPacket.mask: the 1-based Medium3D, a tagged solid of
 // index 1, and the dielectric_priority in the top byte.
@@ -80,7 +93,8 @@ typedef struct {
   float second,third;
   V4 worst,next;
 } Pixel;
-static_assert(sizeof(Batch)==544 && offsetof(Batch,sw)==360 && offsetof(Batch,backdrop)==376 && offsetof(Batch,domain)==432 && offsetof(Batch,fog0)==480);
+static_assert(sizeof(LampPick)==96 && sizeof(Batch)==560+96*LampPicks && offsetof(Batch,lamp)==560);
+static_assert( offsetof(Batch,sw)==360 && offsetof(Batch,backdrop)==376 && offsetof(Batch,domain)==432 && offsetof(Batch,fog0)==480);
 static_assert(sizeof(DrawPacket)==4*DrawWords+64 && sizeof(DrawPacket)==480 && sizeof(Pixel)==96);
 // A scene as its shader binds it, for a pass that follows the tracer.
 typedef struct {

@@ -17,23 +17,38 @@ the people who make it: test results, clear bug reports, and code under the same
 
 ## What this fork adds
 
+The official version moves fast, and this fork follows it. Compared with the official version of December 30, 2026 (`9be9c1b`):
+
 | | Official version on Windows | This fork |
 |---|---|---|
-| **RTX ray tracing cores** | Not used | Used through Vulkan, chosen at run time |
-| **Volumes, smoke in a box, fog banks** (`Medium3D`) | Processor | Graphics card |
-| **Woven cloth, cut-out leaves, worn surfaces** | Processor | Graphics card |
-| **Light beams** | Processor | Graphics card |
+| **RTX ray tracing cores** | Still scenes with ordinary materials | Also moving parts, motion blur, mist, volumes, glass panes, woven cloth and skin |
+| **Woven cloth, fuzz masks, worn surfaces** | Processor | Graphics card |
+| **One picture per lamp** (light groups) | Processor | Graphics card |
 | **AI cleanup** (Open Image Denoise) | macOS only | Windows and Linux |
 | **Transparent 3D pictures with a real shadow** | No | `film_transparent`, `shadow_catcher` |
+| **8K pictures with motion blur** | Refused | Yes, if the card's memory allows |
 | **Several graphics cards** | No choice | `BLOODSHOT_GPU`, `bloodshot gpus` |
 | **What does this effect cost?** | | `bloodshot cost my_film` |
 | **Run a film on another PC** | | `bloodshot package my_film` |
 | **Shader preparation** | Left to the driver | Kept on disk, or done ahead of time with `--warm` |
 
-**How much faster?** One full HD picture of the example film [Celadon](src/examples/flagship/celadon.blood) takes
-**0.9 s instead of 3.6 s** on an RTX A4000: four times faster, with the same picture (80 dB). Measured on December 29, 2026,
-against the official version of that day (`4e07319`), as the time of 11 pictures minus the time of one, divided by ten.
-Scenes that the official version draws on the processor gain more.
+Volumes (`Medium3D`), light beams, cut-out leaves and cleanup on the graphics card were on this list before. The official
+version now has its own.
+
+**How much faster?** On an RTX A4000, in full HD:
+
+| | Official version | This fork |
+|---|---|---|
+| [Celadon](src/examples/flagship/celadon.blood), an example film with motion blur | 3.7 s a picture | **0.52 s**, the same picture (79 dB) |
+| A glass ball and a glass pane on a table | 3.7 s | **0.71 s** |
+| Room with plain walls | 0.59 s | **0.27 s** |
+| Many lamps | 0.61 s | **0.41 s** |
+| Fast motion | 0.57 s | **0.38 s** |
+| Fog and mist | 0.74 s | **0.56 s** |
+| Thin wires | 0.14 s | 0.13 s |
+
+Celadon is the time of 11 pictures minus the time of one, divided by ten. The others are scenes of the project's own
+[trace_benchmark](src/cli/trace_benchmark.blood) with 64 samples, each version on its default settings.
 
 A card without ray tracing cores still works: Bloodshot then traces with ordinary shaders, and falls back to the
 processor for what a card cannot do.
@@ -41,6 +56,8 @@ processor for what a card cannot do.
 ### Known problems
 
 - Tested on Windows 11 with an RTX A4000 and a T1000. **We have not tested Linux, Macs, or AMD and Intel cards.**
+- Volumes in the open air are drawn by the processor here unless they fill plain boxes. The official version draws more of them
+  on the graphics card.
 - The first picture of a new kind of scene can take up to 40 seconds, while the driver prepares its shaders.
 - Fur is slow: about 50 times the cost of plain paint. Snow is still drawn by the processor.
 - Lamps mirrored in moving glass can wobble slightly after AI cleanup.

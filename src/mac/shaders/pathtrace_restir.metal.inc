@@ -45,10 +45,13 @@ Direct proposal(device const Object *objects,device const MapBank &bank,constant
         float pick=(u.z-cam.env.w)/rest;
         uint j=0;
         float p_sel=0;
+        uint lightCount=uint(cam.limits.y);
         if (use_light_tree(bank)) {
             if (!light_tree_sample(bank,objects,pos,light_tree_normal(m),pick,j,p_sel)) return dark;
+        } else if (has_small_light_pick && lightCount>1u && lightCount<=kSmallLightPickMax) {
+            if (!small_light_sample(objects,lightCount,pos,light_tree_normal(m),pick,j,p_sel)) return dark;
         } else {
-            uint lo=0, hi=uint(cam.limits.y)-1;
+            uint lo=0, hi=lightCount-1;
             while (lo<hi) {
                 uint mid=(lo+hi)>>1;
                 if (pick>=objects[mid].nz.w) lo=mid+1;
@@ -115,7 +118,7 @@ Direct proposal(device const Object *objects,device const MapBank &bank,constant
             l=delta/dist;
             if (!receives(m,l)) return dark;
             flux=emitted(lamp,point,-l,bank,m.footprint/dist);
-            pl=use_light_tree(bank) ? light_pdf_with_pmf(lamp,point,l,d2,p_sel) : light_pdf(lamp,point,l,d2);
+            pl=light_pdf_with_pmf(lamp,point,l,d2,p_sel);
             specularScale=lamp_specular_scale(lamp);
             ignore=lamp_ignore(lamp);
             if (lamp_is_hidden_field(lamp)) last=true; // no competing aperture
@@ -154,7 +157,7 @@ auto guide_hit(Pinhole scene,
     PinholeQuery test;
     test.assume_geometry_type(geometry_type::triangle);
     auto hit=visible_hit(test,ray(eye,d,0.f,INFINITY),scene,mask,.5f);
-#if MOVING == 2
+#if DEFORMING
     (void)objects; (void)temporal;
     return hit;
 #else
@@ -234,7 +237,7 @@ VirtualGuide virtual_guide(Pinhole scene,device const Object *objects,
             d=reflect(d,n);
             mask=reflected_visibility(o);
         }
-        p=ray_origin(p,dot(n,d)<0 ? -s.geometric : s.geometric);
+        p=ray_origin_err(p,dot(n,d)<0 ? -s.geometric : s.geometric,s.err);
         auto hit=guide_hit(scene,objects,p,d,true,mask);
         if (hit.type==intersection_type::none) {
             // At infinity only rotation matters. Reserve a distinct key and
@@ -252,7 +255,7 @@ VirtualGuide virtual_guide(Pinhole scene,device const Object *objects,
         float2 bc=hit.triangle_barycentric_coord;
         if (target.medium.w<=1 || target.lamp.w<=.5f) {
             float3 a=mesh[tri[0]].p, b=mesh[tri[1]].p, c=mesh[tri[2]].p;
-#if MOVING == 2
+#if DEFORMING
             if (target.span.y & kBsTwoPoses) {
                 device const Vertex *end=mesh+(target.span.y & kBsCountMask);
                 a=mix(a,float3(end[tri[0]].p),.5f);
@@ -288,9 +291,13 @@ bool gradient_visible(Pinhole scene,float3 p,float3 l,float dist,int star) {
     PinholeQuery query;
     query.assume_geometry_type(geometry_type::triangle);
     query.accept_any_intersection(!has_alpha && star<0);
-    auto hit=visible_hit(query,ray(p,l,0.f,star<0 ? before_light(dist) : INFINITY),scene,2u,.5f);
-    return star<0 ? hit.type==intersection_type::none :
-           hit.type!=intersection_type::none && hit.instance_id==uint(star);
+    auto hit=visible_hit(query,ray(p,l,0.f,star<0 ? before_light(dist) : INFINITY),scene,2u,.5f,star<0);
+    if (star<0) return !confirm_any_hit(query,ray(p,l,0.f,before_light(dist)),scene,2u,.5f,hit);
+    if (hit.type==intersection_type::triangle &&
+        tri_hit_behind(scene.objects[hit.instance_id],scene.coverage.vertices,
+                       scene.coverage.indices,hit.primitive_id,p,l,.5f))
+        hit=forward_visible_hit(query,ray(p,l,0.f,INFINITY),scene,2u,.5f);
+    return hit.type!=intersection_type::none && hit.instance_id==uint(star);
 }
 float direct_gradient(Pinhole scene,device const Object *objects,
                       device const MapBank &bank,constant Camera &cam,Dome env,device const float *cdf,
@@ -369,7 +376,7 @@ kernel void seed_di(PinholeTree tree [[buffer(0)]],device const Vertex *vertices
             anchor.write(float4(prim,bc.x,bc.y,float(hit.instance_id+1)),pixel);
         } else {
             float3 a=mesh[tri[0]].p, b=mesh[tri[1]].p, c=mesh[tri[2]].p;
-#if MOVING == 2
+#if DEFORMING
             if (o.span.y & kBsTwoPoses) {
                 device const Vertex *end=mesh+(o.span.y & kBsCountMask);
                 a=mix(a,float3(end[tri[0]].p),.5f);
@@ -404,7 +411,7 @@ kernel void seed_di(PinholeTree tree [[buffer(0)]],device const Vertex *vertices
     Lobes m=finish(surf,o,-d,bank);
     float3 rawPos=hit.type==intersection_type::triangle ? triangle_hit_pos(o,mesh,tri,bc,.5f) : lens.eye+d*hit.distance;
     if (cam.grid.w>0 && m.ps>0) m.ps=mix(m.ps,1-m.pc,probe_weight(cam,rawPos,surf.frame.n));
-    float3 pos=is_fiber(m) ? rawPos : ray_origin(rawPos,surf.geometric);
+    float3 pos=is_fiber(m) ? rawPos : ray_origin_err(rawPos,surf.geometric,surf.err);
     uint probeKey=hash32(o.label.x^o.label.y);
     uint current=hash32(frame^probeKey), previous=hash32((frame-1u)^probeKey);
     if (predict) reference.write(float4(direct_gradient(scene,objects,bank,cam,env,cdf,pos,-d,m,current)),cell);
@@ -448,7 +455,7 @@ float thermal_cone(Lobes m,float3 v,float3 l) {
 Response fire_sample(World scene,device const Object *objects,device const MapBank &bank,
                         constant Camera &cam,ThermalGrid hot,constant CryoSet &cold,device const CoalLight *lights,
                         float3 pos,float3 v,Lobes m,float3 u,float time,uint2 seed,bool last,
-                        constant float4 *excl=nullptr,uint exclCount=0u,bool staticVol=false,uint countHint=0u) {
+                        constant float4 *excl=nullptr,uint exclCount=0u,bool staticVol=false,uint countHint=0u,float shadowDens=1.f) {
     Response none={float3(0),float3(0),0};
     uint nCoal=countHint>0u ? countHint : coal_count(hot);
     CoalLight glow=coal_pick_ris(lights,nCoal,pos,u.x,hash32(seed.x^0x51f2b3c7u)^seed.y);
@@ -469,7 +476,7 @@ Response fire_sample(World scene,device const Object *objects,device const MapBa
     float3 filter=visibility(scene,objects,bank,start,l,d,time,fiber_exit(scene,objects,m,start,l,d,time,2u),0u,
         has_glass && has_filter && spatial_filter(cam) && winsorize(cam) && !has_dispersion && !has_photons && uint(cam.quality.y)>=4u);
     if (peak(filter)<=0) return none;
-    float through=thermal_shadow_all(bank,hot,cam,start,l,d,time,uniform01(seed.x),excl,exclCount,staticVol);
+    float through=thermal_shadow_all(bank,hot,cam,start,l,d,time,uniform01(seed.x),excl,exclCount,staticVol,shadowDens);
     if (has_cryo) through*=exp(-cryo_tau(cold,start,l,d));
     float3 flux=filter*glow.power.xyz*through*transmittance(cam,start,l,d,seed)/(d2+radius2);
     Response f=evaluate(m,v,l);
@@ -482,12 +489,12 @@ Response fire_sample(World scene,device const Object *objects,device const MapBa
 Response fire_incident(World scene,device const Object *objects,device const MapBank &bank,
                         constant Camera &cam,ThermalGrid hot,constant CryoSet &cold,device const CoalLight *lights,
                         float3 pos,float3 v,Lobes m,float3 u,float time,uint2 seed,bool last,uint strata,
-                        constant float4 *excl=nullptr,uint exclCount=0u,bool staticVol=false) {
+                        constant float4 *excl=nullptr,uint exclCount=0u,bool staticVol=false,float shadowDens=1.f) {
     Response sum={float3(0),float3(0),0};
     uint count=max(strata,1u);
     [[unroll(1)]] for (uint j=0;j<count;++j) {
         float3 s=float3((u.x+float(j))/float(count),fract(u.yz+float(j)*float2(.618034f,.414214f)));
-        Response f=fire_sample(scene,objects,bank,cam,hot,cold,lights,pos,v,m,s,time,seed+17u*j,last,excl,exclCount,staticVol);
+        Response f=fire_sample(scene,objects,bank,cam,hot,cold,lights,pos,v,m,s,time,seed+17u*j,last,excl,exclCount,staticVol,0u,shadowDens);
         sum.diffuse+=f.diffuse;
         sum.gloss+=f.gloss;
     }
@@ -511,7 +518,9 @@ Response fire_incident_multi(World scene,device const Object *objects,device con
     for (uint pi=0u;pi<pc;++pi) {
         device const PlumeGpuDesc &pd=pt->slot[pi];
         if ((pd.meta.x & kPlumeFlagEmbers)==0u || pd.meta.z==0u) continue;
+        float lScale=((uint(pd.mode.y)&32u)==0u) ? pd.ext.look4.y : 1.f;
         float power=base[pd.meta.y+pd.meta.z-1u].power.w;
+        if (lScale!=1.f) power*=lScale;
         if (!(power>0.f)) continue;
         float3 bc=pd.activeCenter.w>0.5f ? pd.activeCenter.xyz : pd.center.xyz;
         float3 be=pd.activeCenter.w>0.5f ? pd.activeExtent.xyz : pd.extent.xyz;
@@ -543,7 +552,9 @@ Response fire_incident_multi(World scene,device const Object *objects,device con
         float3 s=float3(uLocal,fract(u.yz+float(j)*float2(.618034f,.414214f)));
         Response f=fire_sample(scene,objects,bank,cam,bank.plumeTex[pi*kPlumeTexPerSlot],cold,
                                base+pd.meta.y,pos,v,m,s,time,seed+17u*j,last,excl,exclCount,false,pd.meta.z);
+        float lScale=((uint(pd.mode.y)&32u)==0u) ? pd.ext.look4.y : 1.f;
         float invPmf=sumW/span;
+        if (lScale!=1.f) invPmf*=lScale;
         sum.diffuse+=f.diffuse*invPmf;
         sum.gloss+=f.gloss*invPmf;
     }
@@ -563,7 +574,7 @@ Response direct_light(World scene,device const Object *objects,device const MapB
                       texture2d<float,access::read> samples,texture2d<half,access::read> guides,
                       thread uint &outGroup
 #if !BS_SURFACE_ONLY
-                      ,ThermalGrid hot,constant CryoSet &cold,constant float4 *excl=nullptr,uint exclCount=0u,bool staticVol=false
+                      ,ThermalGrid hot,constant CryoSet &cold,constant float4 *excl=nullptr,uint exclCount=0u,bool staticVol=false,float shadowDens=1.f
 #endif
                       ) {
     Direct pick;
@@ -619,7 +630,7 @@ Response direct_light(World scene,device const Object *objects,device const MapB
     }
 #if !BS_SURFACE_ONLY
     if (has_thermal && !is_null_texture(hot))
-        filter*=thermal_shadow_all(bank,hot,cam,pos,pick.dir,pick.distance,time,uniform01(airKey.x^0x13af7u),excl,exclCount,staticVol);
+        filter*=thermal_shadow_all(bank,hot,cam,pos,pick.dir,pick.distance,time,uniform01(airKey.x^0x13af7u),excl,exclCount,staticVol,shadowDens);
     if (has_cryo) filter*=exp(-cryo_tau(cold,pos,pick.dir,pick.distance));
 #endif
     if (write_light_groups) outGroup=pick.group;

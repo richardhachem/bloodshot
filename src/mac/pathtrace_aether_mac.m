@@ -20,7 +20,7 @@ enum { MgLevels = 7 };
 
 typedef struct {
     simd_uint4 dim, coarse;
-    simd_float4 meta;
+    simd_float4 meta, lim;
 } MgLevel;
 static_assert(sizeof(BsAetherUni) == 1392 && alignof(BsAetherUni) == 16 &&
               offsetof(BsAetherUni, mode) == 0 && offsetof(BsAetherUni, albedo) == 16 &&
@@ -31,9 +31,9 @@ static_assert(sizeof(BsAetherUni) == 1392 && alignof(BsAetherUni) == 16 &&
               offsetof(BsAetherUni, pt1Flux) == 160 && offsetof(BsAetherUni, micro) == 176 &&
               offsetof(BsAetherUni, excl) == 192 && offsetof(BsAetherUni, ext) == 1216,
               "BsAetherUni must match MSL AetherUni");
-static_assert(sizeof(MgLevel) == 48 && alignof(MgLevel) == 16 &&
+static_assert(sizeof(MgLevel) == 64 && alignof(MgLevel) == 16 &&
               offsetof(MgLevel, dim) == 0 && offsetof(MgLevel, coarse) == 16 &&
-              offsetof(MgLevel, meta) == 32,
+              offsetof(MgLevel, meta) == 32 && offsetof(MgLevel, lim) == 48,
               "MgLevel must match MSL MgLevel");
 
 // Shared pipelines and single-solve scratch (plumes integrate sequentially).
@@ -58,7 +58,7 @@ typedef struct {
     id<MTLBuffer> majBounds;
     float majMax;
     bool fmDirty, init, majBoundsValid, solidBuilt;
-    uint32_t fmFlip;
+    uint32_t fmFlip, texPeriod;
     int texStep, solidLevels;
 } BsAetherSlot;
 static BsAetherSlot g_aeSlots[BS_PLUME_MAX];
@@ -66,7 +66,7 @@ static unsigned g_aeActive = 0;
 
 static inline BsAetherSlot *ae_slot(void) {
     BsAetherSlot *s = &g_aeSlots[g_aeActive];
-    if (!s->init) { s->majMax = 1.0f; s->fmDirty = true; s->texStep = -1; s->init = true; }
+    if (!s->init) { s->majMax = 1.0f; s->fmDirty = true; s->texStep = -1; s->texPeriod = 144u; s->init = true; }
     return s;
 }
 
@@ -79,6 +79,7 @@ typedef struct {
     size_t l1;
     id<MTLBuffer> b2, b3;
     BsAccel walls;
+    const BsPlumeShadow *shadow;
     id<MTLTexture> __unsafe_unretained const *texs;
     NSUInteger ntex;
     NSArray<id<MTLTexture>> *texList;
@@ -107,7 +108,7 @@ NSString *bs_aether_vol_msl(void) {
 #embed "shaders/pathtrace_aether_packets.metal.inc"
     };
     static NSString *s;
-    if (!s) s = [@[bs_embed_msl(pyro, sizeof(pyro)), bs_embed_msl(sim, sizeof(sim)), bs_embed_msl(sim_flow, sizeof(sim_flow)), bs_embed_msl(refine, sizeof(refine)), @"#define AE_PREPASS 1", bs_trace_aether(), bs_trace_maps(), @"#undef AE_PREPASS",
+    if (!s) s = [@[bs_embed_msl(pyro, sizeof(pyro)), bs_embed_msl(sim, sizeof(sim)), bs_embed_msl(sim_flow, sizeof(sim_flow)), bs_embed_msl(refine, sizeof(refine)), @"#define AE_PREPASS 1", bs_trace_aether(), @"#undef AE_PREPASS",
                     bs_embed_msl(light, sizeof(light)), bs_embed_msl(exhaust, sizeof(exhaust)),
                     bs_embed_msl(packets, sizeof(packets)), bs_aether_r5_msl()] componentsJoinedByString:@"\n"];
     return s;
@@ -148,6 +149,7 @@ void bs_aether_forget(void) {
     ae_coupled_forget();
     bs_tex3_pool_clear(&g_aePool);
     bs_aether_r5_forget();
+    bs_plume_shadow_forget();
 }
 
 static bool ae_tex(id<MTLTexture> __strong *out, NSUInteger w, NSUInteger h, NSUInteger d,
@@ -201,7 +203,9 @@ static void ae_enc_dispatch(id<MTLComputeCommandEncoder> ce, const BsAeDispatchS
 static bool ae_dispatch(id<MTLCommandBuffer> cb, const BsAeDispatchSpec *sp, char *err, size_t cap) {
     id<MTLComputeCommandEncoder> ce = bs_metal_compute(cb, "AetherVol", err, cap);
     if (!ce) return false;
-    if (sp->walls) {
+    if (sp->shadow) {
+        bs_plume_shadow_bind(cb, ce, sp->shadow, sp->b3);
+    } else if (sp->walls) {
         bs_trace_accel_wait(cb, ce);
         [ce setAccelerationStructure:sp->walls atBufferIndex:4];
         [ce useResource:sp->walls usage:MTLResourceUsageRead];
@@ -239,7 +243,7 @@ static bool ae_copy3(id<MTLCommandBuffer> cb, id<MTLTexture> src, id<MTLTexture>
     return true;
 }
 
-bool bs_aether_init(id<MTLLibrary> lib, const BsFireBox *box, unsigned flags, unsigned mode,
+bool bs_aether_init(const BsFireBox *box, unsigned flags, unsigned mode,
                     bool hasMoving, bool hasSettle, bool hasVisc, char *err, size_t cap) {
     static NSString *const names[AePipeCount] = {
         @"ae_diverge_open", @"ae_solid_init", @"ae_solid_down", @"ae_mg_smooth", @"ae_mg_restrict",
@@ -253,8 +257,7 @@ bool bs_aether_init(id<MTLLibrary> lib, const BsFireBox *box, unsigned flags, un
         @"ae_visc_diffuse", @"ae_apply_moving_solids", @"ae_bake_wavelet", @"predict_fire"
     };
     if (!g_ae.pipes[AePredictFire] &&
-        !bs_metal_archive_library_pipelines(lib, bs_plume_library_digest(), "aether",
-                                            names, AePipeCount, 0.0, g_ae.pipes, err, cap)) {
+        !bs_plume_compile_pipelines("aether", names, AePipeCount, g_ae.pipes, err, cap)) {
         return false;
     }
     NSUInteger w = (NSUInteger)box->grid.x, h = (NSUInteger)box->grid.y, d = (NSUInteger)box->grid.z;
@@ -325,7 +328,7 @@ bool bs_aether_init(id<MTLLibrary> lib, const BsFireBox *box, unsigned flags, un
             if (waveChanged) g_ae.waveletBuilt = false;
         }
     }
-    if (!(flags & BsPlumeCoupled) && mode == BS_PLUME_RENDER_NEUMANN_P1 && !bs_aether_r5_init(lib, box, err, cap)) {
+    if (!(flags & BsPlumeCoupled) && mode == BS_PLUME_RENDER_NEUMANN_P1 && !bs_aether_r5_init(box, err, cap)) {
         bs_aether_forget();
         return false;
     }
@@ -404,7 +407,8 @@ static bool ae_step_once(id<MTLCommandBuffer> cb, const BsAetherStepSpec *sp,
     MgLevel ml = {
         simd_make_uint4((uint32_t)w, (uint32_t)h, (uint32_t)d, (uint32_t)step),
         simd_make_uint4(0, 0, 0, 0),
-        simd_make_float4(open ? 1.0f : 0.0f, 6.0f / 7.0f, (flags & BsPlumeSteamOnly) ? 1.0f : 0.0f, 0.0f)
+        simd_make_float4(open ? 1.0f : 0.0f, 6.0f / 7.0f, (flags & BsPlumeSteamOnly) ? 1.0f : 0.0f, 0.0f),
+        simd_make_float4((float)w, (float)h, (float)d, 0.0f)
     };
     BsAetherSlot *sl = ae_slot();
     uint32_t tk = (uint32_t)step % 24u;
@@ -441,6 +445,7 @@ static bool ae_step_once(id<MTLCommandBuffer> cb, const BsAetherStepSpec *sp,
             }, err, cap)) return false;
         MgLevel tml = ml;
         tml.dim.w = (uint32_t)sm->texTick;
+        tml.coarse.x = sl->texPeriod ? sl->texPeriod : 144u;
         if (!ae_dispatch(cb, &(BsAeDispatchSpec){
                 .pass = AeTexRest, .w = w, .h = h, .d = d,
                 .b0 = box, .l0 = sizeof(*box), .b1 = &tml, .l1 = sizeof(tml),
@@ -509,10 +514,22 @@ static bool ae_step_once(id<MTLCommandBuffer> cb, const BsAetherStepSpec *sp,
     return true;
 }
 
+// Convert shape.rest_period_s into an even outer-tick cycle (>= 8) so staggered
+// A/B resets stay exact even during CFL substepping (0 = legacy 144 ticks).
+static inline uint32_t ae_tex_rest_period(const BsFireBox *box) {
+    float perS = box->ext.shape4.x;
+    if (!(perS > 0.0f) || !(box->grid.w > 0.0f)) return 144u;
+    float raw = roundf(perS / box->grid.w);
+    if (!isfinite(raw) || raw < 8.0f) return 8u;
+    if (raw > 4096.0f) return 4096u;
+    return ((uint32_t)raw + 1u) & ~1u;
+}
+
 bool bs_aether_step(id<MTLCommandBuffer> cb, const BsAetherStepSpec *sp, char *err, size_t cap) {
+    BsAetherSlot *sl = ae_slot();
+    sl->texPeriod = ae_tex_rest_period(sp->box);
     int n = ae_cfl_substeps(sp->box, sp->flags);
     if (n > 1) return ae_run_substeps(cb, sp, n, err, cap);
-    BsAetherSlot *sl = ae_slot();
     bool isFm = (sp->flags & BsPlumeFlowMap) != 0;
     int tr = (sp->step - 1) & 1, tw = sp->step & 1;
     BsAeSubMeta sm = {

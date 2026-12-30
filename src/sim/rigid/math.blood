@@ -1,5 +1,6 @@
-/// Quaternion, 3x3 matrix, AABB, and inertia math for the deterministic 3D
-/// rigid-body solver. Right-handed Y-up, SI units (metres, kg, seconds, radians).
+/// Quaternion, 3x3 matrix, AABB, vector, and deterministic hash math for the
+/// deterministic 3D rigid-body solver. Inertia tensors and torque-free rotation
+/// live in `inertia.blood`. Right-handed Y-up, SI units (metres, kg, seconds, radians).
 namespace bloodshot
 
 /// Unit Hamilton quaternion `(x, y, z, w)` in `f32`. Default is identity.
@@ -188,26 +189,6 @@ priv fn matrix_skew_inertia(r: V3, inv_i: RigidMat3) -> RigidMat3 {
     }
 }
 
-/// Symmetric 3x3 inertia tensor (kg*m^2) in a body's or hull's local frame (24 bytes).
-@derive(Copy)
-pub struct InertiaTensor {
-    pub xx: f32 = 1.0
-    pub yy: f32 = 1.0
-    pub zz: f32 = 1.0
-    pub xy: f32 = 0.0
-    pub xz: f32 = 0.0
-    pub yz: f32 = 0.0
-}
-
-@inline
-priv fn inertia_to_matrix(t: InertiaTensor) -> RigidMat3 {
-    RigidMat3 {
-        c0: v3(t.xx, t.xy, t.xz)
-        c1: v3(t.xy, t.yy, t.yz)
-        c2: v3(t.xz, t.yz, t.zz)
-    }
-}
-
 @inline
 priv fn matrix_diag(d: V3) -> RigidMat3 {
     RigidMat3 {
@@ -244,59 +225,6 @@ priv fn matrix_transpose(m: RigidMat3) -> RigidMat3 {
 @inline
 priv fn matrix_rotate_mat(r: RigidMat3, m: RigidMat3) -> RigidMat3 {
     matrix_mul(matrix_mul(r, m), matrix_transpose(r))
-}
-
-/// Parallel-axis offset tensor `mass * ((d . d) * I - d * d^T)`.
-@inline
-priv fn matrix_parallel_axis(mass: f32, d: V3) -> RigidMat3 {
-    let d2 = d.dot(d)
-    RigidMat3 {
-        c0: v3(mass * (d2 - d.x * d.x), -mass * d.x * d.y, -mass * d.x * d.z)
-        c1: v3(-mass * d.x * d.y, mass * (d2 - d.y * d.y), -mass * d.y * d.z)
-        c2: v3(-mass * d.x * d.z, -mass * d.y * d.z, mass * (d2 - d.z * d.z))
-    }
-}
-
-/// Underflow floor for positive inertia diagonals (keeps `1 / I <= 1e30` well inside `f32`).
-priv const INERTIA_MIN_ABS: f32 = 1.0e-30f32
-/// Scale-relative diagonal conditioning floor for near-degenerate thin shards.
-priv const INERTIA_REL_FLOOR: f32 = 1.0e-6f32
-/// Safe fallback diagonal when an inertia tensor has no positive finite diagonal entry.
-priv const INERTIA_FALLBACK: f32 = 1.0e-3f32
-
-/// Invert a symmetric positive-definite inertia tensor using scale-relative conditioning
-/// with a safe diagonal fallback for near-degenerate thin shards or invalid inputs
-/// (never returns NaN or negative eigenvalues, and preserves small physical bodies).
-priv fn matrix_inverse_inertia(m: RigidMat3) -> (RigidMat3, RigidMat3) {
-    let px = if std.f32.is_finite(m.c0.x) && m.c0.x > 0.0f32 { m.c0.x } else { 0.0f32 }
-    let py = if std.f32.is_finite(m.c1.y) && m.c1.y > 0.0f32 { m.c1.y } else { 0.0f32 }
-    let pz = if std.f32.is_finite(m.c2.z) && m.c2.z > 0.0f32 { m.c2.z } else { 0.0f32 }
-    let max_d = std.num.max<f32>(px, std.num.max<f32>(py, pz))
-    if !(max_d > 0.0f32) {
-        let fb = INERTIA_FALLBACK
-        let inv_fb = 1.0f32 / fb
-        return (matrix_diag(v3(fb, fb, fb)), matrix_diag(v3(inv_fb, inv_fb, inv_fb)))
-    }
-    let floor = std.num.max<f32>(max_d * INERTIA_REL_FLOOR, INERTIA_MIN_ABS)
-    let dx = if std.f32.is_finite(m.c0.x) { std.num.max<f32>(m.c0.x, floor) } else { std.num.max<f32>(max_d, floor) }
-    let dy = if std.f32.is_finite(m.c1.y) { std.num.max<f32>(m.c1.y, floor) } else { std.num.max<f32>(max_d, floor) }
-    let dz = if std.f32.is_finite(m.c2.z) { std.num.max<f32>(m.c2.z, floor) } else { std.num.max<f32>(max_d, floor) }
-    let inv_s = 1.0f32 / max_d
-    if vector_finite(m.c0) && vector_finite(m.c1) && vector_finite(m.c2) &&
-        std.f32.is_finite(inv_s) && inv_s > 0.0f32 &&
-        m.c0.x >= floor && m.c1.y >= floor && m.c2.z >= floor {
-        let ms = matrix_scale(m, inv_s)
-        let det = ms.c0.dot(ms.c1.cross(ms.c2))
-        let diag_prod = (dx * inv_s) * (dy * inv_s) * (dz * inv_s)
-        if det > diag_prod * 1.0e-4f32 && std.f32.is_finite(det) {
-            let inv = matrix_scale(matrix_inverse(ms), inv_s)
-            if vector_finite(inv.c0) && vector_finite(inv.c1) && vector_finite(inv.c2) &&
-                inv.c0.x > 0.0f32 && inv.c1.y > 0.0f32 && inv.c2.z > 0.0f32 {
-                return (m, inv)
-            }
-        }
-    }
-    (matrix_diag(v3(dx, dy, dz)), matrix_diag(v3(1.0f32 / dx, 1.0f32 / dy, 1.0f32 / dz)))
 }
 
 /// Invert a 3x3 matrix (scale-normalized to avoid `f32` determinant overflow/underflow);
@@ -432,28 +360,4 @@ priv fn hash_contact_key(a: u32, b: u32, sa: u32, sb: u32, feature: u32) -> u64 
 @inline
 priv fn hash_unit_f32(x: u32) -> f32 {
     (hash_u32(x) >> 8u32).to_f32() * (1.0f32 / 16777216.0f32)
-}
-
-/// Diagonal inertia tensor of a solid box with half-extents `h`.
-@inline
-priv fn box_inertia_diag(mass: f32, h: V3) -> V3 {
-    let k = mass / 3.0f32
-    v3(k * (h.y * h.y + h.z * h.z), k * (h.x * h.x + h.z * h.z), k * (h.x * h.x + h.y * h.y))
-}
-
-/// Diagonal inertia tensor of a solid sphere.
-@inline
-priv fn sphere_inertia_diag(mass: f32, r: f32) -> V3 {
-    let i = 0.4f32 * mass * r * r
-    v3(i, i, i)
-}
-
-/// Diagonal inertia tensor of a Y-aligned solid capsule.
-@inline
-priv fn capsule_inertia_diag(mass: f32, r: f32, half_h: f32) -> V3 {
-    let h = 2.0f32 * half_h
-    let r2 = r * r
-    let iy = 0.5f32 * mass * r2
-    let ixz = mass * (0.25f32 * r2 + (h * h) / 12.0f32 + 0.2f32 * r * h)
-    v3(ixz, iy, ixz)
 }

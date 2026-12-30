@@ -58,7 +58,7 @@ kernel void ae_coupled_refine(constant FireBox &s [[buffer(0)]],constant AetherU
             float pitch=max(h.x*s.span.x,max(h.y*s.span.y,h.z*s.span.z));
             float scale=max(.35f*s.tip.w,2*pitch);
             float edge=saturate(length(d)/(2*rho+.01f))*exp(-rho*s.chemistry.y*pitch);
-            uint period=(uint(au.mode.y)&4u) ? 144u : 24u;
+            uint period=(uint(au.mode.y)&4u) ? ((au.ext.meta.z>=8.f) ? (uint(au.ext.meta.z)&~1u) : 144u) : 24u;
             float ticks=s.clock.x/s.grid.w;
             uint step=uint(max(0.f,round(ticks-s.clock.y+1)))%period;
             float w=.5f-.5f*cos(2*pi*ticks/float(period));
@@ -145,13 +145,14 @@ kernel void ae_build_majorant(Grid dMip [[texture(0)]], texture3d<half, access::
 
 // 6. Source-Separated Hot/Cold Spectral Mip-SH-Diffusion (R2) & R1/R4 Prepass
 inline float ae_cone_tau(Grid dMip, constant FireBox &s, float3 p, float3 dir, float maxDist,
-                         float tauCap = 56.0f, bool blockSolid = false) {
+                         float tauCap = 56.0f, bool blockSolid = false, bool applyShadowDens = true) {
     float cell = s.span.y / s.grid.y;
     float invCell = s.grid.y / s.span.y;
     float3 invSpan = 1.0f / s.span.xyz;
     float3 uv0 = (p - s.lo.xyz) * invSpan;
     float3 duv = dir * invSpan;
     float off = 0.0f, ds = cell * 0.75f, tau = 0.0f;
+    float shadowDens = applyShadowDens ? s.ext.look1.w : 1.0f;
     // ds / cell = 0.75 * 1.24^j, so log2(ds / cell) advances linearly except on a clipped final step.
     float lodRun = -0.415037513f; // log2(0.75)
     for (int j = 0; j < 30 && off < maxDist && tau < tauCap; j++) {
@@ -172,7 +173,7 @@ inline float ae_cone_tau(Grid dMip, constant FireBox &s, float3 p, float3 dir, f
                     float(dMip.sample(ae_zero, uB, level(0.0f)).w) > 0.5f) return 128.0f;
             }
         }
-        tau += float(dm.x) * step;
+        tau += (float(dm.x) * shadowDens) * step;
         off += step;
         ds *= 1.24f;
         lodRun += 0.310340106f; // log2(1.24)
@@ -180,8 +181,62 @@ inline float ae_cone_tau(Grid dMip, constant FireBox &s, float3 p, float3 dir, f
     return tau;
 }
 
+// Wrenninge, Kulla & Lundqvist (2013) higher-order scattering octaves (k = 1..3,
+// a = 0.5, b = 0.5) reusing the already-marched shadow optical depth tau.
+// Weighted by (b * w0)^k so high-albedo steam glows deep inside while low-albedo
+// soot stays dark; tau >= 120 excludes ae_cone_tau's 128.0 solid-obstacle sentinel.
+inline float3 ae_wrenninge_octaves(float tau, float3 w0, float ms) {
+    if (!(ms > 0.0f) || !(tau < 120.0f)) return float3(0.0f);
+    float t = max(tau, 0.0f);
+    float3 bw = 0.5f * w0;
+    float3 bw2 = bw * bw;
+    return (bw * exp(-t * 0.5f) + bw2 * exp(-t * 0.25f) + (bw2 * bw) * exp(-t * 0.125f)) * ms;
+}
+
+#include <metal_raytracing>
+
+// Fast scene-wide opaque shadow query for baked uncoupled plume lighting
+// (ae_direct_l01 and ae_r5_init). meta.x = active, meta.yz = packed per-light
+// ignore shadow_group bytes (0..255), meta.w = any caster has shadow_group != 0.
+inline bool ae_shadow_occluded(metal::raytracing::instance_acceleration_structure tree,
+                               device const Object *obj, uint4 meta,
+                               float3 p, float3 d, float dist, uint ignore) {
+    if (meta.x == 0u) return false;
+    uint bits = as_type<uint>(dist);
+    if (bits <= 16u || bits > 0x7f800000u) return false;
+    float end = (bits == 0x7f800000u) ? as_type<float>(0x7f7ffff0u)
+                                      : max(0.0f, dist - max(1e-4f, dist * 1e-4f));
+    if (end <= 0.0f) return false;
+    metal::raytracing::intersector<metal::raytracing::triangle_data, metal::raytracing::instancing> q;
+    q.assume_geometry_type(metal::raytracing::geometry_type::triangle);
+    if (ignore == 0u || meta.w == 0u) {
+        q.accept_any_intersection(true);
+        auto h = q.intersect(metal::raytracing::ray(p, d, 0.0f, end), tree, 2u);
+        return h.type != metal::raytracing::intersection_type::none;
+    }
+    q.accept_any_intersection(false);
+    float start = 0.0f;
+    for (uint k = 0u; k < 16u; ++k) {
+        auto h = q.intersect(metal::raytracing::ray(p, d, start, end), tree, 2u);
+        if (h.type == metal::raytracing::intersection_type::none) return false;
+        device const Object &o = obj[h.instance_id];
+        if (o.finish.w == 0.0f && ((uint(o.origin.w) >> 1u) & 255u) == ignore) {
+            start = h.distance + max(0x1p-19f, h.distance * 0x1p-18f);
+            if (start >= end) return false;
+            continue;
+        }
+        return true;
+    }
+    return true;
+}
+
 kernel void ae_direct_l01(constant FireBox &s [[buffer(0)]], constant AetherUni &au [[buffer(1)]],
                           device const CoalLight *lights [[buffer(2)]],
+                          device const Object *obj [[buffer(3)]],
+                          metal::raytracing::instance_acceleration_structure shadowTree [[buffer(4)]],
+                          constant uint4 &shadowMeta [[buffer(5)]],
+                          device const MapBank &bank [[buffer(6)]],
+                          constant uint *lightObj [[buffer(7)]],
                           Grid dMip [[texture(0)]], Output shL0 [[texture(1)]], Output shDir [[texture(2)]],
                           Output flux36 [[texture(3)]],
                           uint3 i [[thread_position_in_grid]]) {
@@ -207,6 +262,7 @@ kernel void ae_direct_l01(constant FireBox &s [[buffer(0)]], constant AetherUni 
                  + float(dMip.sample(ae_zero, uv - float3(r / s.span.x, 0, 0), level(lv)).x);
         cov.z += r * (sd * 0.25f);
     }
+    cov *= au.ext.look1.w;
     float openSky = clamp(exp(-0.34f * cov.x) * 0.62f + exp(-0.30f * cov.z) * 0.38f, 0.0f, 1.0f);
     float openDn = exp(-0.42f * cov.y);
 
@@ -222,21 +278,27 @@ kernel void ae_direct_l01(constant FireBox &s [[buffer(0)]], constant AetherUni 
     float3 w4 = (w0 * w0) * (w0 * w0);
 
     bool blockSolid = (uint(au.mode.y) & 64u) == 0u;
-    float extCap = (mode == 2) ? 24.0f : 18.0f;
+    float ms = (au.ext.look2.z > 0.0f) ? min(au.ext.look2.z, 2.0f) : 0.0f;
+    // MipSH cascades shL0 across 6 octaves in ae_multi_cascade, so temper its
+    // injected Wrenninge gain slightly to stay luminous without washing flat.
+    float msGain = (mode == 2) ? (ms * 0.65f) : ms;
+    float extCap = (ms > 0.0f) ? 56.0f : ((mode == 2) ? 24.0f : 18.0f);
     float coalCap = (mode == 2) ? 36.0f : 18.0f;
 
     if (au.sunDir.w > 0.5f) {
         float3 sd = normalize(au.sunDir.xyz);
-        float tauS = ae_cone_tau(dMip, s, p, sd, maxD, extCap, blockSolid);
-        float tr = (tauS < 18.0f) ? exp(-tauS) : 0.0f;
         float3 e = au.sunRad.rgb * w0;
         float ey = dot(e, luma);
+        float tauS = (ey > 0.0f && ae_shadow_occluded(shadowTree, obj, shadowMeta, p, sd, INFINITY, 0u))
+            ? 128.0f : ae_cone_tau(dMip, s, p, sd, maxD, extCap, blockSolid);
+        float tr = (tauS < 18.0f) ? exp(-tauS) : 0.0f;
         hotL += e * tr; L1 += sd * (ey * tr);
         if (mode == 2 && tauS < 64.0f) {
             // Reduced-extinction similarity-theory forward-scatter lobe matching local lights.
             float trFwd = max(exp(-tauS * 0.30f) - tr, 0.0f) * 0.16f;
             fwdL += au.sunRad.rgb * (w4 * trFwd);
         }
+        if (msGain > 0.0f && tauS < 120.0f) fwdL += e * ae_wrenninge_octaves(tauS, w0, msGain);
         sumE += ey; sumT += ey * tr;
     }
     for (uint j = 0; j < 8u; j++) {
@@ -245,13 +307,14 @@ kernel void ae_direct_l01(constant FireBox &s [[buffer(0)]], constant AetherUni 
         float3 dl = q.center.xyz - p;
         float d2 = dot(dl, dl), dist = sqrt(max(d2, 1e-6f));
         float3 ld = dl / dist;
-        float area = q.center.w, mu = -dot(q.axis.xyz, ld);
-        float beam = (q.axis.w < 0.0f) ? 1.0f : smoothstep(q.axis.w, q.flux.w, mu);
-        if (area > 0.0f && (q.axis.w >= 0.0f || q.axis.w < -1.5f)) beam *= max(mu, 0.0f);
+        float area = q.center.w;
+        float beam = plume_lamp_beam(q, obj[lightObj[j]], -ld, bank);
         if (beam <= 0.0f) continue;
         float soft = max(abs(area), cell * cell * 4.0f);
         float gain = (area < 0.0f) ? (beam / (d2 + soft)) : (area * beam / (d2 + soft));
-        float tauL = ae_cone_tau(dMip, s, p, ld, dist, extCap, blockSolid);
+        uint ign = ((j < 4u ? shadowMeta.y : shadowMeta.z) >> ((j & 3u) * 8u)) & 255u;
+        float tauL = ae_shadow_occluded(shadowTree, obj, shadowMeta, p, ld, dist, ign)
+            ? 128.0f : ae_cone_tau(dMip, s, p, ld, dist, extCap, blockSolid);
         float trL = (tauL < 18.0f) ? exp(-tauL) : 0.0f;
         float3 e = q.flux.xyz * (gain * w0);
         float ey = dot(e, luma);
@@ -261,15 +324,19 @@ kernel void ae_direct_l01(constant FireBox &s [[buffer(0)]], constant AetherUni 
             float trFwd = max(exp(-tauL * 0.30f) - trL, 0.0f) * 0.16f;
             fwdL += q.flux.xyz * (gain * w4 * trFwd);
         }
+        if (msGain > 0.0f && tauL < 120.0f) fwdL += e * ae_wrenninge_octaves(tauL, w0, msGain);
         sumE += ey; sumT += ey * trL;
     }
-    if (!steamOnly && (s.power.x + s.power.y + s.power.z) > 1e-4f) {
+    float fsScale = au.ext.look3.w;
+    if (!steamOnly && fsScale > 0.0f && (s.power.x + s.power.y + s.power.z) > 1e-4f) {
         uint3 sz = uint3(s.grid.xyz) / 4u;
         uint3 tiles = (sz + 5u) / 6u;
         uint begin = sz.x * sz.y * sz.z;
         bool comb = (uint(au.mode.y) & 2048u) != 0u;
         float soft2 = comb ? max(cell * cell * 6.0f, 0.0012f * maxD * maxD)
                            : max(cell * cell * 18.0f, 0.004f * maxD * maxD);
+        float fsTight = au.ext.look4.x;
+        float coalCapEff = (fsTight == 1.0f) ? coalCap : min(coalCap / fsTight, 120.0f);
         // CoalLight.power is radiant intensity (integral of emission dV, W/sr);
         // the single 1/(4*pi) isotropic phase factor is applied to hotS/fwdL below.
         uint nTiles = tiles.x * tiles.y * tiles.z;
@@ -280,12 +347,16 @@ kernel void ae_direct_l01(constant FireBox &s [[buffer(0)]], constant AetherUni 
             float d2 = dot(dl, dl);
             float invD2 = 1.0f / (d2 + src.center.w + soft2);
             float3 e = src.power.xyz * (w0 * invD2);
+            if (fsScale != 1.0f) e *= fsScale;
             float ey = dot(e, luma);
             // Prune negligible tiles before cone-marching (ey bounds both direct and fwdL since wSub <= w0).
             if (ey <= max(1e-6f, 2e-4f * (sumT + dot(fwdL, luma)))) continue;
             float dist = sqrt(max(d2, 1e-6f));
             float3 ld = dl / dist;
-            float tauC = ae_cone_tau(dMip, s, p, ld, dist, coalCap, blockSolid);
+            // Internal firelight uses fire_scatter_tightness alone, decoupled from external shadow_density.
+            float tauC = ae_cone_tau(dMip, s, p, ld, dist, coalCapEff, blockSolid, false);
+            // Preserve ae_cone_tau's exact 128.0 solid-obstacle sentinel when fsTight < 1.
+            if (fsTight != 1.0f && tauC != 128.0f) tauC *= fsTight;
             float trC = (tauC < 18.0f) ? exp(-tauC) : 0.0f;
             hotL += e * trC; L1 += ld * (ey * trC);
             if (mode == 2 && tauC < 64.0f) {
@@ -297,7 +368,8 @@ kernel void ae_direct_l01(constant FireBox &s [[buffer(0)]], constant AetherUni 
                 float3 trSub = max(exp(-tauC * k0) - trC, float3(0.0f)) * (comb ? 0.50f : 0.22f)
                              + max(exp(-tauC * k1) - trC, float3(0.0f)) * (comb ? 0.12f : 0.06f);
                 float3 wSub = comb ? (w0 * (0.32f + 0.68f * w0)) : (w0 * w0);
-                fwdL += src.power.xyz * (wSub * trSub * invD2);
+                float subGain = (fsScale == 1.0f) ? invD2 : (invD2 * fsScale);
+                fwdL += src.power.xyz * (wSub * trSub * subGain);
             }
             sumE += ey; sumT += ey * trC;
         }
@@ -322,7 +394,8 @@ kernel void ae_direct_l01(constant FireBox &s [[buffer(0)]], constant AetherUni 
     } else {
         L1 += float3(0, 0.5f, 0) * (dot(au.skyRad.rgb * w0 * openSky * 6.2831853f, luma) * invEm)
             - float3(0, 0.5f, 0) * (dot(au.gndRad.rgb * w0 * openDn * 6.2831853f, luma) * invEm);
-        shL0.write(half4(half3(min(cool + hotS, float3(16000.0f)) * W), half(W)), i);
+        float3 l0Out = (ms > 0.0f) ? (cool + hotS + fwdL * (1.0f / 12.5663706f)) : (cool + hotS);
+        shL0.write(half4(half3(min(l0Out, float3(16000.0f)) * W), half(W)), i);
         shDir.write(half4(half3(clamp(L1 * (W / 12.5663706f), float3(-16000.0f), float3(16000.0f))), half(openSky)), i);
     }
 }

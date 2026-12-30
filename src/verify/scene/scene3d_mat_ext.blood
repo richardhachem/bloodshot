@@ -394,17 +394,15 @@ priv const SKIP_LENS: u32 = 16u32
 priv const SKIP_CRYO: u32 = 64u32
 priv const SKIP_PLUME_EXCLUDE: u32 = 128u32
 priv const SKIP_PLUME_EXT: u32 = 256u32
-priv const SKIP_LINEAR_FILTER: u32 = 512u32
-priv const SKIP_PASS_REVEAL: u32 = 1024u32
-priv const SKIP_FOG_AIR_EXT: u32 = 2048u32
+priv const SKIP_PASS_REVEAL: u32 = 512u32
+priv const SKIP_FOG_AIR_EXT: u32 = 1024u32
 priv const SKIP_DRAW_METAL_ONLY: u32 = SKIP_LENS | SKIP_CRYO | SKIP_PLUME_EXCLUDE | SKIP_PLUME_EXT | SKIP_FOG_AIR_EXT
-priv const SKIP_ALL_METAL_ONLY: u32 = 4063u32
+priv const SKIP_ALL_METAL_ONLY: u32 = SKIP_SPHERE_CLOUD | SKIP_MEDIUM3D | SKIP_MAT_MASKS | SKIP_MAT_EXT_OTHER | SKIP_PASS_REVEAL | SKIP_DRAW_METAL_ONLY
 
 @budget(max_heap_allocs: 0)
 priv fn scene3d_metal_only_bits(scene: Scene3D) -> u32 {
     let bits: u32 = 0u32
     if scene.spheres.spans.len() > 0 { bits = bits | SKIP_SPHERE_CLOUD }
-    if scene.mat_exts.mediums.len() > 0 { bits = bits | SKIP_MEDIUM3D }
     let count = scene.mat_exts.data.len() / MAT_EXT_WORDS
     for i in 0..count {
         let base = i * MAT_EXT_WORDS
@@ -421,12 +419,6 @@ priv fn scene3d_metal_only_bits(scene: Scene3D) -> u32 {
     if n >= CAM_WORDS {
         if scene.lens_skipped {
             bits = bits | SKIP_LENS
-        }
-        // A positive half-integer HDRI source encodes `Environment3D.linear_filter`
-        // (see `Environment3D.camera_source` and `src/linux/trace/gpu/packet.c`).
-        let env_src = scene.params[CAM_ENV_SOURCE]
-        if env_src > 0.0 && std.f32.is_finite(env_src) && env_src != std.f32.floor(env_src) {
-            bits = bits | SKIP_LINEAR_FILTER
         }
         if pass_reveal_active(scene.pass_reveal) {
             bits = bits | SKIP_PASS_REVEAL
@@ -511,9 +503,6 @@ priv fn scene3d_skipped_warnings(bits: u32, os: u8) -> Vec<str> {
     }
     if (bits & SKIP_PLUME_EXT) != 0u32 {
         out.push("$platform: Scene3D plume extended solver/render/curl/droplet/settling/expansion/flame_temp_k/chemiluminescence/viscosity/bounds fields require the Metal backend on macOS (rejected by non-macOS tracers)")
-    }
-    if (bits & SKIP_LINEAR_FILTER) != 0u32 {
-        out.push("$platform: Environment3D.linear_filter is supported on the CPU tracer and skipped on wgpu/WGSL (GPU support requires MetalRT on macOS)")
     }
     if (bits & SKIP_PASS_REVEAL) != 0u32 {
         out.push("$platform: PassReveal3D is supported on the CPU tracer and skipped on wgpu/WGSL (GPU support requires MetalRT on macOS)")

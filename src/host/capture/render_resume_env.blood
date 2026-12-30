@@ -1,4 +1,4 @@
-/// Canonical renderer environment-override fingerprinting, mismatch formatting, and
+/// Canonical renderer environment-override and scene-asset fingerprinting, mismatch formatting, and
 /// unstamped-frame guards for
 /// `ResumeStamp` (`--render --resume` and `--stills --resume`).
 ///
@@ -77,6 +77,216 @@ priv fn collect_resume_env_json() -> str needs { std.sys.Env } {
     format_resume_env_json(entries.view_of())
 }
 
+/// Streams `path` in 64 KiB chunks and returns its lowercase 64-hex SHA-256 digest.
+priv fn hash_resume_asset_file(path: str, kind: str) -> str needs { std.sys.Fs } fails { Error } {
+    let fd = try { std.sys.Fs.open(path, std.sys.OpenHow.Read)? } catch {
+        std.sys.IoError { .. } => fail err(ErrorKind.Io, "resume: cannot read $kind asset '$path'")
+    }
+    let h = std.crypto.Sha256.new()
+    let chunk = std.bytes.Bytes.with_capacity(65536)
+    let off = 0u64
+    let res: Result<(), std.sys.IoError> = try {
+        loop {
+            chunk.clear()
+            let got = std.sys.Fs.read_at(fd, off, 65536u64, mut chunk)?
+            if got == 0 { break }
+            h.update(chunk.view_of())
+            off += got
+        }
+        .Ok(())
+    } catch {
+        e => .Err(e)
+    }
+    std.sys.Fs.close_quiet(move fd)
+    match res {
+        .Ok(_) => std.enc.hex_32(h.finish())
+        .Err(_) => fail err(ErrorKind.Io, "resume: cannot read $kind asset '$path'")
+    }
+}
+
+/// Returns the backing font file path for a `FontSpec.spec`, or `.None` for a system
+/// family/PostScript name. Strips a trailing `#PostScriptName` collection fragment when the
+/// literal path does not exist, matching the native font loaders.
+priv fn resolve_font_asset_path(spec: str) -> Option<str> needs { std.sys.Fs } fails { Error } {
+    if !spec.contains("/") && !spec.contains("\\") { return .None }
+    let exists = try { std.sys.Fs.exists(spec)? } catch {
+        std.sys.IoError { .. } => fail err(ErrorKind.Io, "resume: cannot check font asset '$spec'")
+    }
+    if exists { return .Some(spec.clone()) }
+    let bytes = std.bytes.of_str(spec)
+    let i = bytes.len()
+    while i > 0 {
+        i -= 1
+        let b = bytes[i]
+        if b == '/' || b == '\\' { break }
+        if b == '#' && i > 0 { return .Some(spec[0..i].clone()) }
+    }
+    .Some(spec.clone())
+}
+
+/// Records the last-wins entry index for `slot`, matching `upload_scene_images` and
+/// `apply_scene_fonts` (both overwrite an earlier binding in the same slot).
+priv fn record_slot_winner(mut winners: Vec<(u32, u64)>, slot: u32, index: u64) {
+    for i in 0..winners.len() {
+        let (existing, _) = winners[i]
+        if existing == slot {
+            winners[i] = (slot, index)
+            return
+        }
+    }
+    winners.push((slot, index))
+}
+
+priv fn is_slot_winner(winners: [(u32, u64)], slot: u32, index: u64) -> bool {
+    for (existing, winner) in winners {
+        if existing == slot { return winner == index }
+    }
+    false
+}
+
+/// Fails with `ErrorKind.Io` when a shadowed file-backed asset cannot be opened, matching
+/// `upload_scene_images` and `apply_scene_fonts`, which still load earlier entries in order.
+priv fn check_resume_asset_readable(path: str, kind: str) needs { std.sys.Fs } fails { Error } {
+    let fd = try { std.sys.Fs.open(path, std.sys.OpenHow.Read)? } catch {
+        std.sys.IoError { .. } => fail err(ErrorKind.Io, "resume: cannot read $kind asset '$path'")
+    }
+    std.sys.Fs.close_quiet(move fd)
+}
+
+priv const RESUME_VIDEO_SLOTS: u32 = 32u32
+
+/// Reads the original UTF-8 file path of an open file-backed `VideoSource` slot on the current
+/// thread, growing the scratch buffer when a path exceeds the initial 1 KiB capacity.
+priv fn read_open_video_slot_path(slot: u32) -> Option<str> needs { Host } fails { Error } {
+    let cap = 1024u64
+    loop {
+        let buf: buf<u8> = std.buf.filled<u8>(cap, 0u8)
+        let sl: [u8] = std.buf.slice_mut<u8>(mut buf, 0, cap)
+        let len = Host.video_slot_path(slot, mut sl)
+        if len == 0 { return .None }
+        if len <= cap {
+            let ro: [u8] = std.buf.slice<u8>(buf, 0, len)
+            let raw: Vec<u8> = Vec.with_capacity(len)
+            for i in 0..len { raw.push(ro[i]) }
+            let path = try { std.text.from_utf8(raw)? } catch {
+                std.Malformed { .. } => fail err(ErrorKind.Io, "resume: open video slot $slot path is not valid UTF-8")
+            }
+            return .Some(path)
+        }
+        cap = len
+    }
+}
+
+priv const RESUME_MAP_CHUNK_WORDS: u64 = 16384u64
+
+/// Streams `Geometry3D.maps` (every RGBA8, 16-bit slope/normal/scalar, RGBA16F HDR, Radiance RGBE,
+/// encoded PNG/JPEG, and 3D volume record, including width/format-flag and height headers) plus
+/// `map_count` and word length through SHA-256 in at most 64 KiB little-endian chunks, avoiding a
+/// second full copy of large textures.
+priv fn hash_resume_geometry_maps(maps: [u32], map_count: u32) -> str {
+    let h = std.crypto.Sha256.new()
+    let hdr = std.bytes.Bytes.with_capacity(12)
+    hdr.push_u32_le(map_count)
+    hdr.push_u64_le(maps.len())
+    h.update(hdr.view_of())
+    let n = maps.len()
+    if n > 0 {
+        let cap_words = if n < RESUME_MAP_CHUNK_WORDS { n } else { RESUME_MAP_CHUNK_WORDS }
+        let raw: buf<u8> = std.buf.filled<u8>(cap_words * 4, 0u8)
+        let i = 0u64
+        while i < n {
+            let count = if n - i > RESUME_MAP_CHUNK_WORDS { RESUME_MAP_CHUNK_WORDS } else { n - i }
+            let dst: [u8] = std.buf.slice_mut<u8>(mut raw, 0, count * 4)
+            write_u32_slice_le(mut dst, 0, maps, i, count)
+            h.update(std.buf.slice<u8>(raw, 0, count * 4))
+            i += count
+        }
+    }
+    std.enc.hex_32(h.finish())
+}
+
+/// Returns the canonical sorted JSON object mapping each slot's winning file-backed `Scene.images`
+/// and `Scene.fonts` entry, each open file-backed `VideoSource` path (`"video:<path>"`), and any
+/// non-empty `Scene.geometry.maps` bank (`"geometry:maps"`) to its SHA-256 content digest.
+/// Duplicate registrations for the same
+/// slot resolve last-wins, matching `upload_scene_images` and `apply_scene_fonts` across macOS,
+/// Linux, and Windows: a later non-empty `ImageSpec.sf_symbol` or system font family/PostScript
+/// name clears an earlier file binding on that slot, while `slot == 0` and empty-path `ImageSpec`
+/// entries are ignored as no-ops. Non-file winners, `motion-take:` sources, and empty geometry map
+/// banks are omitted (keeping mapless v4 stamps byte-identical);
+/// unreadable file entries (including shadowed ones, which runtime registration still opens) fail
+/// with `ErrorKind.Io`.
+priv fn collect_resume_assets_json(
+    images: [ImageSpec],
+    fonts: [FontSpec],
+    geometry: Geometry3D = Geometry3D {},
+) -> str needs { std.sys.Fs, Host } fails { Error } {
+    let image_winners: Vec<(u32, u64)> = []
+    for i in 0..images.len() {
+        let slot = images[i].slot
+        if slot == 0u32 || images[i].path.is_empty() { continue }
+        record_slot_winner(mut image_winners, slot, i)
+    }
+    let font_winners: Vec<(u32, u64)> = []
+    for i in 0..fonts.len() {
+        record_slot_winner(mut font_winners, fonts[i].slot.to_u32(), i)
+    }
+    let entries: Vec<(str, str)> = []
+    let keys: Vec<str> = []
+    for i in 0..images.len() {
+        let slot = images[i].slot
+        let path = images[i].path
+        if slot == 0u32 || path.is_empty() || images[i].symbol.is_some() { continue }
+        if !is_slot_winner(image_winners.view_of(), slot, i) {
+            check_resume_asset_readable(path, "image")?
+            continue
+        }
+        let digest = hash_resume_asset_file(path, "image")?
+        let key = "image:$slot:$path"
+        keys.push(key.clone())
+        entries.push((key, digest))
+    }
+    for i in 0..fonts.len() {
+        let slot = fonts[i].slot
+        let spec = fonts[i].spec
+        if resolve_font_asset_path(spec)? is .Some(font_path) {
+            if !is_slot_winner(font_winners.view_of(), slot.to_u32(), i) {
+                check_resume_asset_readable(font_path, "font")?
+                continue
+            }
+            let digest = hash_resume_asset_file(font_path, "font")?
+            let key = "font:$slot:$spec"
+            keys.push(key.clone())
+            entries.push((key, digest))
+        }
+    }
+    for slot in 0u32..RESUME_VIDEO_SLOTS {
+        if read_open_video_slot_path(slot)? is .Some(path) {
+            let key = "video:$path"
+            if lookup_last_entry(entries.view_of(), key).is_some() { continue }
+            let digest = hash_resume_asset_file(path, "video")?
+            keys.push(key.clone())
+            entries.push((key, digest))
+        }
+    }
+    if geometry.maps.len() != 0 || geometry.map_count != 0u32 {
+        let key = "geometry:maps"
+        keys.push(key.clone())
+        entries.push((key, hash_resume_geometry_maps(geometry.maps.view_of(), geometry.map_count)))
+    }
+    keys.sort()
+    let out: str = "{"
+    let wrote = false
+    for key in keys {
+        if lookup_last_entry(entries.view_of(), key) is .Some(val) {
+            if wrote { out.push(",") }
+            out.push("${std.json.encode(key)}:${std.json.encode(val)}")
+            wrote = true
+        }
+    }
+    out.push("}")
+    out
+}
 /// Packs the resolved params JSON and optional non-empty renderer env JSON into one string
 /// for `FilmParams.finish()` -> `run_scene_cli`. A raw NUL byte cannot appear in OS argv or
 /// in `std.json.encode` output (which escapes NUL as `\u0000`), so splitting is unambiguous.
@@ -126,6 +336,7 @@ priv fn describe_resume_mismatch(existing: ResumeStamp, expected: ResumeStamp) -
     if existing.views != expected.views { push_mismatch(mut diffs, "views", existing.views, expected.views) }
     if existing.params != expected.params { diffs.push(describe_json_object_mismatch("params", existing.params, expected.params)) }
     if existing.env != expected.env { diffs.push(describe_json_object_mismatch("env", existing.env, expected.env)) }
+    if existing.assets != expected.assets { diffs.push(describe_json_object_mismatch("assets", existing.assets, expected.assets)) }
     std.text.join(diffs, ", ")
 }
 

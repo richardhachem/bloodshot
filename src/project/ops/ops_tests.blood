@@ -375,3 +375,50 @@ test "project.ops: proj_opsp_scale_frame handles i64 extremes and non-positive r
     assert proj_opsp_scale_frame(10, 0, std.i64.MIN, 1) == .None
     assert proj_opsp_scale_frame(10, 0, 1, std.i64.MIN) == .None
 }
+
+test "project.ops: scale_values preserves out-of-range BigInt values" {
+    let pos = proj_opsp_scale_value(PJson.BigInt("100000000000000000000"), PJson.Int(0), PJson.Float(0.5))
+    assert pjson_as_f64(pos) == .Some(5.0e19)
+    let neg = proj_opsp_scale_value(PJson.BigInt("-100000000000000000000"), PJson.Int(10), PJson.Float(0.5))
+    assert pjson_as_f64(neg) == .Some(-5.0e19)
+}
+
+test "project.ops: scale_values handles i64 extreme values and anchors without overflow" {
+    let min_anchor = proj_opsp_scale_value(PJson.Int(1), PJson.Int(std.i64.MIN), PJson.Float(0.5))
+    assert pjson_as_f64(min_anchor) == .Some(-4611686018427387904.0)
+    let full_pos = proj_opsp_scale_value(PJson.Int(std.i64.MAX), PJson.Int(std.i64.MIN), PJson.Float(0.5))
+    assert pjson_as_f64(full_pos) == .Some(0.0)
+    let full_neg = proj_opsp_scale_value(PJson.Int(std.i64.MIN), PJson.Int(std.i64.MAX), PJson.Float(0.5))
+    assert pjson_as_f64(full_neg) == .Some(0.0)
+    let max_val = proj_opsp_scale_value(PJson.Int(std.i64.MAX), PJson.Int(-1), PJson.Float(0.5))
+    assert pjson_as_f64(max_val) == .Some(4611686018427387904.0)
+    let bool_val = proj_opsp_scale_value(PJson.Bool(true), PJson.Int(std.i64.MIN), PJson.Float(0.5))
+    assert pjson_as_f64(bool_val) == .Some(-4611686018427387904.0)
+    // Exact integer difference above 2^53 stays intact.
+    let near = proj_opsp_scale_value(
+        PJson.Int(9_007_199_254_740_993),
+        PJson.Int(9_007_199_254_740_992),
+        PJson.Float(4.0),
+    )
+    assert pjson_as_f64(near) == .Some(9_007_199_254_740_996.0)
+
+    // End-to-end: extreme anchors do not trap on i64 subtraction.
+    let doc_pos = scale_keys_doc(r#"{"at":0,"value":1}"#, 100)?
+    let op_min = proj_parse_json(
+        r#"[{"op":"scale_values","id":"a","props":["tx"],"anchor":-9223372036854775808,"factor":0.5}]"#
+    )?
+    assert (try proj_ops_apply(pjson_clone(doc_pos), op_min, false)).is_err()
+    let doc_neg = scale_keys_doc(r#"{"at":0,"value":-2}"#, 100)?
+    let op_max = proj_parse_json(
+        r#"[{"op":"scale_values","id":"a","props":["tx"],"anchor":9223372036854775807,"factor":0.5}]"#
+    )?
+    assert (try proj_ops_apply(doc_neg, op_max, false)).is_err()
+    let op_in_range = proj_parse_json(
+        r#"[{"op":"scale_values","id":"a","props":["tx"],"anchor":-9223372036854775808,"factor":0.9999999999999999}]"#
+    )?
+    let scaled = proj_ops_apply(doc_pos, op_in_range, false)?
+    let .Arr(clips) = pjson_get(scaled, "clips") ?? PJson.Null else { fail proj_failed("missing clips") }
+    let tx_obj = pjson_get(clips[0], "transform") ?? PJson.Null
+    let .Arr(keys) = pjson_get(tx_obj, "tx") ?? PJson.Null else { fail proj_failed("missing tx") }
+    assert pjson_as_f64(pjson_get(keys[0], "value") ?? PJson.Null) == .Some(-1024.0)
+}

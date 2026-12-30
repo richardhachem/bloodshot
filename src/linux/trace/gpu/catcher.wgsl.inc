@@ -9,7 +9,7 @@ fn caught(h:Hit,r:Ray,time:f32,through:f32,n:Net,key:u32)->vec4f {
         var s:Light;
         if(k==0u) {
             if(cam.lights==0u && cam.envP<=0.) {continue;}
-            s=propose(p,draw(n,key+5u),draw(n,key+6u),draw(n,key+7u),false,false);
+            s=propose(p,p,vec3f(0),draw(n,key+5u),draw(n,key+6u),draw(n,key+7u),false,false);
             if(!(s.pdf>0.)) {continue;}
             s.power*=max(0.,dot(g,s.d))/(pi*s.pdf);
         } else {

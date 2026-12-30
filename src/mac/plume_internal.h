@@ -41,6 +41,21 @@ static_assert(sizeof(BsFireBox) == 2288 && sizeof(BsFireBox) < 4096 && alignof(B
 // Opaque mid-shutter obstacles for secondary packet flights.
 BsAccel bs_plume_walls(id<MTLCommandBuffer> cb,const BsTrace *frame,const BsFireBox *box,
                         const float *vertices,const uint32_t *indices,char *err,size_t cap);
+// Scene-wide static mid-shutter opaque shadow TLAS for baked uncoupled plume
+// lighting (MipCone, MipSH, Hybrid residual, NeumannP1).
+typedef struct {
+    BsAccel tree;
+    NSArray<BsAccel> *blas;
+    simd_uint4 meta; // x = active (0/1), y = ignore[0..3], z = ignore[4..7], w = hasShadowGroup (0/1)
+    uint32_t lightObj[8];
+} BsPlumeShadow;
+bool bs_plume_shadow_tree(id<MTLCommandBuffer> cb, const BsTrace *frame, const uint8_t lightIgnore[8],
+                          BsPlumeShadow *out, char *err, size_t cap);
+void bs_plume_shadow_bind(id<MTLCommandBuffer> cb, id<MTLComputeCommandEncoder> ce,
+                          const BsPlumeShadow *sh, id<MTLBuffer> objects);
+void bs_plume_shadow_commit(void);
+void bs_plume_shadow_discard(void);
+void bs_plume_shadow_forget(void);
 typedef struct {
     simd_float4 r0, r1, r2, center, halfExt, vel, omega;
 } BsMovingObb;
@@ -90,11 +105,12 @@ bool bs_aether_clear_fuel(id<MTLCommandBuffer> cb,id<MTLTexture> field,char *err
 bool bs_impact_light_field(id<MTLCommandBuffer> cb, const BsFireBox *box, float age, float diameter,
                            id<MTLTexture> field, char *err, size_t cap);
 NSString *bs_aether_vol_msl(void);
-BsMetalDigest bs_plume_library_digest(void);
+bool bs_plume_compile_pipelines(const char *kind, NSString *const *names, size_t count,
+                                id<MTLComputePipelineState> __strong *out, char *err, size_t cap);
 void bs_aether_forget(void);
 void bs_aether_forget_slot(unsigned slot);
 void bs_aether_select_slot(unsigned slot);
-bool bs_aether_init(id<MTLLibrary> lib, const BsFireBox *box, unsigned flags, unsigned mode,
+bool bs_aether_init(const BsFireBox *box, unsigned flags, unsigned mode,
                     bool hasMoving, bool hasSettle, bool hasVisc, char *err, size_t cap);
 void bs_aether_reset_flowmap(id<MTLCommandBuffer> cb, const BsFireBox *box);
 bool bs_aether_fm_save(id<MTLCommandBuffer> cb, unsigned snapIdx, int tick, bool bothTex, char *err, size_t cap);
@@ -122,6 +138,7 @@ typedef struct {
     id<MTLTexture> restA0, restB0, restA1, restB1;
     id<MTLTexture> bodyA, bodyB, volume, scatter;
     id<MTLBuffer> lights;
+    const BsPlumeShadow *shadow;
     int halfIdx;
     bool doLight;
     bool copyPrefilter;
@@ -131,7 +148,8 @@ typedef struct {
     const BsFireBox *box;
     BsAetherUni *au;
     id<MTLTexture> dMip, shape, bodyA, bodyB, scatter, outDir;
-    id<MTLBuffer> lights;
+    id<MTLBuffer> lights, objects;
+    const BsPlumeShadow *shadow;
 } BsAetherR5Spec;
 
 bool bs_aether_step(id<MTLCommandBuffer> cb, const BsAetherStepSpec *spec, char *err, size_t cap);
@@ -139,7 +157,7 @@ bool bs_aether_shade(id<MTLCommandBuffer> cb, const BsAetherShadeSpec *spec, cha
 void bs_aether_get_textures(id<MTLTexture> __strong *outDir, id<MTLTexture> __strong *outMaj, float *outMajMax);
 bool bs_aether_get_maj_bounds(uint32_t outBounds[6]);
 NSString *bs_aether_r5_msl(void);
-bool bs_aether_r5_init(id<MTLLibrary> lib, const BsFireBox *box, char *err, size_t cap);
+bool bs_aether_r5_init(const BsFireBox *box, char *err, size_t cap);
 bool bs_aether_r5_solve(id<MTLCommandBuffer> cb, const BsAetherR5Spec *spec, char *err, size_t cap);
 void bs_aether_r5_select_slot(unsigned slot);
 void bs_aether_r5_forget_slot(unsigned slot);

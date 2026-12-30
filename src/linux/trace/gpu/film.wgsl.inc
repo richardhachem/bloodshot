@@ -1,5 +1,9 @@
 // Immutable packet and static resources. A batch owns a strip of pixels
 // through a contiguous prefix of samples, not a random set of ray indices.
+struct LampPick {
+    center:vec3f, r2:f32, z:vec3f, cosE:f32, flux:f32, cosOuter:f32, cosIn:f32, pmf:f32,
+    x:vec3f, kind:u32, y:vec3f, back:f32, id:u32,
+}
 struct Batch {
     eye:vec4f, aim:vec4f, sky:vec4f, quality:vec4f, limits:vec4f,
     tuning:vec4f, dome:vec4f, air:vec4f, dust:vec4f, env:vec4f,
@@ -7,7 +11,7 @@ struct Batch {
     lattice:vec4f, probes:vec4f, history:vec4f, bank:vec4f, box:vec4f, extent:vec4f,
     size:vec2u, top:u32, lights:u32,
     origin:u32, rows:u32, first:u32, end:u32,
-    skyOffset:u32, skySize:vec2u,
+    skyOffset:u32, lightTree:u32, skySize:vec2u,
     mode:u32, envP:f32, backdrop:u32, diBase:u32,
     diOrigin:u32, diRows:u32, diFields:u32, cells:u32, iteration:u32, panes:u32,
     stellar:u32, draws:u32, orbit:u32, count:u32,
@@ -16,6 +20,8 @@ struct Batch {
     fogSunInscatter:f32, fogAnisotropy:f32, cloth:u32,
     fog0:vec4f, fog1:vec4f, glass:vec4f,
     tile:u32, place:u32, moment:f32, spare:u32,
+    distantMass:f32, finiteMass:f32, spare1:f32, spare2:f32,
+    lamp:array<LampPick,16>,
 }
 struct Object {
     x:vec4f, y:vec4f, z:vec4f, offset:vec4f, base:vec4f,

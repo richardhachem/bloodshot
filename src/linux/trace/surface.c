@@ -6,18 +6,7 @@
 
 // Smooth object-space value noise. Derivative is analytic: bump, wetness and
 // pigment can share the same field without six shifted evaluations per hit.
-static inline float relief_val(V p) {
-  V a=__builtin_elementwise_floor(p),u=p-a;
-  u=u*u*(3-2*u);
-  int x=(int)bound(a.x,-2.e9f,2.e9f), y=(int)bound(a.y,-2.e9f,2.e9f), z=(int)bound(a.z,-2.e9f,2.e9f);
-  unsigned k=x+379u*y+104729u*z;
-  V4 l={uniform(k),uniform(k+1),uniform(k+379),uniform(k+380)};
-  k+=104729u;
-  V4 h={uniform(k),uniform(k+1),uniform(k+379),uniform(k+380)};
-  V4 q=l+u.z*(h-l);
-  V2 rows=q.xz+u.x*(q.yw-q.xz);
-  return lerp(rows.x,rows.y,u.y)-.5f;
-}
+static inline float relief_val(V p) { return pt_relief_val(p); }
 static V4 relief(V p) {
   V a=__builtin_elementwise_floor(p),u=p-a;
   V du=6*u*(1-u);
@@ -32,7 +21,6 @@ static V4 relief(V p) {
   return (V4){du.x*lerp(q.y-q.x,q.w-q.z,u.y),du.y*(rows.y-rows.x),
               du.z*lerp(lerp(d.x,d.y,u.x),lerp(d.z,d.w,u.x),u.y),lerp(rows.x,rows.y,u.y)-.5f};
 }
-float pt_noise(V p) { return relief_val(p)+.5f; }
 
 #include "surface_detail.h"
 // Cache flat, rigid facet frames in world space. Keep both tangent
@@ -78,8 +66,7 @@ static bool eligible(const World *w,const Object *o) {
 }
 void pt_specialize(World *w) {
   pt_packs(w);
-  bool clear_shadow=w->glass && !w->dispersion && w->c[BS_CAM_DENOISE_PASSES]>0 && w->c[BS_CAM_HISTORY_COUNT]==0 &&
-      w->c[BS_CAM_FIREFLY_LIMIT]>0 && w->c[BS_CAM_PHOTONS]==0 && w->c[BS_CAM_BOUNCES]>=4;
+  bool clear_shadow=pt_clear_shadow(w);
   w->softboxes=w->light_count && !w->panes && !clear_shadow && !w->mediums && !w->dome && !w->fire && !haze(w->c);
   for (unsigned i=0;i<w->light_count;i++) {
     const Material *m=&w->objects[w->lights[i]].m;
@@ -116,11 +103,10 @@ void pt_specialize(World *w) {
 }
 typedef struct {
   Triangle t;
-  V normal;
+  V normal,raw_normal;
   Pose pose;
   Span span;
   const float *a,*b,*c;
-  float radial;
 } Face;
 static Face face(const World *w,Hit h,float time) {
   const Object *o=w->objects+h.id;
@@ -135,7 +121,7 @@ static Face face(const World *w,Hit h,float time) {
   // Exactly preserve a constant normal instead of interpolating roundoff.
   V normal=constant(na,nb,nc) ? na : (1-h.u-h.v)*na+h.u*nb+h.v*nc;
   V n=shading(o->moves ? dual(pose.b) : o->dual,normal,t.g);
-  return (Face){t,n,pose,span,a,b,c,norm(normal)};
+  return (Face){t,n,normal,pose,span,a,b,c};
 }
 // A tube resolves the chord intercepted by the ray. A ribbon represents
 // a bed of parallel fibres. Both have the same root-to-tip (+V) axis.
@@ -152,7 +138,8 @@ static void strand(Surface *s,Face f,V view,float time) {
   if (a[7]==b[7] && b[7]==c[7]) {
     axis=s->geometric*(entry==(a[7]>.5f) ? 1 : -1);
   } else if (turn>0 && x[7]==y[7] && (a[6]==b[6] || b[6]==c[6] || a[6]==c[6])) {
-    V radial=f.normal*(entry ? f.radial : -f.radial);
+    float rlen=norm(f.raw_normal);
+    V radial=f.normal*(entry ? rlen : -rlen);
     h=pt_fiber_impact(axis,view,radial,edge,turn);
   } else {
     radius=RibbonRadius;
@@ -229,6 +216,17 @@ Surface pt_surface_yarn(const World *w,Hit h,Ray r,float time,float width,Axes f
   Surface s={f,f,point(pose,local),local,g,m->base.xyz,m->emit.xyz,m->base.w,m->optic.y,0.f,m->emit.w,0,1.f,width,front,n,
       {1,0},{0,0},0.f,0.f,m->base.w,rgb(1.f),m->finish.x,NULL,NULL,{0},
       tri_pos_err(pose.b,t.a,t.ab,t.ac,g)};
+  bool inst=m->finish.w==0;
+  bool has_maps=m->maps.x || m->maps.y || m->maps.z || m->pbr.x || m->pbr.y || m->pbr.z ||
+                m->scatter.w || (inst && (m->aux_maps.x || m->aux_maps.y || m->aux_maps.z));
+  // Fast exit for plain untextured smooth instances (no UV footprint, maps,
+  // paint, extensions, procedural relief, weathering, wetness, or fire char).
+  if (inst && !has_maps && !o->ext && !(span.count&PaintBit) && m->cone.w!=6 &&
+      !(m->finish.y>0) && !(m->detail.w>0) && !(m->z.w>0) && !(m->x.w>0) &&
+      !(w->fire && m->close_x.w>=2)) {
+    s.base=clip(s.base);
+    return s;
+  }
   Domain d={};
   float paint_dr=0.f,paint_dm=0.f;
   if (span.count&PaintBit) {
@@ -247,14 +245,17 @@ Surface pt_surface_yarn(const World *w,Hit h,Ray r,float time,float width,Axes f
   if (m->finish.w==-1 && !m->maps.x) s.base*=st.x;
   // The projected stratum belongs only to the measured image: leave
   // guide lookups, procedural grain and secondary ray cones alone.
-  float map_width=width;
-  if (raster && w->map_pitch) map_width*=lo(1,w->map_pitch*hi(0,dot(r.d,frame.z)));
-  UV uv=footprint(st,t.u,t.v,t.edge,t.other,r.d,m->maps.w,map_width,frame);
-  UV coat_uv=uv;
-  bool inst=m->finish.w==0;
   const BsMatExt *ext=inst ? o->ext : NULL;
   uint32_t ext_bits=ext ? ext->present_bits : 0u;
   bool has_ext=ext && (ext_bits || ext->weave_warp);
+  bool need_uv=has_maps || has_ext || m->y.w || (m->finish.w==-2 && m->lamp.y);
+  float map_width=width;
+  UV uv={0};
+  if (need_uv) {
+    if (raster && w->map_pitch) map_width*=lo(1,w->map_pitch*hi(0,dot(r.d,frame.z)));
+    uv=footprint(st,t.u,t.v,t.edge,t.other,r.d,m->maps.w,map_width,frame);
+  }
+  UV coat_uv=uv;
   float eff_coat=m->finish.x,eff_norm_str=m->detail.y,eff_coat_norm_str=inst ? m->surface.w : 1.f;
   float eff_wear=m->detail.w,eff_weather=m->z.w,eff_height=m->aux_maps.w;
   PtMaskCoord mc={0};
@@ -306,8 +307,10 @@ Surface pt_surface_yarn(const World *w,Hit h,Ray r,float time,float width,Axes f
     // Explicit subsurface mask overrides the legacy roughness_map.g/.b piggyback.
     s.tissue=(V2){sat(pt_mask_sample1(w->maps,ext->slots[BS_MAT_EXT_SUBSURFACE],mc)),0.f};
   }
+  float orm_ao=0.f;
   if (m->pbr.x) {
     V mr=use_tri ? pt_tri_map(w->maps,m->pbr.x,tri_p,n,tri_scale,width,false) : read_map(w,m->pbr.x,false,uv);
+    orm_ao=mr.x;
     s.rough*=mr.y; s.metal*=mr.z;
     if (s.weft_share>0.f) s.weft_rough*=mr.y;
   }
@@ -321,7 +324,8 @@ Surface pt_surface_yarn(const World *w,Hit h,Ray r,float time,float width,Axes f
     float ao_str=sat(m->spec_tint.w);
     if (ext_bits&(1u<<BS_MAT_EXT_AO_STRENGTH))
       ao_str=sat(pt_mask_apply1(w->maps,ext->slots[BS_MAT_EXT_AO_STRENGTH],ao_str,mc));
-    float ao_tex=(use_tri ? pt_tri_map(w->maps,m->aux_maps.y,tri_p,n,tri_scale,width,false) : read_map(w,m->aux_maps.y,false,uv)).x;
+    float ao_tex=m->aux_maps.y==m->pbr.x ? orm_ao
+        : (use_tri ? pt_tri_map(w->maps,m->aux_maps.y,tri_p,n,tri_scale,width,false) : read_map(w,m->aux_maps.y,false,uv)).x;
     s.ao=lerp(1.f,sat(ao_tex),ao_str);
   }
   if (ext_bits) {
@@ -503,19 +507,24 @@ float pt_sheer_hit_tau(const World *w,Hit h,uint32_t sheer,V dir,float time,V *g
 // blockers. The two surface points share pigment, but not light or relief.
 typedef struct { V p,n,g; } SkinPoint;
 static bool receiver(const World *w,unsigned id,V start,V axis,float reach,float time,
-                     float width,float side,SkinPoint *out) {
+                     float width,float side,float metal_u,SkinPoint *out) {
   Ray ray={start,-axis};
   Hit h=pt_hit(w,ray,time,NearestShadow,0,reach);
   if (h.id!=id) return false;
+  const Object *o=w->objects+id;
+  const Material *m=&o->m;
+  bool has_metal_map=m->emit.w>0.f && (m->pbr.x || m->pbr.z);
   if (pt_is_sphere_hit(w,id)) {
     V hp=start-axis*h.t;
     V n=pt_sphere_hit_frame(w->spheres,h.tri,time,axis,&hp);
     if (dot(n,axis)*side<.66f) return false;
+    if (has_metal_map) {
+      float metal=pt_sphere_surface(w,h,ray,time,width,basis(-axis),false).metal;
+      if (metal>=1.f || (metal>0.f && metal_u<metal)) return false;
+    }
     *out=(SkinPoint){hp,n,n};
     return true;
   }
-  const Object *o=w->objects+id;
-  const Material *m=&o->m;
   Face f=face(w,h,time);
   Triangle t=f.t;
   V n=f.normal;
@@ -523,7 +532,7 @@ static bool receiver(const World *w,unsigned id,V start,V axis,float reach,float
   V g=dot(n,t.g)>0 ? t.g : -t.g;
   const BsMatExt *ext=m->finish.w==0 ? o->ext : NULL;
   bool has_sss_mask=ext && (ext->present_bits&(1u<<BS_MAT_EXT_SUBSURFACE));
-  if (m->maps.y || m->maps.z || has_sss_mask) {
+  if (m->maps.y || m->maps.z || has_sss_mask || has_metal_map) {
     V2 st=t.st+h.u*t.u+h.v*t.v;
     UV uv=footprint(st,t.u,t.v,t.edge,t.other,-axis,m->maps.w,width,basis(-axis));
     if (has_sss_mask) {
@@ -535,6 +544,14 @@ static bool receiver(const World *w,unsigned id,V start,V axis,float reach,float
       PtMaskCoord mc={uv.xy,uv.dx,uv.dy,lp,ln,width*inv_s,m->maps.w};
       if (pt_mask_sample1(w->maps,ext->slots[BS_MAT_EXT_SUBSURFACE],mc)<.5f) return false;
     } else if (m->maps.z && read_map(w,m->maps.z,false,uv).y<.5f) return false;
+    // Gate remote exits by the OpenPBR dielectric fraction (1 - metallic);
+    // rejected probes fall back to local reflection at the entry point.
+    if (has_metal_map) {
+      float metal=m->emit.w;
+      if (m->pbr.x) metal*=read_map(w,m->pbr.x,false,uv).z;
+      if (m->pbr.z) metal*=read_map(w,m->pbr.z,false,uv).x;
+      if (metal>=1.f || (metal>0.f && metal_u<metal)) return false;
+    }
     if (m->maps.y) {
       Axes b=tangent(n,t.tx,t.ty);
       V q=2*read_map(w,m->maps.y,false,uv)-1;
@@ -609,7 +626,9 @@ V pt_diffuse(const World *w,unsigned id,float time,float width,Net n,unsigned ke
   SkinPoint at={p,l->m->maps.y ? s->frame.z : s->level,axis};
   float reach=.44f*r,dist=r,jac=1;
   V start=p+mul(basis(axis),v3(xy.x,xy.y,reach));
-  if (reach>norm(offset(p,axis)-p) && receiver(w,id,start,axis,2*reach,time,width,1,&at)) {
+  bool has_metal_map=l->m->emit.w>0.f && (l->m->pbr.x || l->m->pbr.z);
+  float metal_u=has_metal_map ? uniform(salt^0x517cc1b7u) : 1.f;
+  if (reach>norm(offset(p,axis)-p) && receiver(w,id,start,axis,2*reach,time,width,1,metal_u,&at)) {
     dist=hi(r,norm(at.p-p));
     jac=r/(dist*fabsf(dot(axis,at.g)));
   }
@@ -618,7 +637,8 @@ V pt_diffuse(const World *w,unsigned id,float time,float width,Net n,unsigned ke
   if (s->tissue.y>.15f) {
     SkinPoint back;
     V inside=offset(at.p,-at.g);
-    if (receiver(w,id,inside,at.g,12*hi(mm,peak(d)),time,width,-1,&back)) {
+    float back_u=has_metal_map ? uniform(salt^0x27d4eb2fu) : 1.f;
+    if (receiver(w,id,inside,at.g,12*hi(mm,peak(d)),time,width,-1,back_u,&back)) {
       V share=.5f*s->tissue.y*exp3(-norm(at.p-back.p)/(3*d));
       float chance=peak(share);
       if (uniform(salt^0x4da7bdbbu)<chance) {

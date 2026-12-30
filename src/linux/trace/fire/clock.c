@@ -106,7 +106,7 @@ const char *fire_advance(Fire *f,unsigned end) {
   }
   if (!end) return NULL;
   unsigned cap=f->box.n.z<16 ? f->box.n.z : 16;
-  unsigned workers=bs_cpu_budget();
+  unsigned workers=bs_rows_cpus();
   if (workers>cap) workers=cap;
   if (workers<1) workers=1;
   Team team={.f=f,.count=1,.first=first+1,.last=end,.bytes=bytes};

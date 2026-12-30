@@ -190,8 +190,7 @@ static inline __attribute__((always_inline)) V path(
     if (m->finish.w>0 || (!terminal && m->medium.w<=1 && !m->pbr.y && peak(m->emit.xyz)>0)) {
       // The explicit forward estimator owns E→opaque→transmission(s)→spot.
       if (receiver && caustic && !inside && ((m->finish.w==BS_DRAW_SPOT && m->lamp.z && c[BS_CAM_PHOTONS]) ||
-          (w->glass && !w->dispersion && c[BS_CAM_DENOISE_PASSES]>0 && c[BS_CAM_HISTORY_COUNT]==0 &&
-          c[BS_CAM_FIREFLY_LIMIT]>0 && c[BS_CAM_PHOTONS]==0 && c[BS_CAM_BOUNCES]>=4))) break;
+          pt_clear_shadow(w))) break;
       float ratio=1;
       if (pdf>0 && m->finish.w>0 && m->finish.w!=4) {
         Ray lr=last_dist>0.f ? (Ray){r.o-r.d*last_dist,r.d} : r;
@@ -413,7 +412,7 @@ static inline __attribute__((always_inline)) V path(
     Response f=pt_eval(&l,d);
     pdf=f.pdf; last_dist=0.f;
     if (!(pdf>1.e-9f)) break;
-    if (w->light_tree) {
+    if (w->light_count) {
       last_lt_pos=l.fiber ? s.p : pt_offset(&s,s.geometric);
       last_lt_n=pt_light_tree_normal(&l);
     }
@@ -449,10 +448,8 @@ static inline __attribute__((always_inline)) V path(
   return sum;
 }
 
-static inline __attribute__((always_inline)) void pixels(void *ptr,unsigned y,bool simple) {
-  Exposure *e=ptr;
+static inline __attribute__((always_inline)) void pixels(Exposure *e,unsigned y,unsigned x0,unsigned x1,bool simple) {
   const float *c=e->world->c;
-  unsigned x0=e->roi_x,x1=x0+e->roi_w;
   for (unsigned x=x0;x<x1;x++) {
     unsigned pixel=y*e->width+x;
     Net n={hash32(pixel+(uint32_t)c[BS_CAM_SAMPLE_TICK]*0x9e3779b9u),0,(e->control&White)!=0};
@@ -596,6 +593,8 @@ static inline __attribute__((always_inline)) void pixels(void *ptr,unsigned y,bo
     }
   }
 }
-static void direct_row(void *ptr,unsigned y) { Exposure *e=ptr; pixels(e,e->roi_y+y,true); }
-static void row(void *ptr,unsigned y) { Exposure *e=ptr; pixels(e,e->roi_y+y,false); }
+static __attribute__((noinline)) void direct_range(Exposure *e,unsigned y,unsigned x0,unsigned x1) { pixels(e,y,x0,x1,true); }
+static __attribute__((noinline)) void full_range(Exposure *e,unsigned y,unsigned x0,unsigned x1) { pixels(e,y,x0,x1,false); }
+static void direct_row(void *ptr,unsigned y) { Exposure *e=ptr; direct_range(e,e->roi_y+y,e->roi_x,e->roi_x+e->roi_w); }
+static void row(void *ptr,unsigned y) { Exposure *e=ptr; full_range(e,e->roi_y+y,e->roi_x,e->roi_x+e->roi_w); }
 #include "integrate_render.h"

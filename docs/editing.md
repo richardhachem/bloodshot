@@ -40,19 +40,40 @@ This tool can build without `bloodshot sync` or a GPU. On macOS it uses Apple's
 built-in frameworks (AVFoundation, CoreMedia, CoreVideo, CoreGraphics, CoreText
 and ImageIO) for decoding, RGB conversion, PNG encoding and captions in one
 process, with no FFmpeg, ImageMagick or Homebrew packages required. On Linux it
-links FFmpeg 8+ (including libavfilter) and ImageMagick; for byte-exact Linux
-pixel comparisons, use the same FFmpeg version on both sides, because the `scale`
+links FFmpeg 8+ (including libavfilter) and FreeType; for byte-exact Linux
+picture comparisons, use the same FFmpeg version on both sides, because the `scale`
 filter changed how it places chroma samples in 9.1.
 
-The Linux x86-64 build expects FFmpeg 8+ development libraries in the system
-paths or under `/usr/local`, and Debian's `libmagickwand-6.q16-dev`. Windows
+The Linux build expects FFmpeg 8+ development libraries in the system
+paths or under `/usr/local`, and FreeType development headers (for example
+`libfreetype-dev` on Debian/Ubuntu; no ImageMagick required). Windows
 users can use `review`. The standalone binary uses
 `assets/fonts/ibm-plex-mono-400.ttf` from the working directory for sheets; set
 `BLOODSHOT_FRAMES_FONT` to the font's full path when running it elsewhere. Run
 `blood run tools.frames_parity.main` with FFmpeg (including libx264) and ffprobe
-to compare test movies with `review` (byte-exact on Linux; bounded MAE and AAC
-peak tolerances on macOS for VideoToolbox chroma upsampling, AudioToolbox AAC
-rounding and CoreText caption rasterization).
+to compare test movies with `review` (byte-exact pictures and AAC peaks on Linux,
+bounded MAE and AAC peak tolerances on macOS for VideoToolbox chroma upsampling
+and AudioToolbox AAC rounding, and bounded caption-bar MAE against `magick` for
+native FreeType and CoreText rasterization).
+
+To find shot boundaries and audio cues on an editing frame grid, run `project landmarks`:
+
+```sh
+./scripts/bloodshot project landmarks cut.mp4 --rate 30
+```
+
+Each entry in `cuts` gives `frame`, `seconds`, `kind` and `strength`, ordered by
+`(frame, kind)`. Video streams report hard cuts as `"picture"` using FFmpeg's 0..1 RGB
+scene-change score (default `--picture-threshold 0.3`, range `0.01..0.99`). Audio streams
+report `"onset"` and `"beat"` normalized to the strongest onset in the requested range.
+Simultaneous audio and picture hits on the same frame are both kept with their distinct
+`kind` labels; `--min-gap-ms` collapses nearby hits within each modality separately.
+When `--limit` truncates `cuts`, it ranks the combined audio and picture list by
+`strength` descending (comparing normalized audio strength directly with the 0..1 RGB
+scene-change score; ties break by `frame`, then `beat`, `onset`, `picture`), outputs the
+kept entries in `(frame, kind)` order, and records the dropped count in `truncated.cuts`.
+Audio-only inputs skip video analysis, and video-only inputs report picture cuts with
+`null` audio metrics and an empty `silences` list.
 
 ## Edit a take without rebuilding
 
@@ -111,7 +132,16 @@ at one, while an edit that invalidates a baked field or simulation advances `bui
 to two. `frame_hash` identifies the composite; the source has its own hash under
 `takes.src1`. Send the returned `undo` array as `ops` to restore the previous shot.
 
-Save the cut with `{"save":"target/wide.json"}`. After the preview ends, render it:
+Save the cut with `{"save":"target/wide.json"}` (saving refuses with
+`stale_revision` if the project file on disk changed since it was loaded). When
+another process rewrites the project file in place (for example `project apply`),
+send `{"reload":true}` to re-read and validate it without restarting the
+session; the reply returns `reloaded: true` and the new `revision`. If the
+session has unsaved in-memory `ops`, `reload` fails with `unsaved_changes`
+unless you pass `{"reload":true,"force":true}` (optional `base` checks the
+session's current revision, matching `at`, `ops` and `save`). A missing,
+malformed or invalid file on disk fails the request and leaves the loaded
+document intact. After the preview ends, render it:
 
 ```sh
 ./scripts/bloodshot project render target/wide.json --frame-hashes -o target/wide.mp4

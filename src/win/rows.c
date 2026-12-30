@@ -65,7 +65,7 @@ typedef struct {
   void *context;
 } Rows;
 
-unsigned bs_cpu_budget(void) {
+unsigned bs_rows_cpus(void) {
   static _Atomic unsigned cached;
   unsigned n = atomic_load_explicit(&cached, memory_order_relaxed);
   if (n) return n;
@@ -164,9 +164,10 @@ static void pool_ensure(unsigned want) {
   }
 }
 
+
 void bs_rows(unsigned count, RowFn fn, void *context) {
   if (!count) return;
-  unsigned budget = bs_cpu_budget();
+  unsigned budget = bs_rows_cpus();
   if (count == 1u || budget <= 1u) {
     for (unsigned y = 0; y < count; y++)
       fn(context, y);

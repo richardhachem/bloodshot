@@ -82,7 +82,7 @@ bool occluded(World scene, float3 origin, float3 d, float distance, float time, 
         if (null_medium_occluded(scene,shadow,2u,time)) return true;
     } else
 #endif
-    if (visible_hit(test,shadow,scene,2u,time).type != intersection_type::none) return true;
+    if (confirm_any_hit(test,shadow,scene,2u,time,visible_hit(test,shadow,scene,2u,time,true))) return true;
 #if SPECIALIZE
     if (has_spheres && sphere_occluded(scene.spheres,shadow,2u,time)) return true;
 #endif
@@ -178,12 +178,12 @@ float3 visibility_skipped(World scene,device const Object *objects,device const 
                           float time,float start,uint ignore,bool clear_shadow,int star,
                           thread bool &skipped,thread float &hitDist) {
     const bool toStar=has_stars && star>=0;
-    if (!has_panes && !has_null_medium_tlas && !ignore && !clear_shadow &&
+    if (!has_panes && !has_null_medium_tlas && (!has_shadow_groups || !ignore) && !clear_shadow &&
         (!has_hetero_medium || scene.coverage.within==0u)) {
         if (toStar) {
             Query test;
             test.assume_geometry_type(geometry_type::triangle);
-            auto hit=visible_hit(test,ray(p,d,start,INFINITY),scene,2u,time);
+            auto hit=forward_visible_hit(test,ray(p,d,start,INFINITY),scene,2u,time);
             if (hit.type==intersection_type::none || hit.instance_id!=uint(star)) return float3(0);
 #if SPECIALIZE
             if (has_spheres && sphere_occluded(scene.spheres,ray(p,d,start,hit.distance),2u,time)) return float3(0);
@@ -214,7 +214,7 @@ float3 visibility_skipped(World scene,device const Object *objects,device const 
     float segStart=start;
     uint transHits=0u;
     [[unroll(1)]] for (uint i=0;i<32;++i) {
-        auto h=visible_hit(test,ray(p,d,start,end),scene,2u,time);
+        auto h=forward_visible_hit(test,ray(p,d,start,end),scene,2u,time);
         uint inst=h.type==intersection_type::none ? ~0u : h.instance_id;
         float hdist=h.type==intersection_type::none ? end : h.distance;
         bool front=h.type==intersection_type::none ? true : h.triangle_front_facing;
@@ -279,8 +279,8 @@ float3 visibility_skipped(World scene,device const Object *objects,device const 
             int cur=medium_top(media);
             if (cur>=0) tau*=shadow_segment_tau(objects[cur],bank,scene,p,d,segStart,hdist,time,i);
             else if (!front) tau*=shadow_segment_tau(o,bank,scene,p,d,segStart,hdist,time,i);
-            if (front) medium_push(media,int(inst),hitPrio);
-            else medium_remove(media,int(inst));
+            float eps=max(0x1p-19f,hdist*0x1p-18f);
+            cross_null_medium_shadow(objects,bank,inst,front,hitPrio,p,d,max(start,hdist-eps),min(end,past_pane(hdist)),time,ignore,media);
             segStart=hdist;
 #endif
         } else if (has_transparent_shadows(o) && obj_is_dielectric(o,hitPrio) && o.lamp.w>0.f) {

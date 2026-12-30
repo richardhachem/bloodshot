@@ -30,12 +30,16 @@ typedef struct {
   Storage storage;
   size_t offset;
 } Binding;
+#define BS_STORAGE_LIMIT (128ull << 20)
+#define BS_STORAGE_MAX   ((1ull << 31) - 256ull)
 #pragma GCC visibility push(hidden)
 Compute *bs_compute(void);
+void bs_compute_on_release(void (*fn)(void));
 void bs_raise(WGPUAdapter adapter,WGPULimits *want);
 void bs_limits(Compute *gpu);
 Compute bs_borrow(WGPUInstance instance,WGPUDevice device);
 uint32_t bs_compute_max_texture_2d(void);
+uint64_t bs_compute_max_storage_bytes(void);
 WGPUComputePipeline bs_pipeline(Compute *gpu,const WGPUShaderModuleDescriptor *md,const char *entry);
 WGPUComputePipeline bs_wgsl(Compute *gpu,const char *source,const char *entry);
 bool bs_kernels(Compute *gpu,const char *source,bool queries,const char *const *entries,

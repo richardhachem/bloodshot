@@ -175,6 +175,46 @@ inline bool null_box_span(device const Object &o, float3 bmin, float3 bmax,
     return true;
 }
 
+// Reconcile coplanar ior == 1 Medium3D faces skipped by past_pane(hdist) on a
+// shadow ray. Remove exiting boxes before pushing entering ones in
+// outermost-first bank.mediums order so coplanar ties are independent of
+// draw/BVH order and exits free stack slots before new entries are inserted.
+inline void cross_null_medium_shadow(device const Object *objects, device const MapBank &bank,
+                                     uint hitId, bool enter, uchar hitPrio,
+                                     float3 p, float3 d, float tPrev, float tNext,
+                                     float time, uint ignore, thread MediumStack &media) {
+    device const uint *tbl = bank.mediums;
+    if (!tbl || tbl[1] <= 1u) {
+        if (enter) medium_push(media, int(hitId), hitPrio);
+        else medium_remove(media, int(hitId));
+        return;
+    }
+    uint n = tbl[1];
+    device const float4 *entries = (device const float4 *)(tbl + tbl[2]);
+    for (uint pass = 0u; pass < 2u; ++pass) {
+        for (uint k = 0u; k < n; ++k) {
+            float4 lo4 = entries[2u * k];
+            float4 hi4 = entries[2u * k + 1u];
+            uint inst = as_type<uint>(lo4.w);
+            bool nowIn = false;
+            if (inst == hitId) {
+                nowIn = enter;
+            } else {
+                device const Object &co = objects[inst];
+                if (ignore && ((uint(co.origin.w) >> 1u) & 255u) == ignore) continue;
+                float s0 = 0.f, s1 = 0.f;
+                if (!null_box_span(co, lo4.xyz, hi4.xyz, p, d, time, -INFINITY, INFINITY, s0, s1))
+                    continue;
+                bool wasIn = s0 <= tPrev && tPrev < s1;
+                nowIn = s0 <= tNext && tNext < s1;
+                if (wasIn == nowIn) continue;
+            }
+            if (pass == 0u && !nowIn) medium_remove(media, int(inst));
+            else if (pass == 1u && nowIn) medium_push(media, int(inst), uchar(as_type<uint>(hi4.w) & 0xffu));
+        }
+    }
+}
+
 // Next non-empty active-medium interval [outT0, outT1] inside [curT, tEnd] across
 // the host-sorted analytic ior == 1 OBB list (outermost first; later entry wins,
 // ties break toward higher index = innermost/later-drawn, matching LIFO).
@@ -278,13 +318,17 @@ inline float3 shadow_segment_tau(device const Object &o,device const MapBank &ba
 float3 last_stretch(World scene,device const Object *objects,device const MapBank &bank,MediumStack media,
                     float3 p,float3 d,float t0,float t1,float time,uint step) {
 #if !BS_SURFACE_ONLY
-    int top=has_hetero_medium ? medium_top(media) : -1;
+    int top=(has_glass || has_hetero_medium) ? medium_top(media) : -1;
+#else
+    int top=has_glass ? medium_top(media) : -1;
+#endif
     if (top>=0) {
-        if (t1<.9e5f && objects[top].finish.w==0 && medium_lookup(bank,objects[top].label.x)!=nullptr)
+        if (t1<.9e5f)
             return shadow_segment_tau(objects[top],bank,scene,p,d,t0,t1,time,step);
+#if !BS_SURFACE_ONLY
     } else if (has_hetero_medium && analytic_null_media(bank)) {
         return analytic_null_media_tau(scene,objects,bank,p,d,t0,t1,time,step);
-    }
 #endif
+    }
     return 1.f;
 }

@@ -378,7 +378,7 @@ test "bloodshot.gpu: GGX roughness 0.02 chrome is sharper than 0.07, finite, and
 
 test "bloodshot.gpu: wetness_map == 0 stays strictly dry and bit-identical to wetness == 0" {
     provide { std.sys.SystemEnv, std.sys.SystemProcess } { if ensure_shader_rays_child()? { return } }
-    provide { Host } {
+    provide { Host, std.sys.SystemEnv } {
         let g = Geometry3D {}
         let panel = g.add(Mesh3D.panel())
         let wet_zero = g.image(2u32, 2u32, [
@@ -403,8 +403,19 @@ test "bloodshot.gpu: wetness_map == 0 stays strictly dry and bit-identical to we
         let px_zero = trace_size(g, s_zero, 16u32, 16u32)?
 
         assert px_off.len() == px_zero.len()
+        // Binding wetness_map with wetness > 0 enables hasDetail and hasMaps on
+        // wgpu, compiling a separate WGSL/SPIR-V pipeline where Vulkan permits
+        // FMA contraction differences (e.g. 1 ULP in v.w - dot(v.xyz, v.xyz)/3).
+        let exact = std.os.target_os() == 1u8 || (std.sys.Env.var("BLOODSHOT_TRACE") ?? "") == "cpu"
         for i in 0..px_off.len() {
-            assert px_off[i].to_bits() == px_zero[i].to_bits()
+            if exact {
+                assert px_off[i].to_bits() == px_zero[i].to_bits()
+            } else {
+                let a = px_off[i]
+                let b = px_zero[i]
+                let tol = 1.0e-6f32 + 1.0e-5f32 * std.num.max<f32>(a.abs(), b.abs())
+                assert (a - b).abs() <= tol
+            }
         }
 
         // Unbound wetness > 0 still darkens the same slab.
@@ -414,5 +425,50 @@ test "bloodshot.gpu: wetness_map == 0 stays strictly dry and bit-identical to we
         s_proc.directional(panel, v3(0.3, -0.95, -0.1).unit(), 0.0, v3(3.0, 3.0, 3.0))
         let px_proc = trace_size(g, s_proc, 16u32, 16u32)?
         assert openpbr_mean(px_proc).x < openpbr_mean(px_off).x * 0.9
+    }
+}
+
+test "bloodshot.gpu: OpenPBR tinted coat_color darkening uses 2-way round-trip absorption" {
+    provide { Host, std.sys.SystemEnv, std.sys.SystemStdio } {
+        // wgpu/Vulkan shaders are updated separately; verify MetalRT and CPU tracer.
+        if std.os.target_os() != 1u8 && (std.sys.Env.var("BLOODSHOT_TRACE") ?? "") != "cpu" { return }
+        let g = Geometry3D {}
+        let panel = g.add(Mesh3D.panel())
+        let eta = 1.5f32
+        let alb = 0.8f32
+        let mu_i = 0.8f32
+        let light = OpenPbrLight { eye: v3(0.0, 0.0, 4.0), light_dir: v3(0.6, 0.0, -0.8), rad: v3(4.0, 4.0, 4.0) }
+        let base = Material3D {
+            albedo: v3(alb, alb, alb), roughness: 0.5, base_ior: eta, specular_weight: 0.0,
+            clearcoat: 1.0, coat_ior: eta, coat_roughness: 0.0,
+        }
+        let clear = openpbr_trace_dir(g, panel, light, base.clone())?
+        let unit_coat = openpbr_trace_dir(g, panel, light, Material3D {
+            coat_color: v3(1.0, 1.0, 1.0), ..base.clone()
+        })?
+        let tinted = openpbr_trace_dir(g, panel, light, Material3D {
+            coat_color: v3(1.0, 0.5, 0.25), ..base
+        })?
+        assert clear.x.to_bits() == unit_coat.x.to_bits()
+        assert clear.y.to_bits() == unit_coat.y.to_bits()
+        assert clear.z.to_bits() == unit_coat.z.to_bits()
+
+        // OpenPBR 1.0 Appendix F: coat_color is already T_coat^2 (two normal-incidence traversals).
+        let ef = std.f32.ln((10893.0 * eta - 1438.2) / (-774.4 * eta * eta + 10212.0 * eta + 1.0))
+        let kr = 1.0 - (1.0 - ef) / (eta * eta)
+        let mu_ti = std.f32.sqrt(1.0 - (1.0 - mu_i * mu_i) / (eta * eta))
+        let exp_p = 0.5 + 0.5 / mu_ti
+        let d1 = (1.0 - kr) / (1.0 - kr * alb)
+        let want_g = std.f32.pow(0.5, exp_p) * ((1.0 - kr) / (1.0 - kr * alb * 0.5)) / d1
+        let want_b = std.f32.pow(0.25, exp_p) * ((1.0 - kr) / (1.0 - kr * alb * 0.25)) / d1
+        let got_g = tinted.y / tinted.x
+        let got_b = tinted.z / tinted.x
+        std.sys.Stdio.eprintln(
+            "coat 2-way: clear_bits=${clear.x.to_bits()} clear=${clear.x} got_g=$got_g want_g=$want_g got_b=$got_b want_b=$want_b"
+        )
+        assert clear.x > 0.1
+        assert std.f32.abs(tinted.x - clear.x) < 1.0e-4
+        assert std.f32.abs(got_g - want_g) < 0.01
+        assert std.f32.abs(got_b - want_b) < 0.008
     }
 }

@@ -68,6 +68,55 @@ priv fn arch_run_workload(out_dir: str, tag: str)
     for i in 0..n { lens_bytes.push(std.buf.get<u8>(img, i)) }
     std.sys.Fs.write("$out_dir/${tag}.lens.bgra", lens_bytes)?
 
+    // 1b. CinemaGrade (single-kernel bs_metal_compile_pipeline path -> compute-single-*).
+    let cin_m: [u8] = std.buf.slice_mut<u8>(mut img, 0, n)
+    cinema_apply(bloodshot.gpu.CinemaGrade.apple_dark(), mut cin_m, w.to_u32(), h.to_u32())?
+    let cin_bytes: Vec<u8> = Vec.with_capacity(n)
+    for i in 0..n { cin_bytes.push(std.buf.get<u8>(img, i)) }
+    std.sys.Fs.write("$out_dir/${tag}.cinema.bgra", cin_bytes)?
+
+    // 1c. Custom shader + reflected field model (compute-custom-* and compute-field-model-*).
+    let field_bake = "
+kernel void field_seed(texture2d<half, access::write> model [[texture(0)]],
+                       device const float *data [[buffer(3)]], uint2 p [[thread_position_in_grid]]) {
+    model.write(half4(data[0] + float(p.x + p.y), 0, 0, 1), p);
+}
+kernel void field_cover(texture2d<half, access::read> model [[texture(0)]],
+                        texture2d<half, access::write> cover [[texture(7)]],
+                        uint2 p [[thread_position_in_grid]]) {
+    cover.write(model.read(p) + half4(5), p);
+}
+"
+    let field_view = "
+kernel void arch_field_view(device uchar4 *img [[buffer(0)]], constant BmCustomUni &u [[buffer(1)]],
+                            texture2d<half, access::read> model [[texture(0)]],
+                            texture2d<half, access::read> cover [[texture(7)]],
+                            uint2 p [[thread_position_in_grid]]) {
+    img[p.y * u.stride + p.x] = uchar4(model.read(p).r, cover.read(p).r, u.params[0], 255);
+}
+"
+    let fbank = bloodshot.gpu.FieldTable {}
+    let fhandle = fbank.add(bloodshot.gpu.FieldSpec {
+        width: 8u32, height: 8u32, input: [12.0f32],
+        bake: field_bake, view: field_view, entry: "arch_field_view",
+    })?
+    let fp = bloodshot.gpu.CustomParams.zero().set(0, 33.0)
+    let fstamp = bloodshot.gpu.ShaderInst {
+        rect: ui.Rect.new(0.0, 0.0, 8.0, 8.0), time_s: 0.0, alpha: 1.0,
+        kind: fhandle.moving_stamp(fp, [0.0f32, 0.0, 0.0, 0.0, 0.0]),
+    }
+    let fpacked: Vec<f32> = []
+    let fnone: [bloodshot.gpu.LayerInst; 0] = []
+    let fn_cnt = pack_shader_pass([fstamp], bloodshot.gpu.LayerPass.All, fnone, fbank.programs, [], mut fpacked)?
+    assert fn_cnt == 2u32
+    let fk = fpacked[7].to_u64()
+    let fbuf: buf<u8> = std.buf.filled<u8>(8 * 8 * 4, 0u8)
+    let fm: [u8] = std.buf.slice_mut<u8>(mut fbuf, 0, 8 * 8 * 4)
+    assert Host.shader_dispatch_custom(mut fm, 8u32, 8u32, 1.0, fk, 0.0, 0.0, 8.0, 8.0, 0.0, 1.0, fp.raw()) == 1u64
+    let fbytes: Vec<u8> = Vec.with_capacity(256)
+    for i in 0u64..256u64 { fbytes.push(std.buf.get<u8>(fbuf, i)) }
+    std.sys.Fs.write("$out_dir/${tag}.field.bgra", fbytes)?
+
     // 2. Sparse APIC liquid step (21-kernel sparse + 17-kernel liquid-sim batches).
     let cfg = LiquidConfig {
         nx: 16, ny: 16, nz: 16, dx: 0.01,
@@ -104,6 +153,32 @@ priv fn arch_run_workload(out_dir: str, tag: str)
         arch_push_u32(mut liq_bytes, p.mass.to_bits())
     }
     std.sys.Fs.write("$out_dir/${tag}.liquid.bin", liq_bytes)?
+
+    // 3. Specialized trace_paths with analytic SphereCloud3D (isect_sphere linked
+    //    function + intersection function table + function constants -> trace-*).
+    let tg = Geometry3D {}
+    let panel = tg.add(Mesh3D.panel())
+    let ts = Scene3D {}
+    ts.begin(
+        Camera3D { eye: v3(0.0, 0.0, 3.0), target: v3(0.0, 0.0, 0.0), focus_distance: 3.0, fov_y_deg: 45.0 },
+        Trace3D { sample_key: .Some(7u64), spp: 2u32, bounces: 2u32, denoise_passes: 0u32, firefly_limit: 0.0 },
+    )
+    ts.instance(panel, Transform3D.at(v3(0.0, 0.0, -1.5)).scaled(6.0, 6.0, 1.0), Material3D { albedo: v3(0.4, 0.45, 0.5), roughness: 0.8 })
+    ts.directional(panel, v3(-0.3, -0.4, -0.86), 0.5, v3(3.0, 2.8, 2.5))
+    let cloud = SphereCloud3D {}
+    cloud.push(v3(0.0, 0.0, 0.0), 0.45)
+    ts.sphere_cloud(cloud, Transform3D {}, Material3D { albedo: v3(0.85, 0.25, 0.2), roughness: 0.35 })
+    let tn: u64 = 8 * 8 * 4
+    let tbuf = std.buf.filled<f32>(tn, 0.0)
+    let trgba = std.buf.slice_mut<f32>(mut tbuf, 0, tn)
+    assert Host.pathtrace_linear_spheres(
+        tg.vertices, tg.indices, tg.spans, tg.maps, ts.params,
+        ts.spheres.data, ts.spheres.ext, ts.spheres.spans, ts.spheres.materials,
+        8u32, 8u32, mut trgba,
+    ) == 1
+    let tbytes: Vec<u8> = Vec.with_capacity(tn * 4)
+    for i in 0..tn { arch_push_u32(mut tbytes, std.f32.to_bits(std.buf.get<f32>(tbuf, i))) }
+    std.sys.Fs.write("$out_dir/${tag}.trace.bin", tbytes)?
 }
 
 priv fn arch_spawn_child(exe: str, out_dir: str, cache_dir: str, tag: str, no_cache: bool) -> str
@@ -174,14 +249,21 @@ priv fn arch_list_metallibs(dir: str) -> Vec<str>
 
 priv fn arch_assert_status(log: str, status: str) {
     assert log.contains("metal: pso kind=lens n=2 hit=$status")
+    assert log.contains("metal: pso kind=single n=1 hit=$status")
+    assert log.contains("metal: pso kind=custom n=1 hit=$status")
+    assert log.contains("metal: pso kind=field-model n=2 hit=$status")
     assert log.contains("metal: pso kind=sparse n=21 hit=$status")
     assert log.contains("metal: pso kind=liquid-sim n=17 hit=$status")
+    assert log.contains("trace: pso generic=0 hit=$status")
 }
 
 priv fn arch_assert_outputs_match(out_dir: str, a: str, b: str)
     needs { std.sys.Fs } fails { std.sys.IoError } {
     arch_assert_same_file("$out_dir/${a}.lens.bgra", "$out_dir/${b}.lens.bgra")?
+    arch_assert_same_file("$out_dir/${a}.cinema.bgra", "$out_dir/${b}.cinema.bgra")?
+    arch_assert_same_file("$out_dir/${a}.field.bgra", "$out_dir/${b}.field.bgra")?
     arch_assert_same_file("$out_dir/${a}.liquid.bin", "$out_dir/${b}.liquid.bin")?
+    arch_assert_same_file("$out_dir/${a}.trace.bin", "$out_dir/${b}.trace.bin")?
 }
 
 test "bloodshot.gpu: shared Metal binary archive caches, recovers from corruption, handles readonly dirs, and honors BLOODSHOT_NO_CACHE" {
@@ -223,17 +305,25 @@ test "bloodshot.gpu: shared Metal binary archive caches, recovers from corruptio
         arch_assert_status(cold_log, "miss add=1")
         assert arch_stat_mode(cache_a)? == "700"
         let libs = arch_list_metallibs(cache_a)?
-        assert libs.len() >= 3
+        assert libs.len() >= 6
         let saw_lens = false
+        let saw_single = false
+        let saw_custom = false
+        let saw_field = false
         let saw_sparse = false
         let saw_liquid = false
+        let saw_trace = false
         for name in libs {
             if name.starts_with("compute-lens-") { saw_lens = true }
+            if name.starts_with("compute-single-") { saw_single = true }
+            if name.starts_with("compute-custom-") { saw_custom = true }
+            if name.starts_with("compute-field-model-") { saw_field = true }
             if name.starts_with("compute-sparse-") { saw_sparse = true }
             if name.starts_with("compute-liquid-sim-") { saw_liquid = true }
+            if name.starts_with("trace-") { saw_trace = true }
             assert arch_stat_mode("$cache_a/$name")? == "600"
         }
-        assert saw_lens && saw_sparse && saw_liquid
+        assert saw_lens && saw_single && saw_custom && saw_field && saw_sparse && saw_liquid && saw_trace
 
         let warm_log = arch_spawn_child(exe, out_dir, cache_a, "warm", false)?
         arch_assert_status(warm_log, "warm")
@@ -273,5 +363,34 @@ test "bloodshot.gpu: shared Metal binary archive caches, recovers from corruptio
         arch_assert_status(off_log, "nocache")
         assert std.sys.Fs.list(cache_off)?.len() == 0
         arch_assert_outputs_match(out_dir, "cold", "off")?
+
+        // (e) Group/other-writable dirs, symlinked cache dirs, and symlinked .metallib files are rejected.
+        let cache_wide = "$root/cache_wide"
+        std.sys.Fs.make_dir_all(cache_wide)?
+        arch_chmod("0777", cache_wide)?
+        let wide_log = arch_spawn_child(exe, out_dir, cache_wide, "wide", false)?
+        arch_assert_status(wide_log, "nocache")
+        assert std.sys.Fs.list(cache_wide)?.len() == 0
+        arch_assert_outputs_match(out_dir, "cold", "wide")?
+
+        let cache_a_abs = std.sys.Fs.resolve(cache_a)?
+        let cache_link = "$root/cache_link"
+        std.sys.Fs.symlink(cache_a_abs, cache_link)?
+        let link_log = arch_spawn_child(exe, out_dir, cache_link, "link", false)?
+        arch_assert_status(link_log, "nocache")
+        arch_assert_outputs_match(out_dir, "cold", "link")?
+
+        let cache_symfile = "$root/cache_symfile"
+        std.sys.Fs.make_dir_all(cache_symfile)?
+        for name in libs_after {
+            std.sys.Fs.symlink("$cache_a_abs/$name", "$cache_symfile/$name")?
+        }
+        let symfile_log = arch_spawn_child(exe, out_dir, cache_symfile, "symfile", false)?
+        arch_assert_status(symfile_log, "miss add=1")
+        for name in libs_after {
+            assert std.sys.Fs.lstat("$cache_symfile/$name")?.kind == std.sys.FileKind.File
+            assert arch_stat_mode("$cache_symfile/$name")? == "600"
+        }
+        arch_assert_outputs_match(out_dir, "cold", "symfile")?
     }
 }

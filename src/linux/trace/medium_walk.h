@@ -25,6 +25,40 @@ static inline bool null_box_span(const Object *o, V bmin, V bmax, V origin, V di
   return true;
 }
 
+void pt_cross_null_medium_shadow(const World *w, uint32_t hit_id, bool enter,
+                                 V p, V d, float t_prev, float t_next,
+                                 float time, unsigned ignore, PtMediumStack *media) {
+  if (w->null_vol_count <= 1u) {
+    if (enter) pt_medium_push(media, (int32_t)hit_id, pt_obj_prio(&w->objects[hit_id]));
+    else pt_medium_remove(media, (int32_t)hit_id);
+    return;
+  }
+  // Remove exiting boxes before pushing entering ones in outermost-first
+  // null_vols order so coplanar ties are independent of draw/BVH order and
+  // exits free stack slots before new entries are inserted.
+  for (uint32_t pass = 0u; pass < 2u; ++pass) {
+    for (uint32_t k = 0u; k < w->null_vol_count; ++k) {
+      const PtNullVol nv = w->null_vols[k];
+      bool now_in = false;
+      if (nv.inst == hit_id) {
+        now_in = enter;
+      } else {
+        const Object *co = &w->objects[nv.inst];
+        if (!(co->mask & Shadow)) continue;
+        if (ignore && (((uint32_t)co->m.origin.w >> 1u) & 255u) == ignore) continue;
+        float s0 = 0.f, s1 = 0.f;
+        if (!null_box_span(co, nv.bmin, nv.bmax, p, d, time, -INFINITY, INFINITY, &s0, &s1))
+          continue;
+        const bool was_in = s0 <= t_prev && t_prev < s1;
+        now_in = s0 <= t_next && t_next < s1;
+        if (was_in == now_in) continue;
+      }
+      if (pass == 0u && !now_in) pt_medium_remove(media, (int32_t)nv.inst);
+      else if (pass == 1u && now_in) pt_medium_push(media, (int32_t)nv.inst, (uint8_t)nv.prio);
+    }
+  }
+}
+
 static bool next_null_box_seg(const World *w, V origin, V dir, uint32_t mask, float time,
                               float cur_t, float t_end,
                               uint32_t *out_inst, float *out_t0, float *out_t1) {
@@ -337,7 +371,7 @@ V pt_medium_last_stretch(const World *w, const PtMediumStack *media, V p, V d,
                          float t0, float t1, float time, uint32_t step, uint32_t seed) {
   const int32_t top = pt_medium_top(media);
   if (top >= 0) {
-    if (t1 < 0.9e5f && pt_medium_of_obj(w, &w->objects[top]))
+    if (t1 < 0.9e5f)
       return pt_shadow_segment_tau(w, &w->objects[top], p, d, t0, t1, time, step, seed);
   } else if (w->med_analytic) {
     return pt_analytic_null_tau(w, p, d, t0, t1, time, step, seed);
@@ -350,9 +384,7 @@ static V medium_visibility(const World *w, uint32_t box, V p, V d, float dist, f
                            uint32_t seed, bool *skipped) {
   const Object *bo = &w->objects[box];
   const float end = dist * (1.f - 0x1p-18f);
-  const bool clear_shadow = w->glass && !w->dispersion && w->c[BS_CAM_DENOISE_PASSES] > 0 &&
-      w->c[BS_CAM_HISTORY_COUNT] == 0 && w->c[BS_CAM_FIREFLY_LIMIT] > 0 &&
-      w->c[BS_CAM_PHOTONS] == 0 && w->c[BS_CAM_BOUNCES] >= 4;
+  const bool clear_shadow = pt_clear_shadow(w);
   if (bo->m.finish.w == BS_DRAW_INSTANCE && bo->m.medium.w == 1.f && w->med_analytic) {
     if (!w->panes && !ignore && !clear_shadow) {
       if (found(pt_hit(w, (Ray){p, d}, time, Shadow, 0.f, end))) return rgb(0.f);

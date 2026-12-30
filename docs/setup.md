@@ -263,10 +263,10 @@ source target/win/env.sh
   Copy the folder and run the film from inside it. The other PC needs Windows 10 or 11 x64
   and a graphics driver, not the toolchain. A film with custom shaders also needs `glslc.exe`
   in the folder; the command copies it when it is on `PATH`.
-- **Picture size.** A frame can be as large as the graphics card's limits allow: 7680×4320
+- **Picture size.** A frame can be as large as the graphics card's limits allow: 7680Ã—4320
   works on an RTX card and takes about 8.5 GB of its memory with `BLOODSHOT_DENOISE=oidn`.
   A frame that is too large fails with the card's limit in the message. Linux stays at
-  8,388,608 pixels (3840×2160 fits) and 4096 pixels per side.
+  8,388,608 pixels (3840Ã—2160 fits) and 4096 pixels per side.
 - **Video encoding.** `--backend ffmpeg` uses software encoding (`libx264` /
   `libx265`, requires the `gpl` FFmpeg build); `--backend nvenc` and
   `--backend mf` select FFmpeg's NVIDIA or Media Foundation encoders
@@ -284,6 +284,76 @@ source target/win/env.sh
 - **Current gaps.** `bloodshot frames` is unavailable on Windows (use
   `review`), and `bloodshot update` plus published `windows-x64` release
   downloads are not shipped yet.
+
+## 3D path tracing on Linux and Windows
+
+`BLOODSHOT_TRACE` selects the path tracer independently of the canvas and video encoder.
+
+| Value | Behavior |
+| --- | --- |
+| `auto` (default) | With a wgpu-native that has ray tracing hardware: wgpu, then direct Vulkan, then CPU. Otherwise: direct Vulkan on an integrated or discrete GPU, then hardware wgpu, then CPU. A CPU fallback prints one warning per process. |
+| `vulkan` | Require direct Vulkan ray queries. Allow a software ICD such as lavapipe. Report an error if the driver or scene is unsupported. |
+| `wgpu` | Require the wgpu compute tracer, including software adapters. It uses ray tracing hardware too, with a [wgpu-native that has it](#windows-x64-headless). |
+| `cpu` | Use the CPU reference tracer. |
+
+Direct tracing loads `libvulkan.so.1` or the system `vulkan-1.dll` at runtime.
+The device needs Vulkan 1.2, a compute queue, and `VK_KHR_acceleration_structure`,
+`VK_KHR_ray_query`, `VK_KHR_buffer_device_address` and `VK_KHR_deferred_host_operations`.
+It also needs eight storage buffers per stage, filterable RGBA32F and enough
+storage range for the frame (96 bytes per pixel), geometry and lighting tables.
+For example, the 1080p frame alone needs a storage buffer of about 190 MiB.
+Set `BLOODSHOT_GPU_INFO=1` to see the adapter, fallback reason, cache status,
+dispatch count and number of mesh acceleration structures rebuilt.
+
+The direct path handles static triangle meshes, changing instance transforms
+between frames, visibility and reflection sets, vertex paint, GGX, metal,
+clearcoat, diffuse transmission, smooth dielectric glass, thin walls and
+emission. It supports filtered material maps, area lights, spherical or
+point sources, spotlights, directional disks, HDR environments, depth of
+field, analytic height fog, contact shadows, spatial denoising and
+`BLOODSHOT_AOV_DIR`. Each rendering thread retains mesh acceleration structures
+and rebuilds the instance hierarchy per frame. The compute shader samples
+lights by power and area and combines light and material samples using
+multiple importance sampling. Shader execution reordering stays off.
+
+Each submission traces at most eight samples per pixel for a horizontal
+slice. Slice height shrinks as resolution or bounce count rises. Up to eight
+submissions can be in flight. The tracer reads back the completed frame and
+its guides together. These bounds reduce watchdog risk on Windows; the
+execution time of a batch still depends on the GPU and scene.
+
+Direct Vulkan refuses some scenes, and `auto` then gives them to wgpu. These include shutter motion and
+deformation, temporal history, reservoir reuse, probe grids, photons,
+participating air, mist, plumes, grooms, stars, terrain, regolith, pane and
+shell optics, scattering transmission, subsurface
+scattering, fibers, fuzz, procedural detail, weathering, wetness, print and
+parallax, and also light groups, `film_transparent`, `min_inner_reflection`,
+`BLOODSHOT_DENOISE=oidn` and frames whose pixels need more than one 4 GiB buffer.
+Auxiliary coat and occlusion maps require ordinary instances.
+Alpha maps and holdouts run on all three tracers. Ordinary instances use linear
+red coverage: a positive cutoff keeps values at or above the cutoff; zero
+samples fractional coverage.
+
+Direct Vulkan traces on the card that wgpu takes, so `BLOODSHOT_GPU` chooses for both.
+On an RTX A4000 at 1080p with 64 samples, wgpu with ray tracing hardware took 0.13 to 0.41 s
+a picture in six still scenes of `trace_benchmark`, and direct Vulkan 0.16 to 0.55 s. Where two
+surfaces lie at exactly the same depth, direct Vulkan may show either of them; the other
+tracers show the one drawn first.
+
+The driver pipeline cache lives in `${XDG_CACHE_HOME:-$HOME/.cache}/bloodshot/vk-pso/`
+or `%LOCALAPPDATA%\bloodshot\vk-pso\`. Device, driver, cache UUID and shader
+bytes identify the entry. The tracer ignores corrupt entries and continues
+if it cannot write a cache.
+Set `BLOODSHOT_NO_CACHE=1` to disable disk reads and writes.
+
+The build uses checked-in SPIR-V and needs no Vulkan SDK. After changing
+[the GLSL](../src/linux/trace/vk/shaders/path.comp), run
+`./scripts/build-vk-spv.sh` with glslangValidator 15.1.0 and SPIRV-Tools.
+To exercise the driver from a POSIX shell:
+
+```sh
+BLOODSHOT_TRACE=vulkan BLOOD_NO_VERDICT_CACHE=1 ./scripts/bloodshot test --only src/host/tests/pathtrace_vulkan_tests.blood
+```
 
 ## Standalone CLI (macOS arm64 and Linux x86_64)
 

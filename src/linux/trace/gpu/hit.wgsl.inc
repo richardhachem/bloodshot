@@ -111,6 +111,8 @@ fn normal(id:u32,delta:u32,t:f32)->vec3f {
     if(delta==0u) {return a;}
     return a+(vec3f(vertexAt(id+delta).a.w,vertexAt(id+delta).b.xy)-a)*t;
 }
+// Mirrors pt_is_holdout() in world.h (BS_DRAW_HOLDOUT_BIT = 65536).
+fn isHoldout(m:Object)->bool {return abs(m.pbr.w)>65536.;}
 fn traverse(r:Ray,t:f32,mask:u32,start:f32,end:f32)->Hit {
     var h=Hit(end,vec2f(0),none,none);
     var cover=0u;

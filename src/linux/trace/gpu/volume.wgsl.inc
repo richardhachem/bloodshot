@@ -183,7 +183,7 @@ fn similar(m:Phase,scatters:u32)->f32 {
 // Tallies the light times `scale`.
 fn volumeLight(p:vec3f,m:Phase,u:vec3f,time:f32,murk:Murk,scale:vec3f)->vec3f {
     if(cam.lights==0u && cam.envP<=0.) {return vec3f(0);}
-    let light=propose(p,u.x,u.y,u.z,false,false);
+    let light=propose(p,p,vec3f(0),u.x,u.y,u.z,false,false);
     if(!(light.pdf>0.) || peak(light.power)<=0. || (m.sealed && !light.delta)) {return vec3f(0);}
     let f=phaseValue(m,light.d);
     if(!(f>0.)) {return vec3f(0);}

@@ -91,7 +91,9 @@ static bool distill_one(BsTrace *frame,const BsObject *source,const BsPlumeExt *
     float visc=coupled ? 0.f : source->surface.w;
     if (visc>0.f) [key appendBytes:&visc length:sizeof(visc)];
     BsMovingObbSet moving;
-    collect_plume_key_and_lights(frame,objects,&box,age,shutter,&moving,key);
+    uint8_t lightIgnore[8];
+    uint32_t lightObj[8];
+    collect_plume_key_and_lights(frame,objects,&box,age,shutter,&moving,lightIgnore,lightObj,key);
     bool hit=false;
     unsigned slotIdx=0;
     BsPlumeSlot *sl=bs_plume_acquire_slot(key,sflags,&slotIdx,&hit);
@@ -102,6 +104,8 @@ static bool distill_one(BsTrace *frame,const BsObject *source,const BsPlumeExt *
     sl->viscosity=visc;
     bs_aether_select_slot(slotIdx);
     sl->moving=moving;
+    memcpy(sl->lightIgnore,lightIgnore,sizeof(lightIgnore));
+    memcpy(sl->lightObj,lightObj,sizeof(lightObj));
     if (!hit) {
         if (!bs_plume_storage(sl,&box,err,cap) ||
             !bs_fire_surface(sl->shape,&sl->meshVel,&box,shutter,objects,frame->count,vertices.contents,indices.contents,err,cap)) {
@@ -125,7 +129,7 @@ static bool distill_one(BsTrace *frame,const BsObject *source,const BsPlumeExt *
     bool hasSettle=!coupled && box.solver.z>0.f;
     bool hasVisc=visc>0.f;
     if ((sflags || rmode || hasMov || hasSettle || hasVisc) &&
-        !bs_aether_init(bs_plume_library(),&box,sflags,rmode,hasMov,hasSettle,hasVisc,err,cap)) {
+        !bs_aether_init(&box,sflags,rmode,hasMov,hasSettle,hasVisc,err,cap)) {
         bs_plume_slot_forget(slotIdx);
         return false;
     }
@@ -150,6 +154,12 @@ static bool distill_one(BsTrace *frame,const BsObject *source,const BsPlumeExt *
             (float)((unsigned)box.chemistry.w % 257u)*.137f);
     } else {
         bs_plume_release_rest36(sl);
+        if (!coupled && !(sflags&BsPlumeImpact) && rmode==2u && (sflags&BsPlumeSteamOnly) &&
+            ext->look0.x>0.5f) {
+            // Populate shutter tick bounds for primary-ray AeMemo reuse while keeping micro.z == 0.
+            sl->aetherUni.micro=simd_make_float4(fmaxf(0.f,age)/box.grid.w,
+                fmaxf(0.f,age+shutter)/box.grid.w, 0.f, 0.f);
+        }
     }
     if (!bs_plume_expose(frame,sl,pi==0u,vertices,indices,box,age,shutter,err,cap)) {
         bs_plume_slot_forget(slotIdx);
