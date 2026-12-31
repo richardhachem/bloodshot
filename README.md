@@ -38,19 +38,20 @@ surfaces and light groups.
 
 | | Official version | This fork |
 |---|---|---|
-| [Celadon](src/examples/flagship/celadon.blood), an example film with motion blur | 3.7 s a picture | **0.52 s**, the same picture (79 dB) |
-| A glass ball and a glass pane on a table | 3.7 s | **0.71 s** |
-| Smoke in a ball, in the open air | 7.8 s | **1.0 s** |
-| Room with plain walls | 0.59 s | **0.27 s** |
-| Many lamps | 0.61 s | **0.41 s** |
-| Fast motion | 0.57 s | **0.38 s** |
-| [Fur](skills/bloodshot/examples/fur_detail.blood), 12,288 hairs | 8.7 s | **0.39 s** |
-| Fog and mist | 0.74 s | **0.56 s** |
-| Thin wires | 0.14 s | 0.13 s |
+| [Celadon](src/examples/flagship/celadon.blood), an example film with motion blur | 0.83 s a picture | **0.55 s**, the same picture (80 dB) |
+| A glass ball and a glass pane on a table | 2.4 s | **0.73 s** |
+| Smoke in a ball, in the open air | 7.4 s | **0.88 s** |
+| Room with plain walls | 0.43 s | **0.27 s** |
+| Many lamps | 0.58 s | **0.41 s** |
+| Fast motion | 0.57 s | **0.37 s** |
+| [Fur](skills/bloodshot/examples/fur_detail.blood), 12,288 hairs | 9.9 s | **0.37 s** |
+| Fog and mist | 0.66 s | **0.38 s** |
+| Thin wires | 0.15 s | 0.11 s |
 
 Celadon is the time of 11 pictures minus the time of one, divided by ten; fur
 is the same with four, smoke with two and 64 samples. The others are scenes of the project's own
-[trace_benchmark](src/cli/trace_benchmark.blood) with 64 samples, each version on its default settings.
+[trace_benchmark](src/cli/trace_benchmark.blood) with 64 samples, each version on its default settings. Every
+number is the middle one of two to four runs.
 
 A card without ray tracing cores still works: Bloodshot then traces with ordinary shaders, and falls back to the
 processor for what a card cannot do.
@@ -62,7 +63,8 @@ processor for what a card cannot do.
 - Fur that bends while the shutter is open is slow: only hair at rest uses the ray tracing cores. Snow is still drawn by
   the processor.
 - Lamps mirrored in moving glass can wobble slightly after AI cleanup.
-- 7 of the project's tests fail on Windows with this fork. None of them is new since the last official version was merged.
+- 12 of the project's tests fail on Windows with this fork. The 5 that are new since the last merge fail the same way on the
+  official version.
 
 ### Install this fork
 
