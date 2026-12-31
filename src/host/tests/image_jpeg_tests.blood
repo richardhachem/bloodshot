@@ -215,6 +215,24 @@ test "media: decode_image_rgba decodes grayscale, progressive, and EXIF-oriented
         let garbage_path = "$root/garbage.jpg"
         std.sys.Fs.write(garbage_path, [0x6Eu8, 0x6Fu8, 0x74u8, 0x20u8, 0x61u8, 0x6Eu8, 0x20u8, 0x69u8, 0x6Du8, 0x61u8, 0x67u8, 0x65u8])?
         assert_decode_rejected(garbage_path)
+
+        if std.os.target_os() == 2u8 {
+            // Phones append data after the picture: a whole JPEG with a tail still opens.
+            let tail = prog_bytes.clone()
+            tail.push_bytes([0x4Du8, 0x50u8, 0x46u8, 0x00u8])
+            let tail_path = "$root/tail.jpg"
+            std.sys.Fs.write(tail_path, tail)?
+            assert decode_image_rgba(tail_path)?.width == 16u32
+
+            // The end marker of a thumbnail inside a segment must not pass for the picture's own.
+            let thumb = splice_jpeg_exif(prog_bytes.view_of(), exif_tiff(false, 0x0112u16, 1u8).view_of())
+            thumb[36] = 0xFFu8
+            thumb[37] = 0xD9u8
+            thumb.truncate(thumb.len() - 2u64)
+            let thumb_path = "$root/thumb.jpg"
+            std.sys.Fs.write(thumb_path, thumb)?
+            assert_decode_rejected(thumb_path)
+        }
     }
 }
 
@@ -261,23 +279,6 @@ test "media: Linux PNG and JPEG decodes reject invalid EXIF orientation and appl
                     assert red < 120u8
                 }
             }
-        }
-        if std.os.target_os() == 2u8 {
-            // Phones append data after the picture: a whole JPEG with a tail still opens.
-            let tail = prog_bytes.clone()
-            tail.push_bytes([0x4Du8, 0x50u8, 0x46u8, 0x00u8])
-            let tail_path = "$root/tail.jpg"
-            std.sys.Fs.write(tail_path, tail)?
-            assert decode_image_rgba(tail_path)?.width == 16u32
-
-            // The end marker of a thumbnail inside a segment must not pass for the picture's own.
-            let thumb = splice_jpeg_exif_orientation(prog_bytes.view_of(), 1u8)
-            thumb[36] = 0xFFu8
-            thumb[37] = 0xD9u8
-            thumb.truncate(thumb.len() - 2u64)
-            let thumb_path = "$root/thumb.jpg"
-            std.sys.Fs.write(thumb_path, thumb)?
-            assert_decode_rejected(thumb_path)
         }
     }
 }
