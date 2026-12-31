@@ -79,9 +79,9 @@ typedef struct {
   float distant_mass,finite_mass,spares[2];
   LampPick lamp[LampPicks];
 } Batch;
-// Above the ray mask in DrawPacket.mask: the 1-based Medium3D, a tagged solid of
+// Above the ray mask in DrawPacket.mask: the hull of a Medium3D in open air, the 1-based Medium3D, a tagged solid of
 // index 1, and the dielectric_priority in the top byte.
-enum { MaskMedium=12, MaskAir=1<<23, MaskPriority=24 };
+enum { MaskHull=1<<11, MaskMedium=12, MaskAir=1<<23, MaskPriority=24 };
 typedef struct {
   Material m;
   V4 nx,ny,nz;

@@ -422,7 +422,7 @@ static V medium_visibility(const World *w, uint32_t box, V p, V d, float dist, f
         if (peak(tau) <= 0.f) return rgb(0.f);
         const float next = h.t + hi(0x1p-19f, h.t * 0x1p-18f);
         if (next >= end) return tau;
-        return tau * pt_visibility_med(w, p, d, dist, time, next, ignore, 0u, seed, skipped);
+        return tau * pt_visibility_med(w, p, d, dist, time, next, ignore, PtHullLeft | box, seed, skipped);
       }
       const Object *ho = &w->objects[h.id];
       const uint8_t hp = pt_obj_prio(ho);

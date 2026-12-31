@@ -137,9 +137,7 @@ blood run tools/linux_proof.blood
   back from `wgpu` to the CPU path tracer (all `60/60` `BsMatExt` words,
   `Medium3D`/`Vol3D` and analytic `SphereCloud3D`) whenever a scene uses
   `SphereCloud3D`, `matte_group`, `Material3D.masks` other than fuzz, or
-  `Medium3D` beside a plume. The same goes for `Medium3D` in open air
-  (`ior: 1.0`) unless it is in one of up to 8 plain boxes, in a scene without
-  panes, mist or `Air3D`. Explicit
+  `Medium3D` beside a plume. Explicit
   `BLOODSHOT_TRACE=wgpu` fails with an error instead of dropping them.
   Light shafts (`Air3D` with lamps) follow on the GPU that traced the frame; a
   render of only a part of the frame computes them on the CPU.

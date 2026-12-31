@@ -259,6 +259,45 @@ test "bloodshot.gpu: Linux hardware ray queries show the lowest of coincident dr
     }
 }
 
+/// A tuft of hair at rest under a lamp, and nothing else that a ray could hit.
+priv fn linux_tuft_scene() -> (Geometry3D, Scene3D) fails { Error } {
+    let g = Geometry3D {}
+    let tuft = Groom3D {}
+    for k in 0u32..60u32 {
+        let x = -0.9 + 0.2 * (k % 10u32).to_f32()
+        let z = -0.5 + 0.2 * (k / 10u32).to_f32()
+        let root = HairKnot3D { center: v3(x, 0.0, z), side_n: v3(0.1, 0.0, 0.0), side_b: v3(0.0, 0.0, 0.1), v: 0.0 }
+        let mid = HairKnot3D { center: v3(x + 0.1, 0.7, z), v: 0.5, ..root }
+        let tip = HairKnot3D { center: v3(x + 0.4, 1.3, z + 0.1), v: 1.0, ..root }
+        let guide = HairGuide3D { seed: 5u32 + k, count: 6u32, radius: 0.02, frizz: 0.1, clump: 0.3, taper: 0.3 }
+        tuft.guide(guide, [root, mid, tip], [root, mid, tip])?
+    }
+    let hair = g.groom(move tuft)?
+    let panel = g.add(Mesh3D.panel())
+    let s = Scene3D {}
+    s.begin(Camera3D { eye: v3(0.0, 1.2, 4.5), target: v3(0.1, 0.6, 0.0), focus_distance: 4.5, fov_y_deg: 26.0 },
+        Trace3D { sample_key: .Some(11u64), spp: 64u32, bounces: 3u32, denoise_passes: 0u32, firefly_limit: 0.0, environment: v3(0.3, 0.35, 0.4) })
+    s.instance(hair, Transform3D {}, Material3D { hair: .Some(HairPigment.preset(.Blonde)), roughness: 0.34 })
+    s.point_light(panel, PointLight3D { position: v3(-2.0, 3.0, 2.5), softening2: 0.01, intensity: v3(20.0, 18.0, 15.0) })
+    (move g, move s)
+}
+
+test "bloodshot.gpu: Linux hardware ray queries hold hair at rest and match the shader traversal" {
+    if std.os.target_os() == 1u8 { return }
+    provide { Host, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio } {
+        let role = std.sys.Env.var("BLOODSHOT_LINUX_GPU_OUT") ?? ""
+        if role.len() > 0 {
+            let (g, s) = linux_tuft_scene()?
+            linux_query_render(g, s, role)?
+            return
+        }
+        std.sys.Fs.make_dir_all("target") ?? ()
+        assert linux_rays_ok(linux_gpu_spawn("", "", "target/linux_tuft_hard.bin")?)
+        let _ = linux_gpu_spawn("BLOODSHOT_RAY_QUERY", "0", "target/linux_tuft_soft.bin")?
+        assert linux_query_match("target/linux_tuft_hard.bin", "target/linux_tuft_soft.bin")?
+    }
+}
+
 test "bloodshot.gpu: Linux hardware ray queries leave a mesh above the buffer limit to the shader" {
     if std.os.target_os() == 1u8 { return }
     provide { Host, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio } {

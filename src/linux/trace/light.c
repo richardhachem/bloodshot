@@ -360,7 +360,11 @@ static V visibility_skipped(const World *w,V p,V d,float length,float time,float
   PtMediumStack media={0};
   float seg_start=start;
   if (has_med) {
-    if (within>0u) {
+    if (within&PtHullLeft) {
+      // The bounds of a round hull still hold the point where the ray left it.
+      media=pt_init_null_media(w,p+start*d,Shadow,time);
+      pt_medium_remove(&media,(int32_t)(within&~PtHullLeft));
+    } else if (within>0u) {
       uint32_t box=within-1u;
       pt_medium_push(&media,(int32_t)box,pt_obj_prio(&w->objects[box]));
     } else if (w->med_tlas_nulls) {

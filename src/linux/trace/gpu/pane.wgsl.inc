@@ -69,13 +69,22 @@ fn visibilitySkipped(r:Ray,dist:f32,time:f32,first:f32,skip:u32,star:u32,murk:Mu
     var solidEntry=first;var transHits=0u;
     var media=MediumStack();var over=false;var nest=vec4u(none);
     let ranked=hasPrio || hasVolume;
-    if(hasVolume && murk.owner!=none && objects[murk.owner].medium.w!=1.) {mediumPush(&media,murk.owner);}
+    if(hasVolume && murk.owner!=none && (hasHulls || objects[murk.owner].medium.w!=1.)) {mediumPush(&media,murk.owner);}
+    else if(hasHulls) {media=hullsAround(r.o+first*r.d,2u,time);}
+    var leg=murk;
     // A casing, transparent pane, or target star requires the nearest hit.
     let clearShadow=autoClearShadow();
-    let mask=select(2u,nearestShadow,toStar || skip!=0u || clearShadow || ((hasPane || hasSheer) && cam.panes!=0u));
+    let casing=skip&255u;
+    let mask=select(2u,nearestShadow,hasHulls || toStar || skip!=0u || clearShadow || ((hasPane || hasSheer) && cam.panes!=0u));
     for(var k=0u;k<32u;k++) {
         var h=Hit(end,vec2f(0),none,none);
         if(!(hasVolume && over)) {h=traverse(r,time,mask,start,end);}
+        if(hasHulls && h.id!=none && isHull(h.id)) {
+            let slack=max(1./524288.,h.t/262144.);
+            let solid=traverse(r,time,nearestShadow|skipHulls,max(start,h.t-slack),min(end,h.t+slack));
+            if(solid.id!=none && !(casing!=0u && objects[solid.id].finish.w==0. &&
+                                   ((u32(objects[solid.id].offset.w)>>1u)&255u)==casing)) {h=solid;}
+        }
         let there=toStar && h.id==star;
         let done=there || h.id==none;
         let stop=select(end,h.t,there);
@@ -84,18 +93,18 @@ fn visibilitySkipped(r:Ray,dist:f32,time:f32,first:f32,skip:u32,star:u32,murk:Mu
             return VisHit(trans*lastStretch(select(nest.x,mediumTop(&media),ranked),solidEntry,stop),skipped,stop);
         }
         let m=objects[select(h.id,0u,hasVolume && h.id==none)];
-        let casing=skip&255u;
         let own=casing!=0u && m.finish.w==0. && ((u32(m.offset.w)>>1u)&255u)==casing;
         let pane=hasPane && (m.finish.w==-6. || m.finish.w==-4.);
+        let hull=hasHulls && h.id!=none && isHull(h.id);
         let thin=m.finish.w==0. && m.media.w>0.;
-        let sheds=hasGlass && m.finish.w==0. && (u32(m.offset.w)&512u)!=0u && m.lamp.w>0.;
+        let sheds=hasGlass && !hull && m.finish.w==0. && (u32(m.offset.w)&512u)!=0u && m.lamp.w>0.;
         let stacked=sheds && !thin && solidBody(m);
         let tagged=sheds && m.medium.w>1.;
         let glass=hasGlass && m.medium.w>1. && (tagged || (clearShadow && m.optic.z==0.));
         // The one call: each inlines the three vertices of a moving mesh.
         var f:Face;
-        if(h.id!=none && !own && !pane && !thin && (stacked || glass)) {f=face(h,time);}
-        let facing=dot(f.normal,r.d);
+        if(h.id!=none && !own && !pane && (hull || (!thin && (stacked || glass)))) {f=face(h,time);}
+        let facing=select(1.,-1.,hull && dot(f.g,f.normal)<0.)*dot(select(f.normal,f.g,hull),r.d);
         let leaves=!(facing<=0.);
         if(hasVolume) {
             // The top of the stack fills the way to each surface that lets
@@ -104,7 +113,7 @@ fn visibilitySkipped(r:Ray,dist:f32,time:f32,first:f32,skip:u32,star:u32,murk:Mu
             var way=vec2f(solidEntry,stop);
             var fills=owner==none || (mediumId(owner)!=0u && stop<.9e5);
             if(!done) {
-                fills=!own && stacked;
+                fills=!own && (stacked || hull);
                 if(fills) {
                     way.y=h.t;
                     if(owner==none && leaves) {owner=h.id;}
@@ -113,7 +122,10 @@ fn visibilitySkipped(r:Ray,dist:f32,time:f32,first:f32,skip:u32,star:u32,murk:Mu
                 }
             }
             if(fills) {
-                trans*=volumeShadow(r,way,time,owner,k,murk);
+                // The first way out of the hull that the light left from is part of its walk.
+                if(hasHulls && k>0u) {leg.owner=none;}
+                else if(hasHulls && !done && !(hull && leaves && h.id==owner)) {leg.owner=none;}
+                trans*=volumeShadow(r,way,time,owner,k-select(0u,1u,hasHulls && k>0u && murk.owner!=none && isHull(murk.owner)),leg);
                 if(peak(trans)<=0.) {return VisHit();}
             }
             if(done) {return VisHit(trans,skipped,stop);}
@@ -134,6 +146,17 @@ fn visibilitySkipped(r:Ray,dist:f32,time:f32,first:f32,skip:u32,star:u32,murk:Mu
                 let through=plate(h.id,ci);
                 trans*=select(through,sqrt(through),shell);
                 if(!shell && m.lamp.x>0.) {trans*=clearShare(m,r.o+h.t*r.d,ci,0.);}
+            }
+        } else if(hull) {
+            let slack=max(1./524288.,h.t/262144.);
+            solidEntry=h.t;
+            if(k==0u && leaves && h.id==murk.owner) {
+                // Out of the volume that the light left from: which others is the ray in?
+                solidEntry+=slack;
+                media=hullsAround(r.o+solidEntry*r.d,2u,time);
+                mediumRemove(&media,h.id);
+            } else {
+                crossHullShadow(h.id,!leaves,r,vec2f(max(start,h.t-slack),min(end,h.t+slack)),time,casing,&media);
             }
         } else if(stacked) {
             // Follow the same stack as the path, in light.c's order.

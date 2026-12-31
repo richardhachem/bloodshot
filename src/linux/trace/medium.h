@@ -40,6 +40,9 @@ typedef struct {
   bool hazy;
 } PtMedPath;
 
+// `within` of pt_visibility_med: 1 + the instance the ray starts in, 0 for none,
+// or this bit and the instance whose hull it has just left.
+static const uint32_t PtHullLeft = 1u << 31;
 #pragma GCC visibility push(hidden)
 const BsMedium3D *pt_medium_of_obj(const World *w, const Object *o);
 float pt_medium_skin_frost(const World *w, const Object *o, V pos, V geo, float time);

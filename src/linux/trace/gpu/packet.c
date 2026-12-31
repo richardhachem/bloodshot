@@ -602,6 +602,7 @@ const char *pt_pack(Compute *gpu,TraceBuffers *b,const World *w,const Layout *pl
     // Ray masks end at bit 8; packet.h explains the rest.
     p->mask=o->mask|(uint32_t)prio<<MaskPriority;
     if (o->m.medium.w<=1.f && pt_obj_is_dielectric(o,prio)) p->mask|=MaskAir;
+    if (o->null_med) p->mask|=MaskHull;
     if (pt_medium_of_obj(w,o)) p->mask|=o->ext->medium_id<<MaskMedium;
     uint32_t count=o->canopy ? o->canopy->span.count : w->bank->meshes[o->mesh].span.count;
     p->span=count;

@@ -21,7 +21,7 @@ The official version moves fast, and this fork follows it. Compared with the off
 
 | | Official version on Windows | This fork |
 |---|---|---|
-| **RTX ray tracing cores** | Still scenes with ordinary materials | Also moving parts, motion blur, mist, volumes, glass panes, woven cloth and skin |
+| **RTX ray tracing cores** | Still scenes with ordinary materials | Also moving parts, motion blur, mist, volumes, glass panes, woven cloth, skin and fur |
 | **Woven cloth, fuzz masks, worn surfaces** | Processor | Graphics card |
 | **One picture per lamp** (light groups) | Processor | Graphics card |
 | **AI cleanup** (Open Image Denoise) | macOS only | Windows and Linux |
@@ -44,10 +44,11 @@ version now has its own.
 | Room with plain walls | 0.59 s | **0.27 s** |
 | Many lamps | 0.61 s | **0.41 s** |
 | Fast motion | 0.57 s | **0.38 s** |
+| [Fur](skills/bloodshot/examples/fur_detail.blood), 12,288 hairs | 8.7 s | **0.39 s** |
 | Fog and mist | 0.74 s | **0.56 s** |
 | Thin wires | 0.14 s | 0.13 s |
 
-Celadon is the time of 11 pictures minus the time of one, divided by ten. The others are scenes of the project's own
+Celadon is the time of 11 pictures minus the time of one, divided by ten; fur the same with four. The others are scenes of the project's own
 [trace_benchmark](src/cli/trace_benchmark.blood) with 64 samples, each version on its default settings.
 
 A card without ray tracing cores still works: Bloodshot then traces with ordinary shaders, and falls back to the
@@ -56,10 +57,9 @@ processor for what a card cannot do.
 ### Known problems
 
 - Tested on Windows 11 with an RTX A4000 and a T1000. **We have not tested Linux, Macs, or AMD and Intel cards.**
-- Volumes in the open air are drawn by the processor here unless they fill plain boxes. The official version draws more of them
-  on the graphics card.
 - The first picture of a new kind of scene can take up to 40 seconds, while the driver prepares its shaders.
-- Fur is slow: about 50 times the cost of plain paint. Snow is still drawn by the processor.
+- Fur that bends while the shutter is open is slow: only hair at rest uses the ray tracing cores. Snow is still drawn by
+  the processor.
 - Lamps mirrored in moving glass can wobble slightly after AI cleanup.
 - 7 of the project's tests fail on Windows with this fork. None of them is new since the last official version was merged.
 

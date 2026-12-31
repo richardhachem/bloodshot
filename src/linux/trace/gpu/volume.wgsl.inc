@@ -129,12 +129,12 @@ fn volumeShadow(r:Ray,span:vec2f,time:f32,owner:u32,step:u32,murk:Murk)->vec3f {
     for(var k=0u;k<16u;k++) {
         var part=Stretch(owner,span.x,span.y);
         if(owner==none) {
-            if(cam.clusters==0u) {break;}
+            if(hasHulls || cam.clusters==0u) {break;}
             part=nextStretch(r,2u,time,at,span.y);
             if(part.id==none) {break;}
         }
         let m=mediumOf(part.id);
-        let own=owner==none && part.id==murk.owner;
+        let own=part.id==murk.owner && (owner==none || (hasHulls && isHull(owner)));
         let scale=select(1.,murk.scale,own);
         let faint=select(.025,.05,own);
         let reach=part.far-part.near;

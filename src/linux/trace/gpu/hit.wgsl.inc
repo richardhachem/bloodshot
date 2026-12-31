@@ -133,7 +133,7 @@ fn traverse(r:Ray,t:f32,mask:u32,start:f32,end:f32)->Hit {
         let n=indexAt(a.list);
         for(var j=1u;j<=n;j++) {
             let id=indexAt(a.list+j);
-            if((objects[id].mask&mask)==0u) {continue;}
+            if((objects[id].mask&mask)==0u || (hasHulls && (mask&skipHulls)!=0u && isHull(id))) {continue;}
             let delta=closeOffset(objects[id].span);
             let m=pose(id,t);
             let o=(r.o-m.origin)*m.dual;

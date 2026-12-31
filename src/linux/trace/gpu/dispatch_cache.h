@@ -14,6 +14,16 @@ static const char hearth[]={
 static const char volume[]={
 #embed "volume.wgsl.inc"
 ,0};
+static const char hulls[]={
+#embed "hull.wgsl.inc"
+,0};
+// The same names for a scene whose volumes, if any, have no hull.
+static const char bodiless[]=
+  "const hasHulls=false;const skipHulls=0u;fn isHull(id:u32)->bool {return false;}\n"
+  "fn hullsAround(p:vec3f,mask:u32,time:f32)->MediumStack {return MediumStack();}\n"
+  "fn solidAtHull(r:Ray,mask:u32,time:f32,h:Hit)->Hit {return h;}\n"
+  "fn crossHull(h:Hit,r:Ray,mask:u32,time:f32,media:ptr<function,MediumStack>)->Ray {return r;}\n"
+  "fn crossHullShadow(hit:u32,enter:bool,r:Ray,span:vec2f,time:f32,casing:u32,media:ptr<function,MediumStack>) {}\n";
 // The same names for a scene without Medium3D.
 static const char empty[]=
   "const hasVolume=false;fn mediumId(obj:u32)->u32 {return 0u;}\n"
@@ -120,7 +130,7 @@ enum { MapsOn=1, GlossOn=2, GlassOn=4, DetailOn=8, CoatOn=16, AirOn=32, DiOn=64,
            MotionOn=8388608, CatcherOn=16777216,
        AlphaOn=1<<25, ClothOn=1<<26, SheerOn=1<<27, TriOn=1<<28, WeatherOn=1<<29, MeanOn=1<<30, Cache=12, HeadBytes=1024 };
 // Bit 31 is LampsOn in lamps.h.
-static const uint64_t HoldoutOn=1ull<<32,EnvLinearOn=1ull<<33;
+static const uint64_t HoldoutOn=1ull<<32,EnvLinearOn=1ull<<33,HullsOn=1ull<<34;
 typedef struct {
   uint64_t used;
   uint64_t key;
@@ -268,6 +278,7 @@ static uint64_t capability(const Exposure *e) {
   if (w->alpha) key|=AlphaOn;
   if (e->media) key|=MediaOn;
   if (w->mediums) key|=VolumeOn;
+  if (w->med_tlas_nulls) key|=HullsOn;
   if (e->film) key|=FilmOn;
   if (e->mean_guides) key|=MeanOn;
   if (e->caught) key|=CatcherOn;
@@ -330,7 +341,8 @@ static Kernels *compile(Compute *g,SharedCache *sc,uint64_t key,bool seed,bool b
     // WGSL wants its enable directives before any declaration.
     const char *walk=key&QueryOn ? query :
       "fn hardware(r:Ray,mask:u32,start:f32,end:f32,cover:u32)->Hit {return Hit(end,vec2f(0),none,none);}\n";
-    const char *const parts[]={thermal,yarns,axes,air,murk,apart,media_hdr,header,walk};
+    const char *hull=key&HullsOn ? hulls : bodiless;
+    const char *const parts[]={thermal,yarns,axes,air,murk,hull,apart,media_hdr,header,walk};
     size_t size=HeadBytes+sizeof kernels+sizeof rays;
     for (unsigned i=0;i<sizeof parts/sizeof parts[0];i++) size+=strlen(parts[i]);
     char *source=malloc(size);

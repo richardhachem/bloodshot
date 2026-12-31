@@ -1,11 +1,12 @@
 /// Hermetic Linux parity tests verifying `Medium3D` (`Vol3D` homogeneous and
 /// heterogeneous absorption, emission, dual-lobe HG scattering, NEE, analytic
-/// OBB `ior = 1` null media including touching-box shadow attenuation, solid `ior > 1` `skin_frost`, and `Fog` interaction) executes
+/// OBB and hull `ior = 1` null media including touching-box shadow
+/// attenuation, solid `ior > 1` `skin_frost`, and `Fog` interaction) executes
 /// on `wgpu` and matches the Linux CPU reference tracer.
 namespace bloodshot
 
 priv fn touching_null_scene(
-    panel: MeshId, cube: MeshId, vid: VolId, swap: bool, light_y: f32,
+    panel: MeshId, cube: MeshId, vid: VolId, swap: bool, hull: bool, light_y: f32,
 ) -> Scene3D {
     let s = Scene3D {}
     s.begin(
@@ -17,6 +18,13 @@ priv fn touching_null_scene(
         Transform3D { x: v3(2.0, 0.0, 0.0), y: v3(0.0, 0.0, -2.0), z: v3(0.0, 1.0, 0.0), origin: v3(0.0, 0.0, 0.0) },
         Material3D { albedo: v3(1.0, 1.0, 1.0), base_ior: 1.0, roughness: 1.0 },
     )
+    if hull {
+        // Offscreen zero-extinction mist opts ior=1 boxes out of analytic OBB traversal
+        // into the hull path without using dielectric_priority.
+        s.mist(panel, Transform3D.at(v3(0.0, 200.0, 0.0)).scaled(0.01, 0.01, 0.01), Mist3D {
+            extinction: v3(0.0, 0.0, 0.0), source: v3(0.0, 0.0, 0.0),
+        })
+    }
     let xa = Transform3D { x: v3(1.5, 0.0, 0.0), y: v3(0.0, 0.5, 0.0), z: v3(0.0, 0.0, 1.5), origin: v3(0.0, 1.0, 0.0) }
     let xb = Transform3D { x: v3(1.5, 0.0, 0.0), y: v3(0.0, 0.5, 0.0), z: v3(0.0, 0.0, 1.5), origin: v3(0.0, 2.0, 0.0) }
     let ma = Material3D { ior: 1.0, transmission: 1.0, medium: Medium3D { volume: vid, majorant: 16.0, sigma_a_base: v3(0.0, 0.8, 0.6), max_steps: 256u32 } }
@@ -112,8 +120,8 @@ priv fn render_wgpu_medium_group(dir: str, mode: str)
     sl.directional(panel, v3(0.0, 0.0, -1.0), 0.0, v3(4.0, 3.0, 2.0))
     save_parity_case(dir, mode, "med_lit_sun", g, sl, 8u32, 8u32)?
 
-    // 5. Camera inside ior=1 Medium3D.
-    {
+    // 5. Camera inside ior=1 Medium3D (analytic and hull).
+    for hull in [false, true] {
         let si = Scene3D {}
         si.begin(
             Camera3D { eye: v3(0.0, 0.0, 0.0), target: v3(0.0, 0.0, -1.0), focus_distance: 1.0, fov_y_deg: 10.0 },
@@ -124,12 +132,20 @@ priv fn render_wgpu_medium_group(dir: str, mode: str)
             medium: Medium3D { volume: id_abs, majorant: 4.0, sigma_a_scale: v3(0.6, 1.2, 0.3), max_steps: 256u32 },
         })
         si.instance(panel, Transform3D.at(v3(0.0, 0.0, -3.0)).scaled(6.0, 6.0, 1.0), Material3D { emission: v3(1.0, 1.0, 1.0) })
-        save_parity_case(dir, mode, "med_cam_inside_obb", g, si, 8u32, 8u32)?
+        if hull {
+            si.mist(panel, Transform3D.at(v3(0.0, 200.0, 0.0)).scaled(0.01, 0.01, 0.01), Mist3D {
+                extinction: v3(0.0, 0.0, 0.0), source: v3(0.0, 0.0, 0.0),
+            })
+        }
+        let label = if hull { "med_cam_inside_hull" } else { "med_cam_inside_obb" }
+        save_parity_case(dir, mode, label, g, si, 8u32, 8u32)?
     }
 
-    // 6. Touching ior=1 Medium3D boxes (#906) in both orders.
-    save_parity_case(dir, mode, "med_touch_obb_ab", g, touching_null_scene(panel, cube, id_empty, false, 3.5), 8u32, 8u32)?
-    save_parity_case(dir, mode, "med_touch_obb_ba", g, touching_null_scene(panel, cube, id_empty, true, 3.5), 8u32, 8u32)?
+    // 6. Touching ior=1 Medium3D boxes (#906) in both orders, analytic OBB and hull.
+    save_parity_case(dir, mode, "med_touch_obb_ab", g, touching_null_scene(panel, cube, id_empty, false, false, 3.5), 8u32, 8u32)?
+    save_parity_case(dir, mode, "med_touch_obb_ba", g, touching_null_scene(panel, cube, id_empty, true, false, 3.5), 8u32, 8u32)?
+    save_parity_case(dir, mode, "med_touch_hull_ab", g, touching_null_scene(panel, cube, id_empty, false, true, 2.0), 8u32, 8u32)?
+    save_parity_case(dir, mode, "med_touch_hull_ba", g, touching_null_scene(panel, cube, id_empty, true, true, 2.0), 8u32, 8u32)?
 
     // 7. Solid ior=1.5 dielectric with Medium3D, skin_frost, and transparent_shadows.
     let sg = Scene3D {}
@@ -223,8 +239,9 @@ test "bloodshot.gpu: wgpu Medium3D matches Linux CPU" {
         assert !wgpu_err.contains("unsupported on wgpu")
         let cases = [
             "med_control", "med_absorb_u8", "med_hetero_f16", "med_lit_sun",
-            "med_cam_inside_obb",
+            "med_cam_inside_obb", "med_cam_inside_hull",
             "med_touch_obb_ab", "med_touch_obb_ba",
+            "med_touch_hull_ab", "med_touch_hull_ba",
             "med_solid_glass", "med_fog",
         ]
         for name in cases {
@@ -251,6 +268,15 @@ test "bloodshot.gpu: wgpu Medium3D matches Linux CPU" {
             assert m.x > 0.1
             assert std.f32.abs(m.y / m.x - want_g) < 0.015
             assert std.f32.abs(m.z / m.x - want_b) < 0.015
+        }
+        // The light sits halfway up the second box here.
+        let hull_g = std.f32.exp(-(0.8 * 1.0 + 1.4 * 0.5))
+        let hull_b = std.f32.exp(-(0.6 * 1.5))
+        for name in ["med_touch_hull_ab", "med_touch_hull_ba"] {
+            let m = openpbr_mean(read_le_floats("${dir}/wgpu_${name}.bin")?)
+            assert m.x > 0.1
+            assert std.f32.abs(m.y / m.x - hull_g) < 0.015
+            assert std.f32.abs(m.z / m.x - hull_b) < 0.015
         }
     }
 }

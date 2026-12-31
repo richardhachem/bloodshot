@@ -69,6 +69,10 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
     var splitWeight=vec3f(0);
     var splitWidth=0.;
     var splitMask=4u;
+    if(hasHulls) {
+        media=hullsAround(r.o,mask,time);
+        inside=mediumTop(&media);
+    }
     for(var branch=0u;branch<2u;branch++) {
     if(branch==1u) {
         if(!splitActive) {break;}
@@ -114,8 +118,9 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
             if(hasMedia && depth==0u) {sample.vol+=tail.vol;}
             if(depth==0u && mask==4u) {sample.id=paneImage;lastGloss=vec3f(1);}
         }
+        if(hasHulls) {hit=solidAtHull(r,mask,time,hit);}
         let within=hasVolume && inside!=none && mediumId(inside)!=0u;
-        if(hasVolume && ((within && hit.id!=none) || (inside==none && cam.clusters!=0u))) {
+        if(hasVolume && ((within && hit.id!=none) || (!hasHulls && inside==none && cam.clusters!=0u))) {
             if(within && branch==0u && depth==gaps+1u) {sample.second=hit.t;}
             var v=VolumePath(r,weight,sample.light,sample.vol,width,spread,minAlpha,pdf,fogOp,mask,scatters,maxDepth,0u,gapped);
             walkVolume(&v,inside,hit.t,time,n,key,first,terminal);
@@ -240,9 +245,21 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
             tally(0u,weight*backing);
             break;
         }
+        if(hasHulls && isHull(hit.id)) {
+            if(first) {
+                if(sample.id!=paneImage) {sample.id=none;}
+                gaps++;gapped+=hit.t;
+            }
+            width+=spread*hit.t;
+            if(pdf>0.) {lastDist+=hit.t;}
+            r=crossHull(hit,r,mask,time,&media);
+            inside=mediumTop(&media);
+            if(thinCross<16u) {thinCross++;maxDepth++;}
+            continue;
+        }
         if(hasLocal && !terminal && fogPath && inside==none && cam.fog0.x>0.) {
             var from0=r.o;var reach=hit.t;var prior=fogDist;
-            if(hasSheer && first) {from0-=gapped*r.d;reach+=gapped;prior=0.;}
+            if((hasSheer || hasHulls) && first) {from0-=gapped*r.d;reach+=gapped;prior=0.;}
             let fog=analyticFog(from0,r.d,reach,prior,fogOp);
             if(fog.w>0.) {
                 let add=weight*(fog.w*fog.xyz);

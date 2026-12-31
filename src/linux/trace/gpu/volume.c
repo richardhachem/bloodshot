@@ -46,8 +46,6 @@ static Stack stack(const World *w) {
 const char *pt_media_refusal(const World *w) {
   if (!w->mediums) return NULL;
   if (w->fire) return "Scene3D Medium3D next to a plume is unsupported on wgpu";
-  if (w->med_tlas_nulls)
-    return "Scene3D Medium3D in open air is unsupported on wgpu unless it fills plain boxes (8 at most) without panes, mist or Air3D";
   Stack s=stack(w);
   // The limit of every adapter; offsets travel as floats.
   if (s.width>2048 || s.height>2048 || s.depth>2048 || s.cells>1u<<24)
@@ -56,7 +54,7 @@ const char *pt_media_refusal(const World *w) {
 }
 size_t pt_media_words(const World *w,Batch *batch) {
   Stack s=stack(w);
-  batch->clusters=w->med_analytic ? w->null_vol_count : 0;
+  batch->clusters=w->null_vol_count;
   return (size_t)NullWords*batch->clusters+(size_t)MediumWords*s.mediums+s.cells;
 }
 static void records(const World *w,Stack *s,unsigned nulls,V4 *out) {

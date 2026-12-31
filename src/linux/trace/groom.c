@@ -168,6 +168,8 @@ static bool expand(const Bank *bank,const uint32_t *s,Mesh *m,float *v,uint32_t 
   }
   for (size_t j=0;j<16ull*total;j++)
     if (!isfinite(out[j])) return false;
+  // Hair at rest is a plain mesh, which hardware ray queries can hold.
+  if (!memcmp(out,out+8*total,32*total)) m->span.count&=~MotionBit;
   return pt_mesh(m,out,indices);
 }
 
