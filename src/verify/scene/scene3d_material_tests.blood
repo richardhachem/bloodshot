@@ -317,31 +317,30 @@ test "bloodshot.verify: warns on Linux and Windows when MetalRT-only Scene3D fea
     s.instance(MeshId { index: 0u32 }, Transform3D {}, Material3D {
         masks: MaterialMasks3D { clearcoat: m.r() }
         medium: Medium3D { volume: VolId { index: 1u32 } }
-        matte_group: 1u8
+        weather: Weathering { ao_strength: 0.5 }
+        weave: Weave { forward_g: 0.5, forward_weight: 0.5, fiber_tt_weight: 0.4 }
     })
-    let bits = scene3d_metal_only_bits(s)
-    assert bits == (SKIP_SPHERE_CLOUD | SKIP_MEDIUM3D | SKIP_MAT_MASKS | SKIP_MAT_EXT_OTHER)
+    // SphereCloud3D, masks, Medium3D, weather, and full weave (including sheer porosity) run on wgpu/WGSL.
+    assert scene3d_metal_only_bits(s) == 0u32
+    s.instance(MeshId { index: 0u32 }, Transform3D {}, Material3D {
+        weave: Weave { cover_warp: 0.5 }
+    })
+    assert scene3d_metal_only_bits(s) == 0u32
     s.instance(MeshId { index: 0u32 }, Transform3D {}, Material3D {})
     let lens_base = s.params.len() - INST_WORDS
     s.params[lens_base + INST_KIND] = DRAW_KIND_LENS
     s.softbox(MeshId { index: 0u32 }, v3(0.0, 2.0, 0.0), v3(1.0, 0.0, 0.0), v3(0.0, 0.0, 1.0), v3(1.0, 1.0, 1.0))
     s.set_light_group(2u8)
     let all_bits = scene3d_metal_only_bits(s)
-    assert all_bits == (SKIP_SPHERE_CLOUD | SKIP_MEDIUM3D | SKIP_MAT_MASKS | SKIP_MAT_EXT_OTHER | SKIP_LENS)
+    // light_group > 0 is supported on both CPU and wgpu/WGSL, so it emits no warning.
+    assert all_bits == SKIP_LENS
     // macOS has MetalRT: no warnings.
     assert scene3d_skipped_warnings(all_bits, 1u8).len() == 0
-    // Linux and Windows each name the platform and distinguish CPU-supported MatExt from MetalRT-only.
+    // Linux and Windows each name the platform for MetalRT-only lens controls.
     let lin = scene3d_skipped_warnings(all_bits, 0u8)
-    assert lin.len() == 5
-    assert lin[0].contains("Linux") && lin[0].contains("SphereCloud3D") && lin[0].contains("CPU") && lin[0].contains("WGSL")
-    assert lin[1].contains("Linux") && lin[1].contains("Medium3D") && lin[1].contains("CPU") && lin[1].contains("WGSL")
-    assert lin[2].contains("Linux") && lin[2].contains("Material3D.masks") && lin[2].contains("CPU") && lin[2].contains("WGSL")
-    assert lin[3].contains("Linux") && !lin[3].contains("weather") && !lin[3].contains("triplanar_scale") &&
-        lin[3].contains("matte_group") && !lin[3].contains("dielectric_priority") && !lin[3].contains("weave") &&
-        !lin[3].contains("specular_aa") && lin[3].contains("CPU") && lin[3].contains("WGSL")
-    assert lin[4].contains("Linux") && lin[4].contains("DRAW_KIND_LENS")
-    let win = scene3d_skipped_warnings(SKIP_SPHERE_CLOUD, 2u8)
-    assert win.len() == 1 && win[0].contains("Windows") && win[0].contains("SphereCloud3D")
+    assert lin.len() == 1 && lin[0].contains("Linux") && lin[0].contains("DRAW_KIND_LENS")
+    let win = scene3d_skipped_warnings(SKIP_LENS, 2u8)
+    assert win.len() == 1 && win[0].contains("Windows") && win[0].contains("DRAW_KIND_LENS")
 
     // VerifyReport keeps clean() true while surfacing warnings in summary() and to_json().
     provide { TextHost } {
@@ -357,11 +356,11 @@ test "bloodshot.verify: warns on Linux and Windows when MetalRT-only Scene3D fea
         rep.warnings = win
         assert rep.clean()
         let sum = rep.summary()
-        assert sum.contains("CLEAN") && sum.contains("1 warnings") && sum.contains("SphereCloud3D")
+        assert sum.contains("CLEAN") && sum.contains("1 warnings") && sum.contains("DRAW_KIND_LENS")
         let js = rep.to_json()
         let parsed = std.json.decode<std.json.Value>(js)?
         assert parsed.get("warnings")?.is_array()
-        assert js.contains("SphereCloud3D")
+        assert js.contains("DRAW_KIND_LENS")
     }
 }
 
@@ -430,5 +429,82 @@ test "bloodshot.verify: warns non-fatally when unmapped opaque emission skips a 
         }
         let rep = verify_picture(sc, ui.OutlineText {}, VerifyConfig.default())?
         assert rep.clean() && rep.warnings.is_empty()
+    }
+}
+
+test "bloodshot.verify: Geometry3D.add rejection reports vertex index, attribute, slot, and instance name" {
+    provide { TextHost } {
+        let g_pos = Geometry3D {}
+        let _ = g_pos.add(Mesh3D.panel())
+        let bad_p = Mesh3D.panel()
+        bad_p.positions[2].z = std.f32.NAN
+        let id_p = g_pos.add(move bad_p)
+        assert id_p.index == MESH_INVALID_ID
+        let .Some(msg_p) = mesh_lint_err(
+            move g_pos, MeshLintRig { first: id_p, second: .None, bad_on_frame: 0, fog: false }, 20,
+        ) else { assert false; return }
+        assert msg_p.contains("slot 1") && msg_p.contains("position.z") && msg_p.contains("vertex 2")
+
+        let g_nrm = Geometry3D {}
+        let bad_n = Mesh3D.panel()
+        bad_n.normals[1].y = std.f32.INFINITY
+        let id_n = g_nrm.add(move bad_n)
+        let .Some(msg_n) = mesh_lint_err(
+            move g_nrm, MeshLintRig { first: id_n, second: .None, bad_on_frame: 0, fog: false }, 20,
+        ) else { assert false; return }
+        assert msg_n.contains("slot 0") && msg_n.contains("normal.y") && msg_n.contains("vertex 1")
+
+        let g_uv = Geometry3D {}
+        let bad_uv = Mesh3D.panel()
+        bad_uv.uvs[3].v = -std.f32.INFINITY
+        let id_uv = g_uv.add(move bad_uv)
+        let s = Scene3D {}
+        s.begin(
+            Camera3D { eye: v3(0.0, 0.0, 2.0), target: v3(0.0, 0.0, 0.0), fov_y_deg: 32.0, focus_distance: 2.0 },
+            Trace3D { spp: 1u32, bounces: 1u32, denoise_passes: 0u32 },
+        )
+        s.instance(id_uv, Transform3D {}, Material3D {})
+        s.set_instance_name("hero_banner")
+        let .Some(detail) = scene3d_invalid_mesh_detail(s, g_uv.spans.len() / 4, g_uv.last_rejection) else {
+            assert false
+            return
+        }
+        assert detail.contains("'hero_banner'") && detail.contains("uv.v") && detail.contains("vertex 3")
+
+        // Rewinding past a transient rejection clears it.
+        let g_rw = Geometry3D {}
+        let mark = g_rw.mark()
+        let _ = g_rw.add(Mesh3D.panel())
+        let bad_rw = Mesh3D.panel()
+        bad_rw.positions[0].x = std.f32.NAN
+        assert g_rw.add(move bad_rw).index == MESH_INVALID_ID
+        assert g_rw.last_rejection is .Some(_)
+        assert g_rw.rewind(mark)
+        assert g_rw.last_rejection is .None
+
+        // No-op rewind (no valid mesh appended after mark) also clears the transient rejection
+        // without bumping generation; an invalid mark leaves it intact.
+        let g_noop = Geometry3D {}
+        let empty_mark = g_noop.mark()
+        let bad_noop = Mesh3D.panel()
+        bad_noop.positions[0].y = std.f32.NAN
+        assert g_noop.add(move bad_noop).index == MESH_INVALID_ID
+        assert !g_noop.rewind(Geometry3DMark { spans: 4 })
+        assert g_noop.last_rejection is .Some(_)
+        assert g_noop.rewind(empty_mark)
+        assert g_noop.last_rejection is .None && g_noop.generation == 0u64
+
+        // shutter_mesh reports the first non-finite close-pose vertex and component.
+        let open = Mesh3D.panel()
+        let close_pos = open.positions.clone()
+        close_pos[2].y = std.f32.NAN
+        let sh_msg = try {
+            let _ = g_rw.shutter_mesh(move open, close_pos.view_of(), [])?
+            ""
+        } catch {
+            Error { kind: ErrorKind.Verify, detail: d } => d
+            other => fail other
+        }
+        assert sh_msg.contains("position.y") && sh_msg.contains("vertex 2")
     }
 }

@@ -3,7 +3,7 @@
 #include "packet.h"
 
 enum { LampPlanes=2 }; // Pixel records that hold a pixel's eight sums
-static const unsigned LampsOn=1u<<31;
+static const uint64_t LampsOn=1ull<<32;
 static const char lamps[]={
 #embed "lamps.wgsl.inc"
 ,0};

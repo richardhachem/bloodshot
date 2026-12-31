@@ -91,6 +91,8 @@ kernel void trace_paths(Tree tree [[buffer(0)]], TieTable order [[buffer(14)]],
                         ThermalGrid ac [[texture(24)]], ThermalGrid bc [[texture(25)]],
                         AeLut lut [[texture(26)]], ThermalGrid flux36 [[texture(27)]],
                         constant AetherUni &aether [[buffer(18)]], constant CryoSet &cold [[buffer(19)]],
+#elif SPECIALIZE && MOVING && !DEFORMING
+                        instance_acceleration_structure staticTree [[buffer(12), function_constant(has_split_tlas)]],
 #endif
                         constant TraceExtra &traceExtra [[buffer(13)]], constant float4 &localLight [[buffer(15)]],
                         texture2d<half,access::write> volumeOut [[texture(28)]],
@@ -152,10 +154,16 @@ kernel void trace_paths(Tree tree [[buffer(0)]], TieTable order [[buffer(14)]],
 #if SPECIALIZE
     SphereScene spheres={};
     if (has_spheres) spheres={sphereTree,sphereIft,sphereData,sphereClouds,sphereHdr};
+#if MOVING && !DEFORMING && BS_SURFACE_ONLY
+    World scene={tree,objects,{vertices,indices,&bank,seed},spheres,{}};
+    if (has_split_tlas) scene.staticTree=staticTree;
+#else
     World scene={tree,objects,{vertices,indices,&bank,seed},spheres};
+#endif
 #else
     World scene={tree,objects,{vertices,indices,&bank,seed}};
 #endif
+    scene.coverage.behindBound=traceExtra.air1.z;
     uint first=temporal ? uint(anchor.read(p).w)-1u : extraPass ? pane_image : ~0u;
     // Keep the temporal primary label out of a SIMD-uniform register across the
     // sample loop. On M5 a whole 32-lane SIMD group can otherwise clobber it
@@ -164,6 +172,7 @@ kernel void trace_paths(Tree tree [[buffer(0)]], TieTable order [[buffer(14)]],
     if (temporal) temporalFirst=first;
     bool mixed=false, multiple=false, seen=false;
     uint other=~0u, outside=0, paneImages=0;
+    float paneDepth=60000.f;
     float2 size=float2(full.x,full.y);
     EyeSample eyeSum={};
     LightGroups lgSum;
@@ -298,7 +307,8 @@ kernel void trace_paths(Tree tree [[buffer(0)]], TieTable order [[buffer(14)]],
             brightest={prev.bDiff.xyz,prev.bGloss.xyz};
             runner={prev.rDiff.xyz,prev.rGloss.xyz};
             distanceSum=prev.aux.w; distances=prev.bDiff.w;
-            fresnel=prev.aux.xyz; directStar=prev.rGloss.w;
+            fresnel=prev.aux.xyz;
+            if (has_panes && has_volumetrics && !orbit) paneDepth=prev.rGloss.w; else directStar=prev.rGloss.w;
             first=prev.meta.x; paneImages=prev.meta.y & 65535u;
             mixed=(prev.meta.y & 65536u)!=0;
             triplets=(prev.meta.y & 131072u)!=0;
@@ -312,6 +322,7 @@ kernel void trace_paths(Tree tree [[buffer(0)]], TieTable order [[buffer(14)]],
             AdaptState st=adaptState[lp.y*ap.tileW+lp.x];
             a=st.a; b=st.b;
             if ((ap.outFlags & 8u) != 0u) normal=st.normal;
+            if (has_panes && has_volumetrics && (ap.outFlags & 8u) != 0u) paneDepth=st.rGloss.w;
             if ((ap.outFlags & 4u) != 0u) base=st.base;
             auxRgb=st.aux.xyz;
             if ((ap.outFlags & 1u) != 0u) distanceSum=st.aux.w;
@@ -379,7 +390,7 @@ kernel void trace_paths(Tree tree [[buffer(0)]], TieTable order [[buffer(14)]],
             if (write_light_groups) lg_zero(laneLg);
             PrimaryRay eyeRay={};
 #if BS_SURFACE_ONLY
-            FlatAcc flatAcc={a,b,normal,base,worst,second,third,brightest,runner,first,paneImages,mixed};
+            FlatAcc flatAcc={a,b,normal,base,worst,second,third,paneDepth,brightest,runner,first,paneImages,mixed};
             Light l=path(scene,order,vertices,indices,objects,cam,bank,r,net,sobol+3072u,tick,seed,s,lane,key,sky,2*lens.slope/size.y,
                 !is_null_texture(backdrop),
                          eye,g,eyeRay,mirror,probes,causticHash,time,p,env,cdf,samples,guides,localLight,traceExtra,
@@ -395,6 +406,7 @@ kernel void trace_paths(Tree tree [[buffer(0)]], TieTable order [[buffer(14)]],
                 brightest=flatAcc.brightest; runner=flatAcc.runner;
                 first=flatAcc.first;
                 paneImages=flatAcc.paneImages;
+                if (has_panes && has_volumetrics) paneDepth=flatAcc.paneDepth;
                 mixed=flatAcc.mixed;
                 break;
             }
@@ -476,16 +488,19 @@ kernel void trace_paths(Tree tree [[buffer(0)]], TieTable order [[buffer(14)]],
             bool needAov=needFilter || write_aov;
             bool needGeo=has_filter || has_photons || has_volumetrics || write_aov;
             float4 surface=float4(g.albedo,g.rough);
-            float vz=clamp(g.depth*dot(dir,lens.fwd),0.f,65000.f);
+            float vz=(has_panes && has_volumetrics && g.instance==pane_image && g.depth>=60000.f)
+                ? 60000.f : clamp(g.depth*dot(dir,lens.fwd),0.f,65000.f);
             bool inAux=adaptWave && ((visit & ((ap.outFlags & 32u) != 0u ? 8u : 4u)) == 0u);
             #pragma unroll
             for (ushort j=0;j<4;++j) {
                 Light item={simd_shuffle_xor(pathLight.diffuse,j),simd_shuffle_xor(pathLight.glossy,j)};
                 float3 itemGlint=needGlint ? simd_shuffle_xor(mirrors,j) : float3(0);
                 if (needGlint) glint+=itemGlint;
+                bool isPane=false;
                 if (needAov || needGeo || adaptWave) {
                     uint id=simd_shuffle_xor(g.instance,j);
-                    if ((has_panes || has_glass || has_alpha) && id==pane_image) ++paneImages;
+                    isPane=(has_panes || has_glass || has_alpha) && id==pane_image;
+                    if (isPane) ++paneImages;
                     else {
                         if (s+j==paneImages) first=id;
                         mixed=mixed || id!=first;
@@ -495,7 +510,12 @@ kernel void trace_paths(Tree tree [[buffer(0)]], TieTable order [[buffer(14)]],
                     float d=simd_shuffle_xor(g.second,j);
                     if (d>0) { distanceSum+=d; ++distances; }
                 }
-                if (needGeo) normal+=float4(simd_shuffle_xor(g.normal,j),simd_shuffle_xor(vz,j));
+                if (needGeo) {
+                    float3 jn=simd_shuffle_xor(g.normal,j);
+                    float jz=simd_shuffle_xor(vz,j);
+                    if (has_panes && has_volumetrics && isPane) paneDepth=min(paneDepth,jz);
+                    else normal+=float4(jn,jz);
+                }
                 if (needAov) base+=simd_shuffle_xor(surface,j);
                 if (adaptWave && !shard && winsorize(cam)) {
                     float intensity=peak(item.diffuse+item.glossy);
@@ -584,7 +604,10 @@ kernel void trace_paths(Tree tree [[buffer(0)]], TieTable order [[buffer(14)]],
         if (has_corona) pathLight.glossy=finite3(pathLight.glossy);
         float3 rgb=pathLight.diffuse+pathLight.glossy;
         deposit(cam,pathLight,a,b,worst,second,third,brightest,runner);
-        normal+=float4(g.normal,clamp(g.depth*dot(dir,lens.fwd),0.f,65000.f));
+        float vz=clamp(g.depth*dot(dir,lens.fwd),0.f,65000.f);
+        if (has_panes && has_volumetrics && image) {
+            if (g.depth<60000.f) paneDepth=min(paneDepth,vz);
+        } else normal+=float4(g.normal,vz);
         base+=float4(g.albedo,g.rough);
         if (studio_mis && spatial_filter(cam)) fresnel+=g.specular;
         if (has_adaptive) {

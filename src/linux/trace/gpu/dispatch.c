@@ -31,7 +31,7 @@
 typedef struct {
   const Exposure *e;
   const Pixel *in;
-  // Pixels in the strip, its first pixel in the image, then the eye media, catcher and light group planes.
+  // Pixels in the strip, its first pixel in the image, then the eye media (and matte), catcher and light group planes.
   size_t size,offset,media,caught,lamps;
   unsigned count;
   bool split;
@@ -60,10 +60,9 @@ static void unpack(void *ptr,unsigned y) {
       e->caught[at]=(PtCatch){.share=sum.x/p->samples,.open=sum.y,.lost=sum.z,.power=sum.w};
     }
     if (e->groups) e->groups[at]=pt_lamps(s->in+s->lamps+j,s->in+s->lamps+s->size+j);
-    if (e->media) {
-      const Pixel *mp=s->in+s->media+j;
-      e->media[at]=(PtMedia){mp->total.xyz,mp->normal_z.xyz,mp->tint_rough.xyz};
-    }
+    const Pixel *mp=s->in+s->media+j;
+    if (e->media) e->media[at]=(PtMedia){mp->total.xyz,mp->normal_z.xyz,mp->tint_rough.xyz};
+    if (e->matte) e->matte[at]=mp->worst.xyz;
     if (e->budget) {
       Guide *guide=e->guide+at;
       if (guide->id!=p->id) { guide->id=UINT32_MAX-1; guide->tint=rgb(1); }
@@ -89,7 +88,10 @@ static const char *trace(Compute *g,TraceBuffers *b,uint64_t key,Exposure *e,con
   Kernels *psos=sc ? compile(g,sc,key,c[BS_CAM_DI_CANDIDATES] && (e->world->light_count || e->world->dome),passes>0,
                              pt_has_shafts(e->world)) : NULL;
   if (!psos) return "cannot initialize wgpu tracer";
-  Batch packet={.width=e->width,.height=e->height,.mode=e->control,.panes=e->world->panes};
+  // Bit 16 asks pixel.wgsl.inc to average primary guides across samples, matching
+  // integrate.c's (e->guide && !e->budget) even at denoise_passes == 0 (PassReveal3D/AOVs).
+  uint32_t mode_bits=e->control|((e->guide && !e->budget) ? 0x10000u : 0u);
+  Batch packet={.width=e->width,.height=e->height,.mode=mode_bits,.panes=e->world->panes};
   bs_push(g);
   const char *err=pt_pack(g,b,e->world,layout,&packet);
   if (!bs_pop(g)) {
@@ -119,12 +121,11 @@ static const char *trace(Compute *g,TraceBuffers *b,uint64_t key,Exposure *e,con
   Extras extra={0};
   err=pt_volume(g,b,w,&packet,&extra);
   if (!err && key&QueryOn) err=pt_query(g,b,w,moments,&extra);
-  if (!err) err=pt_cloth(g,b,w,&packet);
   if (err) return err;
   // Keep Pixel at 96 bytes: store the optional glossy lobe plane right after
-  // the diffuse strip, and the optional eye-media AOV plane right after that.
+  // the diffuse strip, and the optional plane of the eye media and the mattes after that.
   bool split=c[BS_CAM_DENOISE_PASSES]!=0;
-  bool media=e->media!=NULL;
+  bool media=e->media || e->matte;
   size_t media_plane=split ? 2 : 1;
   size_t caught_plane=media_plane+(media ? 1 : 0);
   size_t lamp_plane=caught_plane+(e->caught ? 1 : 0);
@@ -275,6 +276,7 @@ static const char *trace(Compute *g,TraceBuffers *b,uint64_t key,Exposure *e,con
   }
   if (!err && split && e->glossy) e->has_glossy=true;
   if (!err && e->groups) e->has_groups=true;
+  if (!err && e->matte) e->has_matte=true;
   if (!err && getenv("BLOODSHOT_GPU_INFO")) {
     size_t table=b->nodes.capacity+b->indices.capacity+b->vertices.capacity+b->atlas.capacity;
     size_t allocated=sc->tables.size+b->batch.size+b->objects.size+b->result.size+b->read.size+b->aux.size;
@@ -421,15 +423,14 @@ const char *pt_bind_shafts(Compute *g,Scene *s,const Exposure *e,Bound *out) {
   // Smoke from a plume does not shade the shafts, on the CPU either.
   if (w->mediums) err=pt_media(g,b,w,p,&out->extra);
   if (!err && key&QueryOn) err=pt_query(g,b,w,NULL,&out->extra);
-  if (!err) err=pt_cloth(g,b,w,p);
   if (err) return err;
   const Binding args[]={{b->batch,0},{b->objects,0},{b->nodes.buffer,0},{b->indices.buffer,0},{b->vertices.buffer,0},
                         {b->atlas.buffer,0},{0}};
   memcpy(out->args,args,sizeof args);
   out->args[8]=(Binding){b->aux,0};
   // An automatic layout has only what the shader reads: no sampling tables
-  // here, and nothing in aux but the media and the cloth.
-  out->mask=0x1ff&~(1u<<6)&~(key&(VolumeOn|ClothOn) ? 0 : 1u<<8);
+  // here, and nothing in aux but the media.
+  out->mask=0x1ff&~(1u<<6)&~(key&VolumeOn ? 0 : 1u<<8);
   if (layout.paged) out->mask&=~bind_pages(b,&out->extra);
   return NULL;
 }

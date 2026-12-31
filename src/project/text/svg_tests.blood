@@ -1,5 +1,111 @@
-/// Regression tests for `project svg` smooth quadratic path commands (`T` and `t`).
+/// Regression tests for `project svg` path commands and editable icon plans.
 namespace bloodshot
+
+priv fn plan_icon(path: str, xml: str) -> PJson needs { std.sys.Fs } fails { ProjError, std.sys.IoError } {
+    std.sys.Fs.write(path, std.bytes.of_str(xml))?
+    let doc = proj_parse_json(r#"{"version":1,"size":[64,64],"rate":"30","media":{},"clips":[]}"#)?
+    let (plan, _) = proj_svg_plan(doc, ["svg", "--input", path.clone(), "--duration", "30"])?
+    plan
+}
+
+test "bloodshot.project.svg: icon metadata, px, style inheritance and clip opacity" {
+    provide { std.sys.SystemFs } {
+        let path = "target/project_svg_icon.svg"
+        defer { std.sys.Fs.remove(path) ?? () }
+        let plan = plan_icon(path, r##"<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- A & B --><svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="unused" version="1.1"
+    width="16px" height="16px" viewBox="0 0 16 16" fill-opacity=".5">
+    <title>Logo</title><metadata><rdf:RDF xmlns:rdf="urn:rdf"><rdf:title>Mark</rdf:title></rdf:RDF></metadata>
+    <g opacity=".5" color="Red"><!-- <text/> -->
+        <path style="fill:#f00; fill: currentColor; opacity:.5;" fill="blue" d="M0 0h9v9m0 0"/>
+    </g>
+    <circle cx="8px" cy="8" r="3px" fill="none" style="stroke:rgb(0, 128, 255);stroke-width:2px;stroke-opacity:.5"/>
+    <rect width="3px" height="4px" fill="#abc" fill-opacity="1"/>
+</svg><!-- end -->"##)?
+        assert (pjson_get_i64(plan, "paths") ?? 0) == 3
+        let ops = pjson_get(plan, "ops") ?? PJson.Null
+        let .Arr(rows) = ops else { assert false; return }
+        assert rows.len() == 9
+        assert (pjson_get_str(pjson_get(rows[3], "source") ?? PJson.Null, "fill") ?? "") == "#ff000080"
+        let clip = pjson_get(rows[4], "clip") ?? PJson.Null
+        assert (pjson_as_f64(pjson_get(clip, "opacity") ?? PJson.Null) ?? 0.0) == 0.25
+        assert (pjson_get_str(pjson_get(rows[5], "source") ?? PJson.Null, "stroke") ?? "") == "#0080ff80"
+        assert (pjson_get_str(pjson_get(rows[7], "source") ?? PJson.Null, "fill") ?? "") == "#aabbcc"
+    }
+}
+
+test "bloodshot.project.svg: rejects malformed or unsupported artwork even beside a valid path" {
+    provide { std.sys.SystemFs } {
+        let path = "target/project_svg_reject.svg"
+        defer { std.sys.Fs.remove(path) ?? () }
+        let root = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">"#
+        let mark = "<path d='M0 0h9v9z'/>"
+        let many = std.bytes.Bytes.new()
+        for _ in 0..128 { many.push_str("<title/>") }
+        for bad in ["<!--", "<!-- a--b -->", "<metadata><x></metadata>", "<title>&foo;</title>",
+            "<!DOCTYPE svg>", "<?xml version='1.0'?>", "<style/>", "<linearGradient/>", "<text/>", "<clipPath/>",
+            "<metadata xmlns:s='http://www.w3.org/2000/svg'><s:style>path{fill:blue}</s:style></metadata>",
+            "<metadata xmlns:s='http://www.w3.org/2000/svg'><s:script/></metadata>",
+            "<g style='fill:red !important;fill:blue'/>", "<g style='fill:red ! IMPORTANT;fill:blue'/>",
+            "<g style='filter:url(#a)'/>", "<g style='fill'/>", "<g style='fill:url(#a)'/>",
+            "<g fill='#xyz'/>", "<g fill='rgb(1+2+3)'/>", "<g opacity='1.2'/>", "<g fill-opacity='1px'/>", "<g stroke-width='2em'/>",
+            "<g opacity='.5'>$mark$mark</g>", many.to_str() ?? ""] {
+            let rejected = try { let _ = plan_icon(path, "$root$mark$bad</svg>")?; false } catch {
+                ProjError { .. } => true
+                _ => ?
+            }
+            assert rejected
+        }
+    }
+}
+
+test "bloodshot.project.svg: multiply hex alpha by paint opacity before rounding to bytes" {
+    let ink = icon_color("black")?
+    assert icon_paint("#f008", ink, 0.5)? == "#ff000044"
+    assert icon_paint("#12345681", ink, 0.5)? == "#12345640"
+    assert icon_paint("#12345683", ink, 0.5)? == "#12345642"
+}
+
+priv fn check_icon_limit(path: str, before: str, extra: str, after: str)
+    needs { std.sys.Fs } fails { ProjError, std.sys.IoError } {
+    let plan = plan_icon(path, "$before$after")?
+    assert (pjson_get_i64(plan, "paths") ?? 0) == 1
+    let rejected = try { let _ = plan_icon(path, "$before$extra$after")?; false } catch {
+        ProjError { .. } => true
+        _ => ?
+    }
+    assert rejected
+}
+
+test "bloodshot.project.svg: exact byte, style, attribute, node and depth limits" {
+    provide { std.sys.SystemFs } {
+        let path = "target/project_svg_limits.svg"
+        defer { std.sys.Fs.remove(path) ?? () }
+        let root = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">"#
+        let end = "<path d='M0 0h9v9z'/></svg>"
+        let pad = std.bytes.Bytes.with_capacity(131072)
+        for _ in 0..131072 { pad.push_byte(' ') }
+        let spaces = pad.to_str() ?? ""
+        let count = 131072u64 - root.len() - end.len()
+        check_icon_limit(path, "$root${spaces[0..count]}", " ", end)?
+        check_icon_limit(path, "$root<g style='fill:red${spaces[0..4088]}", " ", "'/>$end")?
+        let attrs = std.bytes.Bytes.new()
+        for i in 0..64 { attrs.push_str(" data-$i='a'") }
+        let fields = attrs.to_str() ?? ""
+        check_icon_limit(path, "$root<g$fields", " data-more='a'", "/>$end")?
+        let titles = std.bytes.Bytes.new()
+        for _ in 0..126 { titles.push_str("<title/>") }
+        let notes = titles.to_str() ?? ""
+        check_icon_limit(path, "$root$notes", "<title/>", end)?
+        let open = "$root<metadata>"
+        let close = "</metadata>$end"
+        for _ in 0..14 {
+            open = "$open<x>"
+            close = "</x>$close"
+        }
+        check_icon_limit(path, open, "<x/>", close)?
+    }
+}
 
 priv fn svg_near(a: f64, b: f64) -> bool {
     std.f64.abs(a - b) < 1e-9

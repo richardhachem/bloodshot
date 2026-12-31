@@ -33,48 +33,18 @@ static const char empty[]=
 static const char query[]={
 #embed "query.wgsl.inc"
 ,0};
-static const char cloth[]={
-#embed "cloth.wgsl.inc"
+static const char spheres_wgsl[]={
+#embed "spheres.wgsl.inc"
 ,0};
-// The same names for a scene without a Weave, fuzz masks or specular_aa.
-static const char bare[]=
-  "const hasCloth=false;struct Cloth {on:bool, fiber:bool, fwd:vec2f,}\n"
-  "struct Tint {specular:vec3f, tail:f32, d0:f32, wet:f32, coat:f32,}\n"
-  "struct ClothGloss {pdf:f32, gloss:vec3f, scale:vec3f,}\n"
-  "fn clothOn(id:u32)->bool {return false;}\n"
-  "fn clothForward(id:u32)->vec2f {return vec2f(0);}\n"
-  "fn clothAa(id:u32)->f32 {return 0.;}\n"
-  "fn triScale(id:u32)->f32 {return 0.;}\n"
-  "fn wetMesh(id:u32)->bool {return false;}\n"
-  "fn clothMasks(id:u32)->vec4u {return vec4u(0);}\n"
-  "fn weftRough(id:u32)->f32 {return 0.;}\n"
-  "fn tapAlpha(on:bool) {}\n"
-  "fn texelRgb(i:u32)->vec3f {return bitcast<vec4f>(texelAt(i)).xyz;}\n"
-  "fn maskUv(ref0:u32,uv:UV,scale:f32)->UV {return uv;}\n"
-  "fn clothMask(s:ptr<function,Surface>,id:u32,k:u32,texel:vec3f) {}\n"
-  "fn clothFinish(l:ptr<function,Closure>,s:Surface,alpha:f32,aniso:f32,t:Tint)->vec3f {return vec3f(0);}\n"
-  "fn clothGloss(l:Closure,d:vec3f,h:vec3f,p5:f32)->ClothGloss {return ClothGloss();}\n"
-  "fn clothSample(l:Closure,z:f32,a:f32,b:f32)->vec3f {return vec3f(0);}\n"
-  "fn forwardPdf(v:vec3f,d:vec3f,g:f32)->f32 {return 0.;}\n"
-  "fn forwardSample(v:vec3f,g:f32,a:f32,b:f32)->vec3f {return vec3f(0);}\n"
-  "fn sheerGap(h:Hit,d:vec3f,time:f32)->f32 {return 0.;}\n";
-static const char triplanar[]={
-#embed "triplanar.wgsl.inc"
+static const char spheres_stub[]={
+#embed "spheres_stub.wgsl.inc"
 ,0};
-// The same names for a scene that maps everything by mesh UVs.
-static const char unwrapped[]=
-  "const hasTri=false;struct Planes {on:bool, w:vec3f,}\n"
-  "fn planes(p:vec3f,n:vec3f,scale:f32,pitch:f32,mirrored:bool)->Planes {return Planes();}\n"
-  "fn planeUv(t:Planes,k:u32,index:f32,color:bool,mirrored:bool)->UV {return UV();}\n"
-  "fn planeBend(t:Planes,k:u32,slope:vec2f)->vec3f {return vec3f(0);}\n";
-static const char weather[]={
-#embed "weather.wgsl.inc"
+static const char mat_ext_wgsl[]={
+#embed "mat_ext.wgsl.inc"
 ,0};
-static const char fresh[]=
-  "const hasWeather=false;\n"
-  "fn weathered(id:u32)->bool {return false;}\n"
-  "fn weather(s:ptr<function,Surface>,bump:ptr<function,vec3f>,id:u32,p:vec3f,n:vec3f,pitch:f32) {}\n"
-  "fn corners(s:ptr<function,Surface>,id:u32,time:f32,seed:u32,depth:u32) {}\n";
+static const char mat_ext_stub[]={
+#embed "mat_ext_stub.wgsl.inc"
+,0};
 static const char kernels[]={
 #embed "film.wgsl.inc"
 ,
@@ -124,13 +94,16 @@ static const char rays[]={
 #embed "shafts.wgsl.inc"
 ,0};
 
-enum { MapsOn=1, GlossOn=2, GlassOn=4, DetailOn=8, CoatOn=16, AirOn=32, DiOn=64, GridOn=128,
-       PaneOn=256, StarOn=512, PaintOn=1024, LocalOn=2048, SkinOn=4096, FiberOn=8192, FuzzOn=16384, PomOn=32768, Paged=65536,
-           FireOn=131072, MediaOn=262144, QueryOn=524288, FilmOn=1048576, PrioOn=2097152, VolumeOn=4194304,
-           MotionOn=8388608, CatcherOn=16777216,
-       AlphaOn=1<<25, ClothOn=1<<26, SheerOn=1<<27, TriOn=1<<28, WeatherOn=1<<29, MeanOn=1<<30, Cache=12, HeadBytes=1024 };
-// Bit 31 is LampsOn in lamps.h.
-static const uint64_t HoldoutOn=1ull<<32,EnvLinearOn=1ull<<33,HullsOn=1ull<<34;
+// Up to MatExtOn the bits are those of upstream, whose tests read them from the log.
+enum : uint64_t {
+  MapsOn=1ull, GlossOn=2ull, GlassOn=4ull, DetailOn=8ull, CoatOn=16ull, AirOn=32ull, DiOn=64ull, GridOn=128ull,
+  PaneOn=256ull, StarOn=512ull, PaintOn=1024ull, LocalOn=2048ull, SkinOn=4096ull, FiberOn=8192ull, FuzzOn=16384ull, PomOn=32768ull,
+  TriOn=1ull<<16, SpecAaOn=1ull<<17, AlphaOn=1ull<<18, HoldoutOn=1ull<<20, EnvLinearOn=1ull<<21, PrioOn=1ull<<22,
+  Paged=1ull<<23, FireOn=1ull<<24, MediaOn=1ull<<25, VolumeOn=1ull<<26, HullsOn=1ull<<28,
+  MatteOn=1ull<<30, FogAirExtOn=1ull<<31, SpheresOn=1ull<<33, MatExtOn=1ull<<34, // 32 is LampsOn in lamps.h
+  QueryOn=1ull<<35, FilmOn=1ull<<36, MotionOn=1ull<<37, CatcherOn=1ull<<38, MeanOn=1ull<<39,
+};
+enum { Cache=12, HeadBytes=1536 };
 typedef struct {
   uint64_t used;
   uint64_t key;
@@ -233,18 +206,12 @@ static uint64_t capability(const Exposure *e) {
   if (c[BS_CAM_PROBE_ITERS]) key|=GridOn;
   if (w->mists || w->contact_range || w->fog0.x>0.f) key|=LocalOn;
   if (c[BS_CAM_AIR_SIGMA_S] || c[BS_CAM_AIR_SIGMA_A]) key|=AirOn;
-  for (unsigned j=0;j<w->count;j++) {
-    const Material *m=&w->objects[j].m;
-    const BsMatExt *ext=m->finish.w ? NULL : w->objects[j].ext;
-    if (pt_cloth_on(ext)) {
-      key|=ClothOn|GlossOn;
-      if (ext->weave_warp || ext->present_bits) key|=MapsOn;
-      if (pt_cloth_planes(ext)) key|=TriOn;
-      if (ext->weather_flags&BS_WEATHER_SURFACE_MASK) key|=WeatherOn;
-      if (ext->present_bits&(1u<<BS_MAT_EXT_FUZZ_WEIGHT)) key|=FuzzOn;
-      if (ext->sheer&BS_MAT_EXT_SHEER_COVER_MASK) key|=SheerOn;
-    }
-    bool painted=((w->objects[j].canopy ? w->objects[j].canopy : &w->bank->meshes[w->objects[j].mesh])->span.count&PaintBit)!=0u;
+  uint64_t total_draws=(uint64_t)w->count+w->sphere_clouds;
+  for (uint64_t j=0;j<total_draws;j++) {
+    const Object *o=w->objects+j;
+    const Material *m=&o->m;
+    const BsMatExt *me=m->finish.w ? NULL : o->ext;
+    bool painted=j<w->count && ((o->canopy ? o->canopy : &w->bank->meshes[o->mesh])->span.count&PaintBit)!=0u;
     if (painted) key|=PaintOn;
     if (m->finish.w==BS_DRAW_FOG) continue;
     if (m->finish.w==BS_DRAW_PLUME) { key|=FireOn; continue; }
@@ -265,16 +232,32 @@ static uint64_t capability(const Exposure *e) {
     if (!m->finish.w && m->fuzz.w>0) key|=FuzzOn;
     if (!m->finish.w && m->aux_maps.z>0 && m->aux_maps.w>0) key|=PomOn;
     if (!m->finish.w && ((m->film.w!=1.f && m->surface.z>0.f) || m->emit.w || m->pbr.x!=0.f || m->pbr.z!=0.f ||
-                         painted || (ext && ext->present_bits))) key|=GlossOn;
-    uint8_t prio=pt_obj_prio(w->objects+j);
+                         painted || (me && me->present_bits))) key|=GlossOn;
+    if (me && j<w->count) {
+      if ((me->weather_flags&BS_WEATHER_TRIPLANAR) && me->triplanar_scale>0.f) key|=TriOn;
+      if (me->specular_aa>0.f) key|=SpecAaOn;
+      if (me->sheer&BS_MAT_EXT_SHEER_COVER_MASK) key|=PaneOn;
+    }
+    if (pt_mat_ext_full(me)) {
+      key|=MatExtOn;
+      if (me->present_bits || me->weave_warp) key|=MapsOn;
+      if (me->present_bits&BS_MAT_EXT_BIT_CLEARCOAT) key|=GlossOn|CoatOn;
+      if (me->present_bits&BS_MAT_EXT_BIT_FUZZ_WEIGHT) key|=FuzzOn;
+      if (me->present_bits&(BS_MAT_EXT_BIT_WEAR|BS_MAT_EXT_BIT_WEATHERING)) key|=DetailOn;
+      if ((me->present_bits&BS_MAT_EXT_BIT_HEIGHT_SCALE) && m->aux_maps.z>0.f) key|=PomOn;
+      if (me->weather_flags&(BS_WEATHER_MOTTLE|BS_WEATHER_TOP|BS_WEATHER_GRIME)) key|=DetailOn;
+      if (me->fiber_tt&0x00ff00ffu) key|=GlossOn;
+    }
+    uint8_t prio=pt_obj_prio(o);
     if (prio) key|=PrioOn;
-    if (pt_obj_is_dielectric(w->objects+j,prio)) key|=GlassOn;
+    if (pt_obj_is_dielectric(o,prio)) key|=GlassOn;
     if (m->maps.x || m->maps.y || m->maps.z || m->pbr.x || m->pbr.y || m->pbr.z ||
         m->y.w || m->scatter.w ||
         (m->finish.w==BS_DRAW_INSTANCE && (m->aux_maps.x || m->aux_maps.y || m->aux_maps.z)) ||
         (m->finish.w==BS_DRAW_REGOLITH && m->lamp.y)) key|=MapsOn;
   }
-  if (e->control&Generic) key|=(Paged-1)|MotionOn;
+  if (!(key&MapsOn)) key&=~(TriOn|SpecAaOn);
+  if (e->control&Generic) key|=(2*PomOn-1)|MotionOn;
   if (w->alpha) key|=AlphaOn;
   if (e->media) key|=MediaOn;
   if (w->mediums) key|=VolumeOn;
@@ -283,6 +266,9 @@ static uint64_t capability(const Exposure *e) {
   if (e->mean_guides) key|=MeanOn;
   if (e->caught) key|=CatcherOn;
   if (e->groups) key|=LampsOn;
+  if (e->matte) key|=MatteOn;
+  if (w->spheres) key|=SpheresOn;
+  if (pt_has_fog_air_ext(w)) key|=FogAirExtOn;
   if (w->holdout) key|=HoldoutOn;
   if (w->dome && c[BS_CAM_HDRI_SOURCE]>0.f && c[BS_CAM_HDRI_SOURCE]!=floorf(c[BS_CAM_HDRI_SOURCE])) key|=EnvLinearOn;
   return key;
@@ -332,7 +318,7 @@ static Kernels *compile(Compute *g,SharedCache *sc,uint64_t key,bool seed,bool b
     static const char *const flags[]={"Maps","Gloss","Glass","Detail","Coat","Air","DI","Grid","Pane","Star","Paint","Local",
         "Skin","Fiber","Fuzz","Pom"};
     const char *thermal=key&FireOn ? hearth : "const hasFire=false;fn sampleVolume(p:vec3f)->vec4f {return vec4f(0); }\n";
-    const char *yarns=key&ClothOn ? cloth : bare,*axes=key&TriOn ? triplanar : unwrapped,*air=key&WeatherOn ? weather : fresh;
+    const char *balls=key&SpheresOn ? spheres_wgsl : spheres_stub,*weave=key&MatExtOn ? mat_ext_wgsl : mat_ext_stub;
     const char *murk=key&VolumeOn ? volume : empty,*apart=key&LampsOn ? lamps : together;
     const char *media_hdr=key&MediaOn ? "const hasMedia=true;\n" : "const hasMedia=false;\n";
     const char *film_hdr=key&CatcherOn ? "const hasFilm=true;\nconst hasCatcher=true;\n" :
@@ -342,16 +328,18 @@ static Kernels *compile(Compute *g,SharedCache *sc,uint64_t key,bool seed,bool b
     const char *walk=key&QueryOn ? query :
       "fn hardware(r:Ray,mask:u32,start:f32,end:f32,cover:u32)->Hit {return Hit(end,vec2f(0),none,none);}\n";
     const char *hull=key&HullsOn ? hulls : bodiless;
-    const char *const parts[]={thermal,yarns,axes,air,murk,hull,apart,media_hdr,header,walk};
+    const char *const parts[]={thermal,balls,weave,murk,hull,apart,media_hdr,header,walk};
     size_t size=HeadBytes+sizeof kernels+sizeof rays;
     for (unsigned i=0;i<sizeof parts/sizeof parts[0];i++) size+=strlen(parts[i]);
     char *source=malloc(size);
     if (!source) return NULL;
     int n=snprintf(source,HeadBytes,"%s%sconst hasQuery=%s;\nconst hasMotion=%s;\nconst hasPrio=%s;\n"
-                   "const hasAlpha=%s;\nconst hasSheer=%s;\nconst meanGuides=%s;\nconst hasHoldout=%s;\nconst hasEnvLinear=%s;\n",
+                   "const hasAlpha=%s;\nconst hasTriplanar=%s;\nconst hasSpecAa=%s;\nconst hasMatte=%s;\nconst hasFogAirExt=%s;\n"
+                   "const meanGuides=%s;\nconst hasHoldout=%s;\nconst hasEnvLinear=%s;\n",
                    key&QueryOn ? "enable wgpu_ray_query;\n" : "",film_hdr,key&QueryOn ? "true" : "false",
                    key&MotionOn ? "true" : "false",key&PrioOn ? "true" : "false",
-                   key&AlphaOn ? "true" : "false",key&SheerOn ? "true" : "false",
+                   key&AlphaOn ? "true" : "false",key&TriOn ? "true" : "false",key&SpecAaOn ? "true" : "false",
+                   key&MatteOn ? "true" : "false",key&FogAirExtOn ? "true" : "false",
                    key&MeanOn ? "true" : "false",key&HoldoutOn ? "true" : "false",
                    key&EnvLinearOn ? "true" : "false");
     for (unsigned i=0;i<sizeof flags/sizeof flags[0];i++) {

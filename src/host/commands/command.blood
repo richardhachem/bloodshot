@@ -97,6 +97,8 @@ pub struct FilmCli {
     pub audio_out: Option<str>
     @cli.Command(long: "audio-copy", help: "Stream-copy an existing audio track into --render output without re-encoding")
     pub audio_copy: Option<str>
+    @cli.Command(long: "audio-bitrate", help: "AAC/Opus audio bitrate in kbps, 32..512 (ffmpeg, default 256)")
+    pub audio_bitrate: Option<u64>
     @cli.Command(long: "transparent", help: "Preserve alpha channel (ProRes 4444 MOV, VP9 WebM, and 2D PNG --still/--stills)")
     pub transparent: bool
     @cli.Command(long: "draft", help: "Fast preview: 960x540 @ 30fps, 1x scale, 1x shutter, no audio (pass --no-verify to skip CPU verify)")
@@ -298,7 +300,9 @@ priv fn parse_layout_range(item: str, dots: u64, fps: Fps, total: u64, mut out: 
 /// ordered list of comma-separated timestamps and `START..END` / `START..=END` frame ranges.
 priv fn parse_layout_times(raw: str, fps: Fps, total: u64) -> LayoutDumpSpec fails { Error } {
     if !raw.contains(",") && !raw.contains("..") {
-        return LayoutDumpSpec { times_ns: [parse_time_ns(raw, fps)?], multi: false }
+        let t_ns = parse_time_ns(raw, fps)?
+        require_frame_in_bounds(ns_to_frame(t_ns, fps), total)?
+        return LayoutDumpSpec { times_ns: [t_ns], multi: false }
     }
     let times_ns: Vec<u64> = []
     for part in raw.split(",") {
@@ -311,10 +315,7 @@ priv fn parse_layout_times(raw: str, fps: Fps, total: u64) -> LayoutDumpSpec fai
             parse_layout_range(item, dots, fps, total, mut times_ns)?
         } else {
             let t_ns = parse_time_ns(item, fps)?
-            let frame = ns_to_frame(t_ns, fps)
-            if frame >= total {
-                fail err(ErrorKind.Cli, "frame $frame is outside this $total-frame film")
-            }
+            require_frame_in_bounds(ns_to_frame(t_ns, fps), total)?
             if times_ns.len() >= DUMP_LAYOUT_MAX_FRAMES {
                 fail err(ErrorKind.Cli, "--dump-layout exceeds $DUMP_LAYOUT_MAX_FRAMES frames")
             }

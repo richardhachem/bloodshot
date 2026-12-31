@@ -8,23 +8,16 @@ priv struct SvgStyleState {
     priv opacity: f64
 }
 
-priv fn SvgStyleState.hex_nibble(b: u8) -> Option<u8> {
-    if b >= '0' && b <= '9' { return .Some(b - '0') }
-    if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10u8) }
-    if b >= 'A' && b <= 'F' { return .Some(b - 'A' + 10u8) }
-    .None
-}
-
 priv fn SvgStyleState.hex_byte(s: str, i: u64) -> Option<u8> {
-    let .Some(hi) = SvgStyleState.hex_nibble(s.byte(i)) else { return .None }
-    let .Some(lo) = SvgStyleState.hex_nibble(s.byte(i + 1)) else { return .None }
+    let .Some(hi) = std.enc.hex_nibble(s.byte(i)) else { return .None }
+    let .Some(lo) = std.enc.hex_nibble(s.byte(i + 1)) else { return .None }
     .Some((hi << 4) | lo)
 }
 
 /// Parse an SVG color into straight sRGB `(r, g, b, a)` bytes/float.
 /// Supports `black`, `white`, `transparent`, `#rgb`, `#rgba`, `#rrggbb`,
 /// `#rrggbbaa`, and `rgb(r, g, b)` (0..=255 channels).
-priv fn SvgStyleState.parse_rgba(raw: str) -> (u8, u8, u8, f32) fails { Error } {
+priv fn parse_svg_rgba(raw: str, strict_project: bool = false) -> (u8, u8, u8, f32) fails { Error } {
     let v = strip_svg_space(raw)
     if v == "black" { return (0u8, 0u8, 0u8, 1.0) }
     if v == "white" { return (255u8, 255u8, 255u8, 1.0) }
@@ -32,17 +25,17 @@ priv fn SvgStyleState.parse_rgba(raw: str) -> (u8, u8, u8, f32) fails { Error } 
     if v.len() > 0 && v.byte(0) == '#' {
         let n = v.len()
         if n == 4 || n == 5 {
-            let .Some(r) = SvgStyleState.hex_nibble(v.byte(1)) else {
+            let .Some(r) = std.enc.hex_nibble(v.byte(1)) else {
                 fail err(ErrorKind.InvalidInput, "unsupported SVG paint: ${trunc_svg_text(v, 60)}")
             }
-            let .Some(g) = SvgStyleState.hex_nibble(v.byte(2)) else {
+            let .Some(g) = std.enc.hex_nibble(v.byte(2)) else {
                 fail err(ErrorKind.InvalidInput, "unsupported SVG paint: ${trunc_svg_text(v, 60)}")
             }
-            let .Some(b) = SvgStyleState.hex_nibble(v.byte(3)) else {
+            let .Some(b) = std.enc.hex_nibble(v.byte(3)) else {
                 fail err(ErrorKind.InvalidInput, "unsupported SVG paint: ${trunc_svg_text(v, 60)}")
             }
             let a = if n == 5 {
-                let .Some(an) = SvgStyleState.hex_nibble(v.byte(4)) else {
+                let .Some(an) = std.enc.hex_nibble(v.byte(4)) else {
                     fail err(ErrorKind.InvalidInput, "unsupported SVG paint: ${trunc_svg_text(v, 60)}")
                 }
                 ((an << 4) | an).to_f32() / 255.0
@@ -71,7 +64,7 @@ priv fn SvgStyleState.parse_rgba(raw: str) -> (u8, u8, u8, f32) fails { Error } 
     if v.starts_with("rgb(") && v.ends_with(")") && v.len() > 5 {
         let inner = v[4..(v.len() - 1)].clone()
         let toks = tokenize_svg(inner, SvgTokenPolicy {
-            is_path: false, allow_arcs: false, max_tokens: 3, max_coord: 255.0, strict_project: false,
+            is_path: false, allow_arcs: false, max_tokens: 3, max_coord: 255.0, strict_project,
         })?
         if toks.len() == 3 {
             let chans: Vec<u8> = Vec.with_capacity(3)
@@ -99,7 +92,7 @@ priv fn SvgStyleState.set_attr(mut out: Vec<SvgXmlAttr>, key: str, value: str) {
     out.push(SvgXmlAttr { key: key.clone(), value: value.clone() })
 }
 
-priv fn SvgStyleState.apply_inline_style(mut out: Vec<SvgXmlAttr>, style_text: str) fails { Error } {
+priv fn apply_svg_inline_style(mut out: Vec<SvgXmlAttr>, style_text: str, project: bool) fails { Error } {
     require_svg(style_text.len() <= 4096, "overlong SVG style attribute")?
     let parts = style_text.split(";")
     for part in parts {
@@ -111,8 +104,14 @@ priv fn SvgStyleState.apply_inline_style(mut out: Vec<SvgXmlAttr>, style_text: s
         let key = strip_svg_space(decl[0..colon].clone())
         let val = strip_svg_space(decl[(colon + 1)..decl.len()].clone())
         require_svg(!key.is_empty() && !val.is_empty(), "malformed SVG style declaration")?
-        if is_svg_paint_attr(key, false) {
+        // Reject priorities before a later declaration can replace this value.
+        if project {
+            require_svg(val.find_byte_in(0, val.len(), '!') == val.len(), "unsupported SVG style priority (!important)")?
+        }
+        if is_svg_paint_attr(key, project) {
             SvgStyleState.set_attr(mut out, key, val)
+        } else if project {
+            fail err(ErrorKind.InvalidInput, "unsupported SVG style property: ${trunc_svg_text(key, 60)}")
         }
     }
 }
@@ -138,7 +137,7 @@ priv fn SvgStyleState.merge_state(parent: SvgStyleState, attrs: [SvgXmlAttr], ma
         }
     }
     if find_svg_attr(attrs, "style") is .Some(st) {
-        SvgStyleState.apply_inline_style(mut merged, st)?
+        apply_svg_inline_style(mut merged, st, false)?
     }
     let local_op = SvgStyleState.parse_unit_alpha(merged.view_of(), "opacity", max_coord)?
     let xf = if find_svg_attr(attrs, "transform") is .Some(tf_raw) {
@@ -156,7 +155,7 @@ priv fn SvgStyleState.resolve_color(raw: str, ink: (u8, u8, u8, f32), alpha_mul:
     -> Option<ui.Color> fails { Error } {
     let v = strip_svg_space(raw)
     if v == "none" { return .None }
-    let (r, g, b, a) = if v == "currentColor" { ink } else { SvgStyleState.parse_rgba(v)? }
+    let (r, g, b, a) = if v == "currentColor" { ink } else { parse_svg_rgba(v)? }
     let out_a = std.num.clamp<f32>(a * alpha_mul.to_f32(), 0.0, 1.0)
     .Some(ui.Color.srgb(r, g, b, out_a))
 }
@@ -169,7 +168,7 @@ priv fn SvgStyleState.resolve_paint(state: SvgStyleState, max_coord: f64)
         else if fr_raw == "evenodd" { .EvenOdd }
         else { fail err(ErrorKind.InvalidInput, "unsupported fill-rule: ${trunc_svg_text(fr_raw, 40)}") }
     let ink_raw = find_svg_attr(attrs, "color") ?? "black"
-    let ink = SvgStyleState.parse_rgba(ink_raw)?
+    let ink = parse_svg_rgba(ink_raw)?
     let fill_op = SvgStyleState.parse_unit_alpha(attrs, "fill-opacity", max_coord)?
     let stroke_op = SvgStyleState.parse_unit_alpha(attrs, "stroke-opacity", max_coord)?
     let fill = SvgStyleState.resolve_color(find_svg_attr(attrs, "fill") ?? "black", ink, state.opacity * fill_op)?
@@ -258,10 +257,12 @@ pub fn parse_svg(src: str, limits: SvgLimits = SvgLimits {}) -> SvgDocument fail
         }
         let commands = SvgStyleState.shape_commands(node, limits)?
         if commands.is_empty() { continue }
-        require_svg_budget(paths.len() < limits.max_paths,
-            "expected at most ${limits.max_paths} SVG paths")?
-        require_svg_budget(commands.len() <= limits.max_commands - total_cmds,
-            "expected at most ${limits.max_commands} SVG commands")?
+        if paths.len() >= limits.max_paths {
+            fail err(ErrorKind.BudgetExceeded, "expected at most ${limits.max_paths} SVG paths")
+        }
+        if commands.len() > limits.max_commands - total_cmds {
+            fail err(ErrorKind.BudgetExceeded, "expected at most ${limits.max_commands} SVG commands")
+        }
         total_cmds += commands.len()
         let (fill, stroke, stroke_width, fill_rule) = SvgStyleState.resolve_paint(state, limits.max_coord)?
         let id = find_svg_attr(node.attrs.view_of(), "id") ?? ""

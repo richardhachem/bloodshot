@@ -35,7 +35,7 @@ struct Closure {
     fuzzColor:vec3f, fuzzLtc:vec3f,
     alpha:vec2f, ps:f32, tail:f32, tailDiel:f32, diffuseRough:f32, fuzzWeight:f32, pf:f32, through:f32, kind:f32,
     coatAxes:mat3x3f, coatView:vec3f, coatBoost:vec3f, coatReturn:vec3f, coat:f32, gloss:f32, pc:f32, id:u32,
-    fiber:bool, strand:Fiber, cloth:Cloth,
+    fiber:bool, strand:Fiber,
 }
 fn finish(id:u32,s:Surface,view:vec3f)->Closure {
     var l:Closure;
@@ -68,58 +68,67 @@ fn finish(id:u32,s:Surface,view:vec3f)->Closure {
         return l;
     }
     l.through=max(0.,m.lamp.z);
-    if(hasCloth && clothOn(id)) {l.cloth.on=true;l.cloth.fwd=clothForward(id);}
+    if(hasMatExt) {meCloReset(m);}
+    let mf=meFinishInit(m,&l);
     var under=peak(l.kd);
     if(hasGloss) {
-        let n=m.film.w;
+        let n=select(m.film.w,mf.baseIor,hasMatExt);
+        let coatW=select(m.finish.x,mf.coatW,hasMatExt);
+        let coatIor=select(m.coat.w,mf.coatIor,hasMatExt);
         var f0=sq((1.-n)/(1.+n));
         var alpha=sq(s.rough);
         var rough=s.rough;
         var coatRough=s.coatRough;
-        if(hasCoat && m.finish.x>0.) {
-            l.coat=m.finish.x;
+        var coatAddFull=0.;
+        if(hasCoat && coatW>0.) {
+            l.coat=coatW;
             if(l.through>0. && s.footprint>0.) {
                 let fp=saturate(s.footprint*18.);
                 coatRough=sqrt(saturate(coatRough*coatRough+fp*fp*.14));
             }
-            let q=n/m.coat.w;
+            let q=n/coatIor;
             f0=mix(f0,sq((1.-q)/(1.+q)),l.coat);
-            var glaze=sq(sq(coatRough));
-            if(hasCloth) {glaze=max(0.,glaze-s.coatWiden);}
-            alpha=sqrt(min(1.,sq(alpha)+2.*l.coat*glaze));
+            let coatAdd=select(sq(sq(coatRough)),max(0.,sq(sq(coatRough))-s.coatWiden),hasSpecAa);
+            coatAddFull=2.*l.coat*coatAdd;
+            alpha=sqrt(min(1.,sq(alpha)+coatAddFull));
             rough=sqrt(alpha);
         }
-        let sw=select(1.,max(0.,m.surface.z),inst);
-        let st=select(vec3f(1),saturate(m.spec_tint.xyz),inst);
-        let dielectric=min(1.,f0*sw);
-        let wetScale=1.-.94*s.water;
-        let dielF0=min(vec3f(1),dielectric*st);
-        l.tailDiel=min(1.,sw*saturate(25.*f0));
-        l.f0Diel=dielF0*wetScale;
-        l.tail=mix(l.tailDiel,1.,s.metal);
-        l.f0=mix(dielF0,s.base,s.metal)*wetScale;
         l.kd*=1.-s.metal;
         under=peak(l.kd);
-        if(peak(l.f0)>0. || l.tail>0. || l.coat>0.) {
-            var aniso=m.optic.x;
-            if(hasCloth && s.yarn.x!=0. && s.yarn.y==0.) {aniso=s.yarn.x;}
-            let a=sqrt(1.-.92*abs(aniso));
-            let axis=max(vec2f(.0004),alpha*vec2f(1./a,a));
-            l.alpha=select(axis,axis.yx,aniso<0.);
-            let e=energy(l.view,rough,aniso);
-            l.boost=1.+l.f0*((1.-e.x)/max(.0001,e.x));
-            var albedo=l.boost*(l.f0*e.x+(1.-l.f0)*(l.tail*e.y));
-            // Only the dielectric share sits above the (1 - metallic) diffuse substrate.
-            let dielBoost=1.+l.f0Diel*((1.-e.x)/max(.0001,e.x));
-            let dielAlbedo=dielBoost*(l.f0Diel*e.x+(1.-l.f0Diel)*(l.tailDiel*e.y));
-            l.remaining=saturate(1.-dielAlbedo);
-            if(s.metal>0. && s.metal<1.) {
-                l.remaining=min(l.remaining,saturate((1.-albedo)/(1.-s.metal)));
+        var specOn=false;
+        var albedo=vec3f(0.);
+        if(hasMatExt) {
+            let ms=meFinishSpec(&l,s,mf,f0,alpha,rough,coatAddFull);
+            albedo=ms.xyz;specOn=ms.w>0.;
+        } else {
+            let sw=select(1.,max(0.,m.surface.z),inst);
+            let st=select(vec3f(1),saturate(m.spec_tint.xyz),inst);
+            let dielectric=min(1.,f0*sw);
+            let wetScale=1.-.94*s.water;
+            let dielF0=min(vec3f(1),dielectric*st);
+            l.tailDiel=min(1.,sw*saturate(25.*f0));
+            l.f0Diel=dielF0*wetScale;
+            l.tail=mix(l.tailDiel,1.,s.metal);
+            l.f0=mix(dielF0,s.base,s.metal)*wetScale;
+            if(peak(l.f0)>0. || l.tail>0. || l.coat>0.) {
+                specOn=true;
+                let aniso=m.optic.x;
+                let a=sqrt(1.-.92*abs(aniso));
+                let axis=max(vec2f(.0004),alpha*vec2f(1./a,a));
+                l.alpha=select(axis,axis.yx,aniso<0.);
+                let e=energy(l.view,rough,aniso);
+                l.boost=1.+l.f0*((1.-e.x)/max(.0001,e.x));
+                albedo=l.boost*(l.f0*e.x+(1.-l.f0)*(l.tail*e.y));
+                // Only the dielectric share sits above the (1 - metallic) diffuse substrate.
+                let dielBoost=1.+l.f0Diel*((1.-e.x)/max(.0001,e.x));
+                let dielAlbedo=dielBoost*(l.f0Diel*e.x+(1.-l.f0Diel)*(l.tailDiel*e.y));
+                l.remaining=saturate(1.-dielAlbedo);
+                if(s.metal>0. && s.metal<1.) {
+                    l.remaining=min(l.remaining,saturate((1.-albedo)/(1.-s.metal)));
+                }
             }
-            if(hasCloth && l.cloth.on) {
-                let glaze=select(0.,2.*l.coat*max(0.,sq(sq(coatRough))-s.coatWiden),l.coat>0.);
-                albedo=clothFinish(&l,s,alpha,aniso,Tint(st,l.tailDiel,dielectric*wetScale,wetScale,glaze));
-            }
+        }
+        if(specOn) {
             var coatR=vec3f(0);
             var trans=vec3f(1);
             if(hasCoat && l.coat>0.) {
@@ -140,25 +149,29 @@ fn finish(id:u32,s:Surface,view:vec3f)->Closure {
                 l.pc=0.;
                 l.ps=0.;
             }
-            if(hasCloth && l.cloth.fiber && l.ps==0. && l.pc==0.) {l.kd*=l.remaining;l.remaining=vec3f(1);}
+            if(hasMatExt && mf.fiberCloth && l.ps==0. && l.pc==0.) {
+                l.kd*=l.remaining;l.remaining=vec3f(1.);
+            }
         }
     }
-    if(hasFuzz && inst && s.nap.w>0.) {
-        let fw=saturate(s.nap.w);
-        let ltc=fuzzLtcLookup(l.view.z,clamp(s.napRough,.01,1.));
-        if(ltc.x>=1.e-5 && ltc.z>=1.e-5) {
-            var fc=s.nap.xyz;
-            if(hasCloth && l.cloth.on) {fc*=s.ao;}
-            l.fuzzWeight=fw;
-            l.fuzzColor=fc;
-            l.fuzzLtc=ltc;
-            let wf=fw*ltc.z*peak(fc);
-            let wu=(1.-fw*ltc.z)*under;
-            if(wf>1.e-6) {
-                let pf=select(clamp(wf/(wf+wu),.05*fw,.95),1.,wu<=1.e-6);
-                l.pf=pf;
-                let keep=1.-pf;
-                l.pc*=keep; l.ps*=keep;
+    if(hasFuzz && inst) {
+        let fp=meFuzzParams(m);
+        if(fp.w>0.) {
+            let fw=saturate(fp.w);
+            let ltc=fuzzLtcLookup(l.view.z,clamp(meFuzzRough(m),.01,1.));
+            if(ltc.x>=1.e-5 && ltc.z>=1.e-5) {
+                let fc=select(fp.xyz,fp.xyz*s.ao,hasMatExt);
+                l.fuzzWeight=fw;
+                l.fuzzColor=fc;
+                l.fuzzLtc=ltc;
+                let wf=fw*ltc.z*peak(fc);
+                let wu=(1.-fw*ltc.z)*under;
+                if(wf>1.e-6) {
+                    let pf=select(clamp(wf/(wf+wu),.05*fw,.95),1.,wu<=1.e-6);
+                    l.pf=pf;
+                    let keep=1.-pf;
+                    l.pc*=keep; l.ps*=keep;
+                }
             }
         }
     }
@@ -228,34 +241,33 @@ fn evaluate(l:Closure,world:vec3f,axes:mat3x3f)->Eval {
     var e=Eval();
     if(d.z>0. || l.through>0.) {
         var diffuse=select(l.through,1.-l.through,d.z>=0.)*abs(d.z)/pi;
-        if(hasCloth && d.z<0. && l.cloth.fwd.y>0.) {
-            diffuse=l.through*mix(-d.z/pi,forwardPdf(l.view,d,l.cloth.fwd.x),l.cloth.fwd.y);
-        }
+        if(hasMatExt && d.z<0.) {diffuse=meTransPdf(l.view,d,l.through);}
         var kd=l.kd*l.remaining;
         if(d.z<0. && l.through>0.) {kd*=pow(saturate(l.kd/max(peak(l.kd),1.e-4)),vec3f(.42));}
         e=Eval(kd*diffuse,vec3f(0),diffuse*pd);
         if(l.kind<0.) {e.matte=rock(l,d);return e;}
         if(hasGloss && d.z>0. && l.ps>0.) {
             let h=unit(l.view+d);
-            let vh=saturate(dot(l.view,h));let cosI=1.-vh;
-            let p5=sq(sq(cosI))*cosI;
-            var lobe:ClothGloss;
-            if(hasCloth && l.cloth.on) {lobe=clothGloss(l,d,h,p5);}
-            else {
-                lobe.pdf=density(l.view,h,l.alpha);
+            var pdf=0.;var diffScale=l.remaining;var gloss=vec3f(0.);
+            if(hasMatExt) {
+                let mg=meEvalGloss(l,d,h);
+                gloss=mg.gloss;diffScale=mg.diffScale;pdf=mg.pdf;
+            } else {
+                pdf=density(l.view,h,l.alpha);
+                let vh=saturate(dot(l.view,h));let cosI=1.-vh;
+                let p5=sq(sq(cosI))*cosI;
                 let f=mix(l.f0,vec3f(1),l.tail*p5);
                 let fd=mix(l.f0Diel,vec3f(1),l.tailDiel*p5);
-                lobe.scale=min(1.-fd,l.remaining);
-                lobe.gloss=lobe.pdf*f*smith(d,l.alpha)*l.boost;
+                diffScale=min(1.-fd,l.remaining);
+                gloss=pdf*f*smith(d,l.alpha)*l.boost;
             }
-            let diffScale=lobe.scale;
-            e.pdf+=l.ps*lobe.pdf;
+            e.pdf+=l.ps*pdf;
             if(l.diffuseRough>0.) {
                 e.matte=eonDiffuse(l.kd,l.diffuseRough,d,l.view,d.z,l.view.z)*diffScale*(1.-l.through)*coat;
             } else {
                 e.matte=l.kd*diffScale*diffuse*coat;
             }
-            e.spec=lobe.gloss*coat;
+            e.spec=gloss*coat;
             if(hasDetail && l.kind==0. && objects[l.id].cone.w==8. && !(hasFuzz && l.fuzzWeight>0.)) {
                 let power=2./(1.+sqrt(l.alpha.x*l.alpha.y));
                 let pile=(2.+power)*pow(saturate(1.-h.z*h.z),.5*power)/tau;
@@ -275,7 +287,7 @@ fn evaluate(l:Closure,world:vec3f,axes:mat3x3f)->Eval {
         let vc=l.coatView;let hc=unit(vc+dcDir);
         let axis=vec2f(l.gloss);
         let dc=density(vc,hc,axis);
-        e.spec+=dc*l.coat*reflectance(l.id,saturate(dot(vc,hc)))*smith(dcDir,axis)*l.coatBoost;
+        e.spec+=dc*l.coat*reflectanceExt(l.id,saturate(dot(vc,hc)),l.coat,meCoatParam(l.id).w,meFilmNm(l.id))*smith(dcDir,axis)*l.coatBoost;
         e.pdf+=l.pc*dc;
     }
     if(hasFuzz && l.fuzzWeight>0.) {
@@ -303,12 +315,11 @@ fn scatter(l:Closure,n:Net,key:u32,z:f32,axes:mat3x3f)->vec3f {
         if(hasCoat && l.coat>0. && z<l.pc) {
             return l.coatAxes*reflect(-l.coatView,normalSample(l.coatView,vec2f(l.gloss),xy));
         }
-        if(hasCloth && l.cloth.on) {return axes*clothSample(l,z,a,b);}
+        if(hasMatExt) {return meScatterGloss(l,a,b,z,xy,axes);}
         return axes*reflect(-l.view,normalSample(l.view,l.alpha,xy));
     }
-    let span=l.through*max(0.,1.-pf-l.ps-l.pc);
-    let side=select(-1.,1.,z<(1.-pf)-span);
-    if(hasCloth && side<0. && z-((1.-pf)-span)<l.cloth.fwd.y*span) {return axes*forwardSample(l.view,l.cloth.fwd.x,a,b);}
+    let side=select(-1.,1.,z<(1.-pf)-l.through*max(0.,1.-pf-l.ps-l.pc));
+    if(hasMatExt && side<0.) {return meScatterTrans(l,a,b,z,pf,xy,axes);}
     return axes*vec3f(xy,side*sqrt(1.-b));
 }
 fn dielectric(c:f32,eta:f32,ct:f32)->f32 {
@@ -358,53 +369,67 @@ fn roughDielectric(id:u32,s:Surface,inDir:vec3f,eta:f32,trRough:f32,depth:u32,
     if(!(peak(scale)>0.)) {return RoughDiel();}
     return RoughDiel(true,!doReflect,isTir,outDir,scale);
 }
-// Nested dielectrics, sorted by dielectric_priority as in mat_ext.h.
-// packet.c puts the priority in the top byte of the draw mask.
-fn priority(obj:u32)->u32 {return objects[obj].mask>>24u;}
-// A tagged solid of index 1 (an air bubble) also has a boundary.
-fn solidBody(m:Object)->bool {
-    return hasGlass && (m.medium.w>1. || (hasPrio && (m.mask&maskAir)!=0u));
-}
+// 8-slot priority-sorted nested dielectric stack (Schmidt & Budge 2002; mirrors mat_ext.h).
+// When hasPrio is true, each slot packs (prio << 24u) | obj (draws < 2^24, checked in packet.c).
 struct MediumStack { id:array<u32,8>, n:u32, }
+fn objPrio(id:u32)->u32 {
+    if(!hasPrio) {return 0u;}
+    return objects[id].mask>>24u;
+}
+fn isDielectric(m:Object,prio:u32)->bool {
+    return m.medium.w>1. || (hasPrio && prio>0u && m.finish.w==0. && m.medium.w==1. && m.media.w==0.);
+}
+fn mediumSlotId(v:u32)->u32 {
+    if(!hasPrio) {return v;}
+    return v&0x00ffffffu;
+}
 fn mediumTop(st:ptr<function,MediumStack>)->u32 {
     if((*st).n==0u) {return none;}
-    return (*st).id[(*st).n-1u];
+    return mediumSlotId((*st).id[(*st).n-1u]);
+}
+fn mediumTopPrio(st:ptr<function,MediumStack>)->u32 {
+    if(!hasPrio || (*st).n==0u) {return 0u;}
+    return (*st).id[(*st).n-1u]>>24u;
 }
 fn mediumHas(st:ptr<function,MediumStack>,obj:u32)->bool {
     var i=(*st).n;
     while(i>0u) {
         i--;
-        if((*st).id[i]==obj) {return true;}
+        if(mediumSlotId((*st).id[i])==obj) {return true;}
     }
     return false;
 }
 fn mediumPush(st:ptr<function,MediumStack>,obj:u32) {
     if(mediumHas(st,obj)) {return;}
     let n=(*st).n;
-    if(hasPrio) {
-        let prio=priority(obj);
-        var pos=n;
-        while(pos>0u && priority((*st).id[pos-1u])>prio) {pos--;}
-        if(n<8u) {
-            for(var j=n;j>pos;j--) {(*st).id[j]=(*st).id[j-1u];}
-            (*st).id[pos]=obj;
-            (*st).n=n+1u;
-        } else if(pos==0u) {return;}
-        else if(prio>priority((*st).id[0])) {
-            for(var j=0u;j+1u<pos;j++) {(*st).id[j]=(*st).id[j+1u];}
-            (*st).id[pos-1u]=obj;
-        } else {(*st).id[7u]=obj;}
+    if(!hasPrio) {
+        if(n<8u) {(*st).id[n]=obj;(*st).n=n+1u;}
+        else {(*st).id[7u]=obj;}
         return;
     }
-    if(n<8u) {(*st).id[n]=obj;(*st).n=n+1u;}
-    else {(*st).id[7u]=obj;}
+    let prio=objPrio(obj);
+    let entry=obj|(prio<<24u);
+    var pos=n;
+    while(pos>0u && ((*st).id[pos-1u]>>24u)>prio) {pos--;}
+    if(n<8u) {
+        var j=n;
+        while(j>pos) {(*st).id[j]=(*st).id[j-1u];j--;}
+        (*st).id[pos]=entry;(*st).n=n+1u;
+    } else if(pos==0u) {
+        return;
+    } else if(prio>((*st).id[0u]>>24u)) {
+        for(var j=0u;j+1u<pos;j++) {(*st).id[j]=(*st).id[j+1u];}
+        (*st).id[pos-1u]=entry;
+    } else {
+        (*st).id[7u]=entry;
+    }
 }
 fn mediumRemove(st:ptr<function,MediumStack>,obj:u32) {
     let n=(*st).n;
     var i=n;
     while(i>0u) {
         i--;
-        if((*st).id[i]==obj) {
+        if(mediumSlotId((*st).id[i])==obj) {
             for(var j=i;j+1u<n;j++) {(*st).id[j]=(*st).id[j+1u];}
             (*st).n=n-1u;
             return;
@@ -416,23 +441,20 @@ fn mediumAfterRemove(st:ptr<function,MediumStack>,obj:u32)->u32 {
     var i=n;
     while(i>0u) {
         i--;
-        if((*st).id[i]==obj) {
+        if(mediumSlotId((*st).id[i])==obj) {
             if(i+1u==n) {
-                if(n>=2u) {return (*st).id[n-2u];}
+                if(n>=2u) {return mediumSlotId((*st).id[n-2u]);}
                 return none;
             }
-            return (*st).id[n-1u];
+            return mediumSlotId((*st).id[n-1u]);
         }
     }
     return mediumTop(st);
 }
-// The solid with the higher priority owns the overlap: the ray passes the
-// other one's surface unbent.
-fn falseBoundary(st:ptr<function,MediumStack>,obj:u32,entering:bool)->bool {
-    let top=mediumTop(st);
-    if(top==none) {return false;}
-    if(entering) {return hasPrio && priority(obj)<priority(top);}
-    return top!=obj;
+fn mediumFalseBoundary(st:ptr<function,MediumStack>,hitId:u32,hitPrio:u32,entering:bool)->bool {
+    if((*st).n==0u) {return false;}
+    if(entering) {return hasPrio && hitPrio<mediumTopPrio(st);}
+    return mediumSlotId((*st).id[(*st).n-1u])!=hitId;
 }
 fn mediumStep(st:ptr<function,MediumStack>,obj:u32,entering:bool)->u32 {
     if(entering) {mediumPush(st,obj);} else {mediumRemove(st,obj);}
@@ -443,11 +465,11 @@ fn mediumIor(obj:u32,lambda:f32)->f32 {
     if(m.optic.z>0. && lambda>0.) {return m.medium.w+m.optic.z*(1./sq(lambda)-1./sq(.5876));}
     return m.medium.w;
 }
-fn mediumEta(st:ptr<function,MediumStack>,hitId:u32,ior:f32,entering:bool,lambda:f32)->f32 {
+fn mediumEta(st:ptr<function,MediumStack>,hitId:u32,hitPrio:u32,ior:f32,entering:bool,lambda:f32)->f32 {
     let cur=mediumTop(st);
     if(entering) {
         if(cur==none) {return 1./ior;}
-        if(hasPrio && priority(hitId)<priority(cur)) {return 1.;}
+        if(hasPrio && hitPrio<mediumTopPrio(st)) {return 1.;}
         let nFrom=mediumIor(cur,lambda);
         return select(nFrom/ior,1.,nFrom==ior);
     }

@@ -70,8 +70,8 @@ priv fn project_verb_help(verb: str) -> Option<str> {
         return .Some(project_format_help(ProjectHelpSpec {
             verb: verb.clone(),
             synopsis: "INPUT -o OUT [options]",
-            summary: "Convert FFV1 Matroska to a frame-verified ProRes 422 HQ plate for Metal.",
-            options: "  -o, --out OUT      output .mov path (required)\n  --grid RATE        target frame-rate grid (not allowed with --preserve-pts)\n  --preserve-pts     keep source presentation timestamps\n",
+            summary: "Convert FFV1 Matroska or tone-map HDR MOV/MP4 to ProRes 422 HQ.",
+            options: "  -o, --out OUT      new .mov path (required)\n  --grid RATE        FFV1 only; target frame-rate grid\n  --preserve-pts     keep source presentation timestamps instead of --grid\n  --tonemap bt709    tagged BT.2020 HLG/PQ MOV/MP4; implies --preserve-pts (requires zscale and tonemap)\n",
         }))
     }
     if verb == "fonts" {
@@ -150,7 +150,7 @@ priv fn project_verb_help(verb: str) -> Option<str> {
         return .Some(project_format_help(ProjectHelpSpec {
             verb: verb.clone(),
             synopsis: "PROJECT -o DIR [options]",
-            summary: "Collect an editable project and its media in a new portable folder.",
+            summary: "Collect an editable project and its media in a new portable folder (up to 4096 distinct assets after deduplication).",
             options: "  -o, --out DIR      new output folder path (required)\n  --base REVISION    require this revision\n  --max-bytes N      maximum total package size in bytes\n  --dry-run          plan without writing files\n",
         }))
     }
@@ -198,8 +198,8 @@ priv fn project_verb_help(verb: str) -> Option<str> {
         return .Some(project_format_help(ProjectHelpSpec {
             verb: verb.clone(),
             synopsis: "[INPUT...] -o OUT [options]",
-            summary: "Cut files, live takes and .json compositions in order (child sound excluded).",
-            options: "  -o, --out OUT      output project JSON path (required)\n  --rate RATE        editing frame rate (default 60)\n  --size WxH         canvas size in pixels (default 1920x1080)\n  --still-frames N   default duration for still images\n  --bin-only         add media without placing clips\n  --picture-clock    index video clips by source picture ordinal\n  --include-tail     keep trailing audio past the last picture\n  --replace          overwrite an existing output file\n",
+            summary: "Cut files, numbered PNG/JPEG sequences, live takes and .json compositions in order (child sound excluded).",
+            options: "  -o, --out OUT      output project JSON path (required)\n  --match-source     use first video's display size and rate unless overridden by --size or --rate\n  --rate RATE        editing frame rate (default 60)\n  --source-rate RATE frame rate for numbered PNG/JPEG sequence inputs (default --rate)\n  --size WxH         canvas size in pixels (default 1920x1080)\n  --still-frames N   default duration for still images\n  --bin-only         add media without placing clips\n  --picture-clock    index video clips by source picture ordinal\n  --include-tail     keep trailing audio past the last picture\n  --replace          overwrite an existing output file\n",
         }))
     }
     if verb == "import-take" {
@@ -303,7 +303,7 @@ priv fn project_verb_help(verb: str) -> Option<str> {
             verb: verb.clone(),
             synopsis: "PROJECT -o OUT [options]",
             summary: "Export the whole cut or a frame range.",
-            options: "  -o, --out OUT      output movie path or EXR folder\n  --from TIME        start frame or time\n  --to TIME          end frame or time (exclusive)\n  --engine ENGINE    auto, metal, vulkan, ffmpeg or linear\n  --codec CODEC      output codec (e.g. h264, hevc, prores, exr)\n  --quality N        encoder quality\n  --video-mbps F     target video bitrate in Mbps (not allowed with --max-bytes)\n  --max-bytes N      target output size cap in bytes\n  --audio-kbps N     audio bitrate in kbps\n  --keyframes N      keyframe interval in frames\n  --no-audio         omit audio\n  --draft            use the native hardware draft encoder\n  --frame-hashes     include per-frame SHA-256 digests in the receipt\n  --transparent      clear background (not allowed with --proof-bg)\n  --proof-bg #RRGGBB opaque sRGB canvas color (native compositor)\n  --base REVISION    require this revision\n  --hash             include output SHA-256 digest\n  --replace          overwrite an existing output file\n  --progress         emit progress lines\n",
+            options: "  -o, --out OUT      output movie path or EXR folder\n  --from TIME        start frame or time\n  --to TIME          end frame or time (exclusive)\n  --engine ENGINE    auto, metal, vulkan, ffmpeg or linear\n  --codec CODEC      output codec (e.g. h264, hevc, prores, exr)\n  --quality N        encoder quality\n  --video-mbps F     target video bitrate in Mbps (not allowed with --max-bytes)\n  --max-bytes N      target output size cap in bytes\n  --audio-kbps N     audio bitrate in kbps\n  --keyframes N      keyframe interval in frames\n  --no-audio         omit audio\n  --preserve-video   stream-copy a single eligible clip's video packets and timing (fails closed)\n  --draft            use the native hardware draft encoder\n  --frame-hashes     include per-frame SHA-256 digests in the receipt\n  --transparent      clear background (not allowed with --proof-bg)\n  --proof-bg #RRGGBB opaque sRGB canvas color (native compositor)\n  --base REVISION    require this revision\n  --hash             include output SHA-256 digest\n  --replace          overwrite an existing output file\n  --progress         emit progress lines\n",
         }))
     }
     if verb == "fingerprint" {

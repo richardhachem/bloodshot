@@ -30,6 +30,12 @@ The native binary (also built and invoked directly by `./scripts/bloodshot proje
 | Sound and color | `audio-keys`, `loudness`, `conform`, `scopes`, `holdout`, `match`, `qualify` |
 | Takes and delivery | `import-take`, `freeze`, `preview`, `still`, `render`, `package`, `verify-package` |
 
+Clip `gain_db` takes a number in `-120..36` or the same keyframe list as `transform` (`at`, `value`, optional `ease` / `bezier` / first-key `audio_range`), so `audio-keys --range 0 -12 --tag-range` can duck a music clip directly. Keys live on clip-local project frames (independent of `speed`), interpolate in dB per 48 kHz sample after retiming and before `fade_in`/`fade_out`, follow `trim`/`split`/`roll`/`slide`/`transition`, and accept `patch` (`gain_db[0].value`), `shift_keys`, `scale_keys`, `scale_values` (with `props: ["gain_db"]`), and `loudness --emit-ops` (which shifts every key value and retains the original first-key `audio_range` tag). Each render, mux, or loudness window is capped at 64 varying `gain_db` spans and 300 envelope-seconds (57,600,000 bytes of 48 kHz mono `f32le`); constant spans use no envelope file.
+
+For a single untrimmed MP4/MOV clip whose only edits are audio (`gain_db` scalar or keyed, `fade_in`, `fade_out`, `audio_offset_samples`, `audio`, or `--no-audio`), pass `project render cut.json --preserve-video -o out.mp4` to stream-copy the original video packets and track timescale without another lossy video generation. It requires `--engine auto` or `ffmpeg`, omitted or matching `--codec` (`h264`/`hevc` `yuv420p` or `prores` `yuv422p10le`), full-range `[0, extent)`, no `stream_plate` media, explicit MP4/MOV `format_name` and `format.start_time` 0, matching size and constant frame rate, `start_pts` 0, exact integer-step `time_base`, no whole-ms quantized PTS (fallible `V:0` probe), opaque explicitly `progressive` 1:1-SAR video with identity display matrix (no flip/rotation or non-zero `rotate` tag) and explicit `tv`/`bt709` range/matrix/primaries/transfer, and no picture edits or encoding flags; otherwise it fails closed before exporting (see `project schema --section preserve_video`).
+
+To trim or join MP4/MOV files directly without a project or re-encoding, run `./scripts/bloodshot movie trim take.mp4 --from 60s --to 120s --out part.mp4` (add `--exact` to refuse non-keyframe starts or moved B-frame ends) or `./scripts/bloodshot movie join a.mp4 b.mp4 --out whole.mp4` (also in standalone `bloodshot movie`; supports `--replace` and `--json`). Both copy compressed packets via local `ffmpeg`/`ffprobe` (`-protocol_whitelist file`), preserve rotation, color tags, and `time_base`, normalize `join` inputs (including audio-first files) to `[0: video, 1: audio]`, refuse incompatible streams and overlapping/non-monotonic audio seams, reject directory-qualified `--out` spellings before normalization, bound packet probes (2,000,000 packets/stream and per joined output stream, 128 MiB streamed CSV, 4 KiB/line, 4 MiB metadata JSON), and verify exact staged video and audio packet counts (including preroll/audible split) and durations before atomic publication.
+
 ## Pin a logo to a plane
 
 On Metal, supply an unrotated `shot.mov` at 1920×1080, 60 fps, at least 120 pictures, plus `logo.png`. Identify a textured patch on picture 45. Change the rectangle to its **encoded** `x,y,width,height`. Tracking counts decoded pictures from zero; `--to` is exclusive. Use fresh output paths.
@@ -49,6 +55,10 @@ On Metal, supply an unrotated `shot.mov` at 1920×1080, 60 fps, at least 120 pic
 ```
 
 `init` puts the clips end to end. `apply` moves the logo to the track above the movie, starting at zero. The pin path is relative to the project. `plate` names a **clip**: the [pin](../../../src/project/host/project_pin.blood) follows the displayed picture through trims and retimes. It does not inherit plate transforms. Check `pose.track_frame`, then the reference, fastest motion and both sides of each loss. `--preflight` checks the render plan without drawing.
+
+For [numbered PNG or JPEG renders](../../../docs/editing.md#import-a-numbered-image-sequence), use `project init frames/f_%04d.png --source-rate 25 -o target/cut.json` (`%d` and `####` also work). The `image_sequence` source reports gaps and size changes by frame number. Packaging, verification, hashes and preview checks include every frame.
+
+Decode preserves alpha in linear `RGBA16F`. For deep macOS project output, use an exact canvas-size source with no crop, pan or scaling, unit tint and no active `fx.picture` to bypass the 8-bit UI target. Linux and Windows project layers bind as sRGB `RGBA8`. They honor PNG `sRGB`/`gAMA` but ignore ICC profiles; macOS uses system color management.
 
 ## When the artwork slides
 

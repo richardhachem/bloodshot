@@ -121,6 +121,22 @@ vec3 lastStretch(MediumStack media,float t0,float t1) {
     }
     return vec3(1);
 }
+float paneClean(Object m,vec3 p,float ci,float width) {
+    float amount=m.lamp.x;
+    if (hasMaps && m.maps.z!=0.) {
+        vec3 q=p-m.offset.xyz;
+        vec2 uv=.5+vec2(m.cone.w*dot(q,m.nx.xyz),-dot(q,m.ny.xyz));
+        float size=width/max(.054,ci);
+        amount*=footprintMap(m.maps.z,false,uv,vec2(size*length(m.nx.xyz),0.),vec2(0.,size*length(m.ny.xyz))).x;
+    }
+    return exp(-amount/max(1.e-5,ci));
+}
+vec3 panePlate(uint id,Object m,float ci) {
+    float ct=transmitted(ci,m.medium.w);
+    vec3 rho=m.film.x!=0. ? reflectance(id,ci) : vec3(dielectric(ci,1./m.medium.w,ct));
+    vec3 beer=exp(-m.medium.xyz*(m.cone.x/max(1.e-6,ct)));
+    return beer*(1.-rho)*(1.-rho)/max(vec3(1.e-8),1.-rho*rho*beer*beer);
+}
 vec3 thinShadowSlab(uint id,Object m) {
     float f0=sq((m.medium.w-1.)/(m.medium.w+1.));
     vec3 R=m.film.x>0. ? reflectance(id,1.) : vec3(f0);
@@ -130,23 +146,45 @@ vec3 thinShadowSlab(uint id,Object m) {
     return ((omR*omR)*T/max(vec3(1)-(R*R)*(T*T),vec3(1.e-6)))*m.lamp.w;
 }
 // W is 1 when the ray stepped through an ignored shadow_group caster, else 0.
-vec4 visibilitySkipped(Ray r,float dist,uint skip) {
-    float end=dist*(1.-1./262144.);
-    if (end<=1.e-30) return vec4(1,1,1,0);
+vec4 visibilityFrom(Ray r,float start,float dist,uint skip,uint starId,out float hitT) {
+    hitT=dist;
+    bool isStar=hasStellar && starId!=none;
+    float end=isStar ? far : dist*(1.-1./262144.);
+    if (!isStar && end<=max(start,1.e-30)) return vec4(1,1,1,0);
     bool skipped=false;
-    if (!clearShadows)
-        return traceRaySkipped(r,2u,0.,end,skip,true,skipped).id==none ? vec4(1,1,1,skipped ? 1. : 0.) : vec4(0);
+    if (!clearShadows) {
+        if (isStar) {
+            Hit h=traceRaySkipped(r,2u,start,end,skip,false,skipped);
+            if (h.id!=starId) return vec4(0);
+            hitT=h.t;
+            return vec4(1,1,1,skipped ? 1. : 0.);
+        }
+        return traceRaySkipped(r,2u,start,end,skip,true,skipped).id==none ? vec4(1,1,1,skipped ? 1. : 0.) : vec4(0);
+    }
     vec3 trans=vec3(1);
     MediumStack media=emptyMedia();
     uint transHits=0u;
-    float segStart=0.,start=0.;
+    float segStart=start;
     bool automatic=hasGlass && !hasDispersion && cam.quality.z>0. && cam.history.y==0. &&
                    cam.limits.x>0. && cam.reuse.z==0. && cam.quality.y>=4.;
     for (int k=0;k<32;k++) {
         Hit h=traceRaySkipped(r,2u,start,end,skip,false,skipped);
-        if (h.id==none) return vec4(trans*lastStretch(media,segStart,end),skipped ? 1. : 0.);
+        if (h.id==none) return isStar ? vec4(0) : vec4(trans*lastStretch(media,segStart,end),skipped ? 1. : 0.);
+        if (isStar && h.id==starId) {
+            hitT=h.t;
+            return vec4(trans*lastStretch(media,segStart,h.t),skipped ? 1. : 0.);
+        }
         Object m=objects[h.id];
-        if (hasGlass && m.finish.w==0. && (uint(m.offset.w)&512u)!=0u && m.medium.w>1. && m.lamp.w>0.) {
+        if (hasPane && m.finish.w==-6.) {
+            float ci=saturate(abs(dot(r.d,unit(cross(m.x.xyz,m.y.xyz)))));
+            trans*=sqrt(panePlate(h.id,m,ci));
+        } else if (hasPane && m.finish.w==-4.) {
+            float ci=-dot(r.d,m.z.xyz);
+            if (ci>0.) {
+                trans*=panePlate(h.id,m,ci);
+                if (m.lamp.x>0.) trans*=paneClean(m,r.o+h.t*r.d,ci,0.);
+            }
+        } else if (hasGlass && m.finish.w==0. && (uint(m.offset.w)&512u)!=0u && isDielectric(m,objPrio(h.id)) && m.lamp.w>0.) {
             if (m.media.w>0.) {
                 if (++transHits>8u) return vec4(0);
                 trans*=thinShadowSlab(h.id,m);
@@ -156,9 +194,10 @@ vec4 visibilitySkipped(Ray r,float dist,uint skip) {
                 mat3 tr=mat3(m.x.xyz,m.y.xyz,m.z.xyz);
                 vec3 g=unit(cross(tr*(b.a.xyz-a.a.xyz),tr*(c.a.xyz-a.a.xyz)));
                 bool front=dot(normalAt(m,a,b,c,h.uv,g),r.d)<=0.;
+                uint hitPrio=objPrio(h.id);
                 uint cur=mediumTop(media);
-                bool falseB=!front && media.n>0u && media.id[media.n-1u]!=h.id;
-                float eta=falseB ? 1. : mediumEta(media,h.id,m.medium.w,front,0.);
+                bool falseB=mediumFalseBoundary(media,h.id,hitPrio,front);
+                float eta=falseB ? 1. : mediumEta(media,h.id,hitPrio,m.medium.w,front,0.);
                 if (abs(eta-1.)>=1.e-4) {
                     if (++transHits>8u) return vec4(0);
                     float f0=sq((eta-1.)/(eta+1.));
@@ -202,7 +241,11 @@ vec4 visibilitySkipped(Ray r,float dist,uint skip) {
             }
         } else return vec4(0);
         start=h.t+max(1./524288.,h.t/262144.);
-        if (start>=end) return vec4(trans*lastStretch(media,segStart,end),skipped ? 1. : 0.);
+        if (start>=end) return isStar ? vec4(0) : vec4(trans*lastStretch(media,segStart,end),skipped ? 1. : 0.);
     }
     return vec4(0);
+}
+vec4 visibilitySkipped(Ray r,float dist,uint skip) {
+    float hitT;
+    return visibilityFrom(r,0.,dist,skip,none,hitT);
 }

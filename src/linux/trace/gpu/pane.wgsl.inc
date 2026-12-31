@@ -75,7 +75,7 @@ fn visibilitySkipped(r:Ray,dist:f32,time:f32,first:f32,skip:u32,star:u32,murk:Mu
     // A casing, transparent pane, or target star requires the nearest hit.
     let clearShadow=autoClearShadow();
     let casing=skip&255u;
-    let mask=select(2u,nearestShadow,hasHulls || toStar || skip!=0u || clearShadow || ((hasPane || hasSheer) && cam.panes!=0u));
+    let mask=select(2u,nearestShadow,hasHulls || toStar || skip!=0u || clearShadow || ((hasPane || hasMatExt || hasSpheres) && cam.panes!=0u));
     for(var k=0u;k<32u;k++) {
         var h=Hit(end,vec2f(0),none,none);
         if(!(hasVolume && over)) {h=traverse(r,time,mask,start,end);}
@@ -98,12 +98,19 @@ fn visibilitySkipped(r:Ray,dist:f32,time:f32,first:f32,skip:u32,star:u32,murk:Mu
         let hull=hasHulls && h.id!=none && isHull(h.id);
         let thin=m.finish.w==0. && m.media.w>0.;
         let sheds=hasGlass && !hull && m.finish.w==0. && (u32(m.offset.w)&512u)!=0u && m.lamp.w>0.;
-        let stacked=sheds && !thin && solidBody(m);
+        let hitPrio=select(0u,objPrio(h.id),hasPrio && h.id!=none);
+        let stacked=sheds && !thin && isDielectric(m,hitPrio);
         let tagged=sheds && m.medium.w>1.;
         let glass=hasGlass && m.medium.w>1. && (tagged || (clearShadow && m.optic.z==0.));
         // The one call: each inlines the three vertices of a moving mesh.
         var f:Face;
-        if(h.id!=none && !own && !pane && (hull || (!thin && (stacked || glass)))) {f=face(h,time);}
+        if(h.id!=none && !own && !pane && (hull || (!thin && (stacked || glass)))) {
+            if(hasSpheres && isSphereHit(h.id)) {
+                var at=r.o+r.d*h.t;
+                f.normal=sphereOutNormal(h.index,time,-r.d,&at);
+                f.g=f.normal;
+            } else {f=face(h,time);}
+        }
         let facing=select(1.,-1.,hull && dot(f.g,f.normal)<0.)*dot(select(f.normal,f.g,hull),r.d);
         let leaves=!(facing<=0.);
         if(hasVolume) {
@@ -163,8 +170,8 @@ fn visibilitySkipped(r:Ray,dist:f32,time:f32,first:f32,skip:u32,star:u32,murk:Mu
             var hidden=leaves && nest.x!=none && nest.x!=h.id;
             var eta=1.;
             if(ranked) {
-                hidden=falseBoundary(&media,h.id,!leaves);
-                if(!hidden) {eta=mediumEta(&media,h.id,m.medium.w,!leaves,0.);}
+                hidden=mediumFalseBoundary(&media,h.id,hitPrio,!leaves);
+                if(!hidden) {eta=mediumEta(&media,h.id,hitPrio,m.medium.w,!leaves,0.);}
             } else {eta=nestEta(nest,h.id,m.medium.w,leaves);}
             if(abs(eta-1.)>=1.e-4) {
                 transHits+=1u;
@@ -210,8 +217,12 @@ fn visibilitySkipped(r:Ray,dist:f32,time:f32,first:f32,skip:u32,star:u32,murk:Mu
                     else {trans*=m.base.xyz;}
                 }
             }
-        } else if(hasSheer && m.finish.w==0. && m.medium.w<=1.) {
-            trans*=sheerGap(h,r.d,time);
+        } else if(hasMatExt && m.finish.w==0. && m.medium.w<=1.) {
+            let sheer=meSheer(h.id);
+            if(sheer==0u) {break;}
+            let gap=meSheerHit(h,sheer,r.d,time).w;
+            if(gap<=0.) {return VisHit();}
+            trans*=gap;
             if(peak(trans)<1.e-6) {return VisHit();}
         } else {break;}
         start=h.t+max(1./524288.,h.t/262144.);
@@ -274,7 +285,7 @@ fn paneLight(r:Ray,time:f32,pitch:f32,walked:f32)->vec4f {
     let hit=intersect(r,time,4u,far);
     if(hasLocal && hit.id!=none && cam.fog0.x>0.) {return vec4f(0);}
     let light=terminal(r,hit,time,true,pitch*(walked+hit.t),vec3f(0));
-    let trans=attenuation(r.o,r.d,hit.t,hash32(u32(time*16777216.)));
+    let trans=attenuationWorld(r.o,r.d,hit.t,hash32(u32(time*16777216.)));
     return vec4f(light.xyz*trans,light.w);
 }
 fn ripple(m:Object,incident:vec3f,norm:vec3f,a:f32,b:f32)->vec3f {
@@ -321,6 +332,7 @@ fn panes(start:Segment,time:f32,n:Net,depth:u32,pitch:f32,share:vec3f,exterior:b
         if(!entry) {s.weight*=exp(-m.medium.xyz*s.h.t);}
         let choose=draw(n,k);let leg=m.cone.x/max(1.e-6,ct);
         let rear=p+leg*through;let back=rear+leg*reflect(through,norm);
+        var outside=false;
         if(entry && m.cone.y>0. && onFace(m,rear) && onFace(m,back)) {
             if(m.cone.z>0.) {mirror=ripple(m,d,norm,draw(n,k+3u),draw(n,k+4u));}
             let beer=exp(-m.medium.xyz*leg);
@@ -347,10 +359,12 @@ fn panes(start:Segment,time:f32,n:Net,depth:u32,pitch:f32,share:vec3f,exterior:b
                 s.r=Ray(offset(select(p,back,second),norm),mirror);
                 if(second) {walked+=2.*leg*inv;}
                 s.mask=4u;s.pdf=0.;
+                outside=true;
             } else if(pick<a+b+c || t==0.) {
                 s.weight*=transmit*(total/max(c,1.e-20));
                 s.r.o=offset(rear,-norm);
                 walked+=leg*inv;
+                outside=true;
             } else {
                 s.weight*=tail*(total/t);
                 s.r=Ray(offset(back,-norm),through);
@@ -363,6 +377,7 @@ fn panes(start:Segment,time:f32,n:Net,depth:u32,pitch:f32,share:vec3f,exterior:b
             s.r=Ray(offset(p,select(-norm,norm,turn)),unit(select(through,mirror,turn)));
             if(turn) {s.mask=4u;}
             s.pdf=0.;
+            outside=turn==entry;
         }
         s.h=intersect(s.r,time,s.mask,far);
         if(hasFire) {
@@ -372,8 +387,8 @@ fn panes(start:Segment,time:f32,n:Net,depth:u32,pitch:f32,share:vec3f,exterior:b
             if(hasMedia && depth==0u && s.mask==1u) {s.vol+=add;}
             s.weight*=v.w;
         }
-        if(hasAir && dot(s.r.d,norm)*select(-1.,1.,entry)>0.) {
-            s.weight*=attenuation(s.r.o,s.r.d,s.h.t,hash32(n.seed+k+n.sample*53u));
+        if(hasAir && exterior && outside) {
+            s.weight*=attenuationWorld(s.r.o,s.r.d,s.h.t,hash32(n.seed+k+n.sample*53u));
         }
     }
     if(s.h.id!=none) {
@@ -398,7 +413,7 @@ fn glint(r:Ray,time:f32,n:Net,depth:u32,mask:u32,width:f32,pitch:f32,scale:vec3f
         s=panes(s,time,n,1u,pitch,vec3f(1),true,0.,0.);
     }
     if(hasLocal && s.h.id!=none && cam.fog0.x>0.) {return vec4f(0);}
-    let trans=attenuation(r.o,r.d,hit.t,hash32(n.seed+n.sample*53u+(depth+1u)*12u));
+    let trans=attenuationWorld(r.o,r.d,hit.t,hash32(n.seed+n.sample*53u+(depth+1u)*12u));
     let light=terminal(s.r,s.h,time,sky,width+pitch*s.h.t,scale*s.weight*trans);
     return vec4f(light.xyz*s.weight*trans,light.w);
 }

@@ -36,7 +36,7 @@ inline void eval_ray_miss(device const MapBank &bank, device const Object *objec
         : sky_radiance(cam,r.direction)+env_miss(env,cdf,cam,r.direction,last_pdf);
     float tr=(surfDepth && inside<0) ? air_transmittance_ext(cam,extra,r.origin,r.direction,cam.air.w,airKey) : 1.f;
     if (write_light_groups) lg_add(lg,0u,weight*(flux*tr));
-    if (has_lights) {
+    if (has_lights && has_dir_lights) {
         bool skipC=!studio_mis && has_photons && cam.reuse.z>0 && receiver && caustic;
         float3 lgScale=write_light_groups ? weight*tr : float3(0);
         flux+=use_light_tree(bank) ? distant_disk_tree(bank,objects,r.direction,last_pdf,uint(cam.tuning.w),skipC,lg,lgScale)
@@ -51,8 +51,9 @@ inline float3 eval_mirror_sky(device const MapBank &bank, device const Object *o
                               float3 lgScale, thread LightGroups *lg) {
     float3 envFlux=sky_radiance(cam,toward)+env_miss(env,cdf,cam,toward,0);
     lg_add(lg,0u,lgScale*envFlux);
-    float3 disk=use_light_tree(bank) ? distant_disk_tree(bank,objects,toward,0,0,skipPhotonLamp,lg,lgScale)
-                                     : distant_disk(objects,uint(cam.limits.y),toward,0,0,skipPhotonLamp,lg,lgScale);
+    float3 disk=(has_lights && has_dir_lights)
+        ? (use_light_tree(bank) ? distant_disk_tree(bank,objects,toward,0,0,skipPhotonLamp,lg,lgScale)
+                                : distant_disk(objects,uint(cam.limits.y),toward,0,0,skipPhotonLamp,lg,lgScale)) : float3(0.f);
     return envFlux+disk;
 }
 // First-hit radial normals decorrelate across a subpixel cylinder; carry its
@@ -150,21 +151,51 @@ void deposit(constant Camera &cam,Light value,thread float4 &a,thread float4 &b,
 // proved every visible non-star emitter is a static unit-square XY panel
 // (planar_lights). Rejects only rays that cannot hit any emitter, keeping
 // the actual first_hit result bit-identical.
-inline bool glass_nee_may_hit(device const Object *objects, uint lightCount, float3 start, float3 dir) {
+inline bool glass_nee_hit_box(float3 bmin, float3 bmax, float3 start, float3 inv,
+                              bool3 parallel, float3 extraPad) {
+    float3 a=bmin-start, b=bmax-start;
+    float3 pad=extraPad+1e-4f*max(float3(1.f),max(abs(a),abs(b)));
+    float3 t0=(a-pad)*inv;
+    float3 t1=(b+pad)*inv;
+    float3 nearT=select(min(t0,t1),float3(-INFINITY),parallel);
+    float3 farT=select(max(t0,t1),float3(INFINITY),parallel);
+    return max(0.f,max(nearT.x,max(nearT.y,nearT.z)))<=min(farT.x,min(farT.y,farT.z));
+}
+inline bool glass_nee_may_hit(device const MapBank &bank, device const Object *objects,
+                              uint lightCount, float3 start, float3 dir) {
     if (lightCount>kPanelLoopMax) {
         float2 x=as_type<float2>(objects[0].label.zw);
         float2 y=as_type<float2>(objects[1].label.zw);
         float2 z=as_type<float2>(objects[2].label.zw);
-        float3 a=float3(x.x,y.x,z.x)-start, b=float3(x.y,y.y,z.y)-start;
-        float3 pad=1e-4f*max(float3(1.f),max(abs(a),abs(b)));
         // A parallel slab can only enlarge the interval.
         bool3 parallel=abs(dir)<1e-20f;
         float3 inv=1.f/select(dir,float3(1.f),parallel);
-        a=(a-pad)*inv;
-        b=(b+pad)*inv;
-        float3 nearT=select(min(a,b),float3(-INFINITY),parallel);
-        float3 farT=select(max(a,b),float3(INFINITY),parallel);
-        return max(0.f,max(nearT.x,max(nearT.y,nearT.z)))<=min(farT.x,min(farT.y,farT.z));
+        if (!glass_nee_hit_box(float3(x.x,y.x,z.x),float3(x.y,y.y,z.y),start,inv,parallel,float3(0.f)))
+            return false;
+        if (use_light_tree(bank)) {
+            device const uint *raw=bank.lightTree;
+            device const LightTreeHeader *hdr=reinterpret_cast<device const LightTreeHeader *>(raw);
+            // Refine only when every panel is in the tree (no zero-weight light skipped).
+            if (hdr->finiteCount==lightCount && hdr->nodeCount>1u) {
+                device const LightTreeNode *nodes=reinterpret_cast<device const LightTreeNode *>(raw+16u);
+                uint nodeCount=hdr->nodeCount;
+                // Stackless pre-order DFS: a subtree with count leaves spans 2*count-1 nodes.
+                uint idx=1u;
+                [[unroll(1)]] for (uint step=0u; step<64u; ++step) {
+                    if (idx>=nodeCount) return false;
+                    float3 bmin=nodes[idx].bminFlux.xyz, bmax=nodes[idx].bmaxCosO.xyz;
+                    uint cnt=nodes[idx].meta.z;
+                    float3 extra=0.002f*(bmax-bmin)+float3(1e-3f);
+                    if (glass_nee_hit_box(bmin,bmax,start,inv,parallel,extra)) {
+                        if (cnt<=1u) return true;
+                        ++idx;
+                    } else {
+                        idx+=2u*max(cnt,1u)-1u;
+                    }
+                }
+            }
+        }
+        return true;
     }
     for (uint li=0; li<lightCount; ++li) {
         device const Object &lp=objects[li];
@@ -189,7 +220,7 @@ inline bool glass_nee_may_hit(device const Object *objects, uint lightCount, flo
 #if BS_SURFACE_ONLY
 struct FlatAcc {
     float4 a, b, normal, base;
-    float worst, second, third;
+    float worst, second, third, paneDepth;
     Light brightest, runner;
     uint first, paneImages;
     bool mixed;
@@ -200,9 +231,10 @@ inline void flat_deposit(constant Camera &cam, Light value, thread const Guide &
     value.glossy=finite3(value.glossy);
     bool needAov=write_aov;
     bool needGeo=has_photons || has_volumetrics || write_aov;
+    bool isPane=(has_panes || has_glass || has_alpha) && g.instance==pane_image;
     if (needAov || needGeo) {
         uint id=g.instance;
-        if ((has_panes || has_glass || has_alpha) && id==pane_image) ++acc.paneImages;
+        if (isPane) ++acc.paneImages;
         else {
             if (s==acc.paneImages) acc.first=id;
             acc.mixed=acc.mixed || id!=acc.first;
@@ -210,7 +242,10 @@ inline void flat_deposit(constant Camera &cam, Light value, thread const Guide &
     }
     if (needGeo) {
         float gd=finite1(g.depth) ? g.depth : 60000.f;
-        acc.normal+=float4(finite3(g.normal),clamp(gd*eyeCos,0.f,65000.f));
+        float vz=clamp(gd*eyeCos,0.f,65000.f);
+        if (has_panes && has_volumetrics && isPane) {
+            if (gd<60000.f) acc.paneDepth=min(acc.paneDepth,vz);
+        } else acc.normal+=float4(finite3(g.normal),vz);
     }
     if (needAov) {
         float gr=finite1(g.rough) ? g.rough : -1.f;

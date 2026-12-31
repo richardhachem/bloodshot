@@ -3,7 +3,26 @@
 #include "../transport.h"
 #include "../maps.h"
 
-enum { PageWidth=8192, MaxPages=8192 };
+enum { PageWidth=8192, MaxPages=8192, FogAirExtWords=12 };
+static inline bool pt_has_fog_air_ext(const World *w) {
+  return w->fog3.x>0.f || w->fog3.y>0.f || w->fog3.z>0.f ||
+         w->air0.y>0.f || w->air0.z>0.f || w->air1.x>0.f || w->air1.y>0.f;
+}
+static inline bool pt_mat_ext_full(const BsMatExt *ext) {
+  return ext && (ext->present_bits ||
+                 (ext->weather_flags&~(uint32_t)BS_WEATHER_TRIPLANAR) ||
+                 ext->weave_warp || ext->weft_finish || ext->weft_anisotropy!=0.f ||
+                 ext->sheer ||
+                 ext->fiber_tt || ext->fiber_tint);
+}
+static inline bool pt_has_sheer_cover(const World *w) {
+  for (unsigned j=0;j<w->count;j++) {
+    const Object *o=w->objects+j;
+    if (o->m.finish.w==0.f && o->m.medium.w<=1.f && o->ext &&
+        (o->ext->sheer&(uint32_t)BS_MAT_EXT_SHEER_COVER_MASK)!=0u) return true;
+  }
+  return false;
+}
 typedef struct {
   Storage buffer;
   WGPUTexture texture;
@@ -41,10 +60,10 @@ typedef struct TraceBuffers {
 // Exact counts include the cached prefix and each posed mesh instance.
 // Keep the sizes on the host; no bounds decision depends on the driver.
 typedef struct {
-  size_t nodes,words,vertices,sky,texels,light_tree_words;
+  size_t nodes,words,vertices,sky,texels,light_tree_words,sphere_nodes,sphere_words,me_words;
   unsigned rows;
   // `triangles` adds the vertex triples that hardware ray queries look up.
-  bool paged,triangles;
+  bool paged,triangles,mat_ext,fog_air_ext;
 } Layout;
 
 // One lamp as lamp_pick.h prepares it.
@@ -71,7 +90,7 @@ typedef struct {
   uint32_t pilots,mists;
   float contact_range,contact_loss;
   float fog_sun_inscatter,fog_anisotropy;
-  uint32_t cloth; // where pt_cloth's rows start in aux
+  uint32_t ext_base; // packet_mat_ext.h: where the material extensions start in the indices, or 0
   V4 fog0,fog1,glass;
   uint32_t tile,place; // moments.h: this dispatch draws every tile-th pixel, from `place`
   float moment;
@@ -79,9 +98,9 @@ typedef struct {
   float distant_mass,finite_mass,spares[2];
   LampPick lamp[LampPicks];
 } Batch;
-// Above the ray mask in DrawPacket.mask: the hull of a Medium3D in open air, the 1-based Medium3D, a tagged solid of
-// index 1, and the dielectric_priority in the top byte.
-enum { MaskHull=1<<11, MaskMedium=12, MaskAir=1<<23, MaskPriority=24 };
+// Above the ray mask in DrawPacket.mask: the hull of a Medium3D in open air, the matte_group, the 1-based Medium3D,
+// and the dielectric_priority in the top byte.
+enum { MaskMatte=8, MaskHull=1<<11, MaskMedium=12, MaskPriority=24 };
 typedef struct {
   Material m;
   V4 nx,ny,nz;
@@ -117,9 +136,6 @@ const char *pt_media_refusal(const World *w);
 size_t pt_media_words(const World *w,Batch *batch);
 const char *pt_media(Compute *g,TraceBuffers *b,const World *w,Batch *packet,Extras *extra);
 size_t pt_tile(const Exposure *e,Batch *batch);
-const char *pt_cloth(Compute *g,TraceBuffers *b,const World *w,const Batch *batch);
-bool pt_cloth_on(const BsMatExt *ext);
-bool pt_cloth_planes(const BsMatExt *ext);
 // Without a plan, checks only what the scene uses: that needs no device.
 const char *pt_layout(const Exposure *e,size_t storage,bool triangles,Layout *plan);
 // With `moving`, rigid parts in motion are traced in hardware too.

@@ -9,6 +9,7 @@ fn airPhase(mu:f32,g:f32)->f32 {
     return (1.-g*g)/(4.*pi*a*sqrt(a));
 }
 fn airDensity(p:vec3f)->f32 {
+    if(hasFogAirExt) {return volumeDensityWorld(p);}
     if(cam.dust.y!=0.) {return volumeDensity(p,false);}
     if(cam.box.w>0. && cam.extent.w!=0.) {return rim(p);}
     return 1.;
@@ -131,14 +132,27 @@ fn beams(r:Ray,reach:f32,seed:u32)->vec3f {
                 flux*=mistTrans(r,t,random01(path^0x51a7u));
                 if(peak(flux)<=0.) {continue;}
             }
+            let density=airDensity(p);
+            if(density==0.) {continue;}
             // To the eye, then to the lamp. One call site: it inlines the noise.
             var clear=1.;
             var way=Ray(r.o,r.d);var length0=t;var salt=path;
             for(var side=0u;side<2u;side++) {
-                clear*=attenuation(way.o,way.d,length0,salt);
+                clear*=attenuationWorld(way.o,way.d,length0,salt);
                 way=Ray(p,dir);length0=dist;salt=path^0x36184du;
             }
-            sum+=flux*(m.lamp.x*airPhase(dot(dir,r.d),cam.air.z)*cam.air.x*airDensity(p)*clear*jac/f32(n));
+            let mu=dot(dir,r.d);
+            var phase=airPhase(mu,cam.air.z);
+            if(hasFogAirExt) {
+                let second=airExt0();
+                if(second.y>0.) {phase=mix(phase,airPhase(mu,second.x),second.y);}
+            }
+            var share=flux*(m.lamp.x*phase*cam.air.x*density*clear*jac);
+            if(hasFogAirExt) {
+                let limit=airExt1().y;
+                if(limit>0. && peak(share)>limit) {share*=limit/peak(share);}
+            }
+            sum+=share/f32(n);
         }
     }
     return sum;

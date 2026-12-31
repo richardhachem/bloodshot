@@ -30,7 +30,7 @@ fn alphaCovered(id:u32,ix:u32,tri:u32,bc:vec2f,key:u32)->bool {
     let uv=a+(vertexAt(i.y).b.zw-a)*bc.x+(vertexAt(i.z).b.zw-a)*bc.y;
     let scale=objects[id].maps.w;
     let st=clamp(uv*vec2f(scale,-scale)+vec2f(0,1),vec2f(-1.e30),vec2f(1.e30));
-    var alpha=saturate(textureLevelR(f32(binding),st,0.));
+    var alpha=saturate(textureLevel(f32(binding),false,st,0.).x);
     let span=objects[id].span;
     if(hasPaint && (span&BS_SPAN_PAINT)!=0u) {
         let v=i+(span&BS_SPAN_COUNT_MASK)+closeOffset(span);

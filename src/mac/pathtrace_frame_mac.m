@@ -58,6 +58,26 @@ static bool motion_basis_invertible(simd_float3x3 a_f, simd_float3x3 b_f) {
     return true;
 }
 
+// Upper bound on how much a 3x3 instance basis can stretch triangle aspect
+// ratio L / h (sigma_max / sigma_min). Orthogonal bases ignore zero-extent
+// local axes so thin/flat panels scaled along their normal stay unpenalized;
+// sheared bases use sigma_max <= ||M||_F and sigma_min >= 2|det| / ||M||_F^2.
+static inline float basis_scale_ratio(simd_float3 x, simd_float3 y, simd_float3 z, simd_float3 half) {
+    const float sx = simd_length(x), sy = simd_length(y), sz = simd_length(z);
+    const float prod = sx * sy * sz;
+    if (!(prod > 0.f) || !isfinite(prod)) return INFINITY;
+    const float det = fabsf(simd_dot(x, simd_cross(y, z)));
+    if (det < 0.999f * prod) {
+        const float f2 = sx * sx + sy * sy + sz * sz;
+        return det > 0.f ? (f2 * sqrtf(f2)) / (2.f * det) : INFINITY;
+    }
+    float hi = 0.f, lo = INFINITY;
+    if (half.x > 0.f) { hi = fmaxf(hi, sx); lo = fminf(lo, sx); }
+    if (half.y > 0.f) { hi = fmaxf(hi, sy); lo = fminf(lo, sy); }
+    if (half.z > 0.f) { hi = fmaxf(hi, sz); lo = fminf(lo, sz); }
+    return (hi > 0.f && isfinite(lo) && lo > 0.f) ? hi / lo : 1.f;
+}
+
 bool bs_trace_exposure(BsTrace *frame,const float *p,NSUInteger np,char *err,size_t cap) {
     frame->lightTree = nil;
     frame->mergeCount=0;
@@ -112,7 +132,10 @@ bool bs_trace_exposure(BsTrace *frame,const float *p,NSUInteger np,char *err,siz
     frame->deforming = false;
     frame->hasGroom = false;
     frame->groomStaticToken = 0;
-    bool pyro=false,leaf=false;
+    frame->movingGroomIndexBytes = 0;
+    const BsMeshMeta *metas = bank.meshMeta.bytes;
+    const NSUInteger metaCount = bank.meshMeta.length / sizeof(BsMeshMeta);
+    bool pyro=false,leaf=false,hasTwoPose=false;
     NSUInteger pockets=0, solids=0;
     frame->localLight=(simd_float4){0};
     frame->extra.fog0=(simd_float4){0};
@@ -138,8 +161,11 @@ bool bs_trace_exposure(BsTrace *frame,const float *p,NSUInteger np,char *err,siz
             continue;
         }
         if (q[BS_DRAW_KIND_SLOT]!=BS_DRAW_FOG && q[BS_DRAW_MESH_SLOT]>=0 && q[BS_DRAW_MESH_SLOT]<meshCount &&
-            !bs_trace_is_field(q[BS_DRAW_KIND_SLOT], q[BS_DRAW_CTL_OFFSET+7]) && (s[4*(NSUInteger)q[BS_DRAW_MESH_SLOT]+1]&BsTwoPoses))
-            frame->deforming = true;
+            !bs_trace_is_field(q[BS_DRAW_KIND_SLOT], q[BS_DRAW_CTL_OFFSET+7]) && (s[4*(NSUInteger)q[BS_DRAW_MESH_SLOT]+1]&BsTwoPoses)) {
+            const NSUInteger mm = (NSUInteger)q[BS_DRAW_MESH_SLOT];
+            hasTwoPose = true;
+            if (mm >= metaCount || !metas[mm].staticPair) frame->deforming = true;
+        }
         if (q[BS_DRAW_KIND_SLOT]!=BS_DRAW_FOG && q[BS_DRAW_MESH_SLOT]>=0 && q[BS_DRAW_MESH_SLOT]<meshCount && (s[4*(NSUInteger)q[BS_DRAW_MESH_SLOT]+1]&BsGroom)) {
             if (q[BS_DRAW_KIND_SLOT]!=BS_DRAW_INSTANCE || q[BsCloseOffset+3]!=0)
                 return error(err,cap,"Scene3D groom requires a non-burning surface");
@@ -190,7 +216,7 @@ bool bs_trace_exposure(BsTrace *frame,const float *p,NSUInteger np,char *err,siz
     NSUInteger firstMist=count-pockets, nextMist=firstMist;
     frame->localLight.zw=simd_make_float2((float)firstMist,(float)pockets);
     frame->deforming |= pyro && leaf;
-    if (frame->deforming && (p[BS_CAM_HISTORY_COUNT] || p[BS_CAM_DI_CANDIDATES]))
+    if ((frame->deforming || hasTwoPose) && (p[BS_CAM_HISTORY_COUNT] || p[BS_CAM_DI_CANDIDATES]))
         return error(err,cap,"Scene3D shutter meshes need spatial paths without guide reuse");
     if (p[BS_CAM_BLADES]<0 || p[BS_CAM_BLADES]>64 || floorf(p[BS_CAM_BLADES])!=p[BS_CAM_BLADES] ||
         (p[BS_CAM_BLADES]>0 && p[BS_CAM_BLADES]<3))
@@ -346,8 +372,6 @@ bool bs_trace_exposure(BsTrace *frame,const float *p,NSUInteger np,char *err,siz
         }
     }
     if (!bs_maps_flush(err, cap)) return false;
-    const BsMeshMeta *metas = bank.meshMeta.bytes;
-    const NSUInteger metaCount = bank.meshMeta.length / sizeof(BsMeshMeta);
     frame->hasTies = bs_trace_has_ties(metas, metaCount, objects, count);
     if (p[BS_CAM_PHOTONS] > 0) {
         bs_photon_bounds(metas, metaCount, objects, count, moving,
@@ -355,6 +379,65 @@ bool bs_trace_exposure(BsTrace *frame,const float *p,NSUInteger np,char *err,siz
     } else {
         frame->causticCaster = (simd_float4){0};
         frame->sceneMin = frame->sceneMax = (simd_float3){0};
+    }
+    // Practical heuristic distance cutoff for MetalRT's sheared-z float32
+    // cancellation, which can report a triangle behind the ray origin as a small
+    // positive t. 2^-11 * max(maxCoord, 1) (~4.9e-4, 4096 ULPs) catches typical
+    // wide-triangle self-hits while keeping distant hits off the vertex-fetch
+    // plane check; it is NOT a strict worst-case bound for extreme near-grazing
+    // rays along very high-aspect slivers (where rare false hits can exceed it).
+    // 0 = always verify.
+    {
+        float maxCoord = fmaxf(fabsf(p[BS_CAM_EYE_X]), fmaxf(fabsf(p[BS_CAM_EYE_Y]), fabsf(p[BS_CAM_EYE_Z])));
+        if (p[BS_CAM_CLOSE_TAN_HALF_FOV] > 0.f) {
+            maxCoord = fmaxf(maxCoord, fmaxf(fabsf(p[BS_CAM_CLOSE_EYE_X]),
+                       fmaxf(fabsf(p[BS_CAM_CLOSE_EYE_Y]), fabsf(p[BS_CAM_CLOSE_EYE_Z]))));
+        }
+        bool bounded = metas != NULL;
+        bool wideTri = !bounded;
+        for (NSUInteger k = 0; bounded && k < count; ++k) {
+            const Object *o = &objects[k];
+            if (bs_trace_is_field(o->finish.w, o->lamp.w) || (o->span.y & BsGroom)) continue;
+            const uint32_t mi = (uint32_t)o->finish.z;
+            if (mi >= metaCount) { bounded = false; wideTri = true; break; }
+            const BsMeshMeta *mm = &metas[mi];
+            if (mm->bmin.x > mm->bmax.x) continue;
+            const simd_float3 span = simd_max(simd_abs(mm->bmin), simd_abs(mm->bmax));
+            const simd_float3 half = 0.5f * (mm->bmax - mm->bmin);
+            const simd_float3 ext = simd_abs(o->x.xyz) * span.x + simd_abs(o->y.xyz) * span.y +
+                                    simd_abs(o->z.xyz) * span.z;
+            const float triAsp = mm->maxTriAspect;
+            const bool scanned = triAsp > 0.f && isfinite(triAsp);
+            if (!scanned || simd_reduce_max(ext) > 4.f) wideTri = true;
+            else if (!wideTri) {
+                const float asp = triAsp * basis_scale_ratio(o->x.xyz, o->y.xyz, o->z.xyz, half);
+                if (!isfinite(asp) || asp > 64.f) wideTri = true;
+            }
+            maxCoord = fmaxf(maxCoord, simd_reduce_max(simd_abs(o->origin.xyz) + ext));
+            if (moving && o->closeOrigin.w > 0.f) {
+                if (scanned && !wideTri) {
+                    const float casp = triAsp * basis_scale_ratio(o->closeX.xyz, o->closeY.xyz, o->closeZ.xyz, half);
+                    if (!isfinite(casp) || casp > 64.f) wideTri = true;
+                }
+                if (o->closeOrigin.w == BS_MOTION_SRT) {
+                    const float s0 = fmaxf(simd_length(o->x.xyz), fmaxf(simd_length(o->y.xyz), simd_length(o->z.xyz)));
+                    const float s1 = fmaxf(simd_length(o->closeX.xyz), fmaxf(simd_length(o->closeY.xyz), simd_length(o->closeZ.xyz)));
+                    const float r = simd_length(span) * fmaxf(s0, s1);
+                    if (r > 4.f) wideTri = true;
+                    maxCoord = fmaxf(maxCoord, fmaxf(simd_reduce_max(simd_abs(o->origin.xyz)),
+                                                     simd_reduce_max(simd_abs(o->closeOrigin.xyz))) + r);
+                } else {
+                    const simd_float3 cext = simd_abs(o->closeX.xyz) * span.x + simd_abs(o->closeY.xyz) * span.y +
+                                             simd_abs(o->closeZ.xyz) * span.z;
+                    if (simd_reduce_max(cext) > 4.f) wideTri = true;
+                    maxCoord = fmaxf(maxCoord, simd_reduce_max(simd_abs(o->closeOrigin.xyz) + cext));
+                }
+            }
+        }
+        if (!isfinite(maxCoord) || maxCoord > 16.f) wideTri = true;
+        frame->hasWideTri = wideTri;
+        const float bound = 0x1p-11f * fmaxf(maxCoord, 1.f);
+        frame->extra.air1.z = (bounded && isfinite(bound) && bound > 0.f) ? bound : 0.f;
     }
     // Conservative check for the glass mirror-NEE analytic panel pre-test:
     // Every visible non-star emitter must be a static unit-square
@@ -408,6 +491,20 @@ bool bs_trace_exposure(BsTrace *frame,const float *p,NSUInteger np,char *err,siz
                 simd_float2 interval = simd_make_float2(lo[axis], hi[axis]);
                 objects[axis].label.zw = __builtin_bit_cast(simd_uint2, interval);
             }
+        }
+    }
+    if (lights > 1 && lights <= BsPanelLoopMax) {
+        for (NSUInteger k = 0; k < lights; ++k) {
+            Object *o = objects + k;
+            const float kw = o->finish.w;
+            if (kw != BS_DRAW_SOFTBOX && kw != BS_DRAW_STUDIO_LIGHT &&
+                kw != BS_DRAW_DIFFUSER && kw != BS_DRAW_SILK) continue;
+            const simd_float3 dp = o->x.xyz + o->y.xyz, dm = o->x.xyz - o->y.xyz;
+            const float r = sqrtf(0.25f * fmaxf(simd_dot(dp, dp), simd_dot(dm, dm)));
+            const float er = fmaxf(0.f, o->emit.x), eg = fmaxf(0.f, o->emit.y), eb = fmaxf(0.f, o->emit.z);
+            const float energy = 0.5f * (0.2126f * er + 0.7152f * eg + 0.0722f * eb + fmaxf(er, fmaxf(eg, eb)));
+            const float flux = o->nx.w * energy * ((kw == BS_DRAW_DIFFUSER || kw == BS_DRAW_SILK) ? 0.25f : 1.f);
+            o->label.zw = __builtin_bit_cast(simd_uint2, simd_make_float2(r, flux));
         }
     }
     frame->planarLightsOnly = planarLights;

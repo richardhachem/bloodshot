@@ -284,10 +284,12 @@ priv fn proj_rf_video(clip: PJson, spec: ProjRfVideoSpec, chroma: str,
         if fit == "contain" {
             filters.push("crop@full_canvas=${ow_s}:${oh_s}:exact=1")
         }
+        // Bound trailing pad frames so a zero-frame decoder EOF cannot spin `tpad` indefinitely.
+        let stop_pad = if spec.length >= 2_147_483_646 { 2_147_483_647 } else { spec.length + 1 }
         proj_rf_push_strs(mut filters, [
             "format=yuv420p",
             "setparams=field_mode=prog:color_primaries=unknown:color_trc=unknown:chroma_location=unknown",
-            "tpad=start=1:stop=-1", "setpts='max(PTS-1,0)'",
+            "tpad=start=1:stop=${stop_pad}", "setpts='max(PTS-1,0)'",
             "fps=${rat_to_str(spec.rate)}", "trim=end_frame=${spec.length}",
         ])
         return (proj_rf_join(filters.view_of(), ","), .None)
@@ -337,9 +339,34 @@ priv fn push_input_args(mut inputs: Vec<str>, args: [str], decoder: Option<str>,
     proj_rf_push_strs(mut inputs, args)
 }
 
-/// Exact `render._graph`: assemble one FFmpeg input and filter_complex command tail.
+/// Inspection-only `render._graph`: assemble one FFmpeg input and filter_complex command tail.
+/// Any temporary `gain_db` envelope directory referenced by `-i` is removed before return, so
+/// the returned argv is expired and must not be executed; use `build_ffmpeg_graph_with_envs` to run it.
 priv fn proj_rf_graph(project: PJson, media: [ProjMediaMetadata], start: i64, end: i64,
     audio: bool, direct_base: bool) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Process } fails { ProjError } {
+    let (args, env_dir) = build_ffmpeg_graph_with_envs(project, media, start, end, audio, direct_base, ".")?
+    if env_dir is .Some(d) { std.sys.Fs.remove_tree(d) ?? () }
+    args
+}
+
+priv fn build_ffmpeg_graph_with_envs(project: PJson, media: [ProjMediaMetadata], start: i64,
+    end: i64, audio: bool, direct_base: bool, stage_parent: str) -> (Vec<str>, Option<str>)
+    needs { std.sys.Fs, std.sys.Process } fails { ProjError } {
+    let envs = new_gain_envelope_sink(stage_parent)
+    let args = try {
+        build_ffmpeg_graph_inner(project, media, start, end, audio, direct_base, mut envs)?
+    } catch {
+        ProjError { code, field, message, extra } => {
+            cleanup_gain_envelope_sink(mut envs)
+            fail ProjError { code, field, message, extra }
+        }
+    }
+    (args, take_gain_envelope_dir(mut envs))
+}
+
+priv fn build_ffmpeg_graph_inner(project: PJson, media: [ProjMediaMetadata], start: i64, end: i64,
+    audio: bool, direct_base: bool, mut envs: GainEnvelopeSink) -> Vec<str>
     needs { std.sys.Fs, std.sys.Process } fails { ProjError } {
     let rate = proj_rate_of(project)?
     let (width, height) = proj_rf_size(project)?
@@ -354,7 +381,11 @@ priv fn proj_rf_graph(project: PJson, media: [ProjMediaMetadata], start: i64, en
     let index: i64 = 0
     let zero: Option<str> = .None
     let planned = proj_rf_plan_clips(project, media, audio)
-    let active_inputs: u64 = 0
+    let env_inputs: u64 = if audio {
+        let (ef, _) = plan_gain_envelope_budget(planned.view_of(), media, rate, start, end)?
+        ef
+    } else { 0u64 }
+    let active_inputs: u64 = env_inputs
     for ci in 0..planned.len() {
         let clip = planned[ci]
         let at = pjson_get_i64(clip, "at") ?? 0
@@ -396,7 +427,13 @@ priv fn proj_rf_graph(project: PJson, media: [ProjMediaMetadata], start: i64, en
                 RationalError { .. } => fail proj_failed("rational overflow")
             }
         } else { source }
-        let seek = proj_rf_seek(pic_source)?
+        // Decode unindexed MPEG-TS/PS video from stream start so `-ss` cannot land mid-GOP
+        // past the preceding keyframe; `trim` stops decoding once the target window ends.
+        let seek = if picture && is_unindexed_stream_container(item) {
+            0
+        } else {
+            proj_rf_seek(pic_source)?
+        }
         let audio_seek = if sound {
             proj_rf_audio_seek(clip, item, rate, speed, begin)?
         } else { seek }
@@ -466,9 +503,17 @@ priv fn proj_rf_graph(project: PJson, media: [ProjMediaMetadata], start: i64, en
                 let extra = proj_rf_input(item, audio_seek)
                 push_input_args(mut inputs, extra.view_of(), .None, single_thread)
             }
-            let afilters = proj_rf_audio(clip, rate, speed, start, begin, finish, audio_seek, video_start)?
-            graph.push("[${index}:a:0]${afilters}[a${index}]")
-            sounds.push("[a${index}]")
+            let audio_index = index
+            set_gain_envelope_next_input(mut envs, audio_index + 1)
+            let afilters = proj_rf_audio(clip, rate, speed, start, begin, finish, audio_seek, video_start, item.audio_channels, mut envs)?
+            let env_paths = take_gain_envelope_pending(mut envs)
+            for ei in 0..env_paths.len() {
+                let eargs = gain_envelope_input_args(env_paths[ei])
+                push_input_args(mut inputs, eargs.view_of(), .None, single_thread)
+                index += 1
+            }
+            graph.push("[${audio_index}:a:0]${afilters}[a${audio_index}]")
+            sounds.push("[a${audio_index}]")
         }
         index += 1
     }
@@ -518,15 +563,19 @@ priv fn tag_bt709_video_graph(mut graph_args: Vec<str>, codec: str) {
     graph_args[mi] = "[vout]"
 }
 
-priv fn proj_rf_render_args(project: PJson, media: [ProjMediaMetadata], out: str, start: i64,
-    end: i64, codec: str, audio: bool, quality: i64, keyframes: i64, direct_base: bool)
-    -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { ProjError } {
+priv fn build_ffmpeg_render_args_with_envs(project: PJson, media: [ProjMediaMetadata], out: str,
+    start: i64, end: i64, codec: str, audio: bool, quality: i64, keyframes: i64, direct_base: bool,
+    stage_parent: str) -> (Vec<str>, Option<str>)
+    needs { std.sys.Fs, std.sys.Process } fails { ProjError } {
     let args: Vec<str> = []
     proj_rf_push_strs(mut args, [
         "ffmpeg", "-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-xerror",
         "-nostats", "-progress", "pipe:1", "-copyts", "-start_at_zero",
     ])
-    let graph_args = proj_rf_graph(project, media, start, end, audio, direct_base)?
+    let enc_args = proj_rf_encoding(codec, audio, quality, keyframes)?
+    let (graph_args, env_dir) = build_ffmpeg_graph_with_envs(
+        project, media, start, end, audio, direct_base, stage_parent,
+    )?
     if codec != "png" {
         tag_bt709_video_graph(mut graph_args, codec)
     }
@@ -534,10 +583,38 @@ priv fn proj_rf_render_args(project: PJson, media: [ProjMediaMetadata], out: str
     proj_rf_push_strs(mut args, [
         "-map_metadata", "-1", "-map_chapters", "-1", "-fps_mode", "passthrough",
     ])
-    let enc_args = proj_rf_encoding(codec, audio, quality, keyframes)?
     proj_rf_push_strs(mut args, enc_args.view_of())
     args.push(out.clone())
+    (args, env_dir)
+}
+
+/// Inspection-only FFmpeg render argv builder. Any temporary `gain_db` envelope directory
+/// referenced by `-i` is removed before return, so the returned argv is expired and must not be
+/// executed; use `build_ffmpeg_render_args_with_envs` or `proj_rf_render` to run FFmpeg.
+priv fn proj_rf_render_args(project: PJson, media: [ProjMediaMetadata], out: str, start: i64,
+    end: i64, codec: str, audio: bool, quality: i64, keyframes: i64, direct_base: bool)
+    -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { ProjError } {
+    let (args, env_dir) = build_ffmpeg_render_args_with_envs(
+        project, media, out, start, end, codec, audio, quality, keyframes, direct_base,
+        proj_sv_parent(out),
+    )?
+    if env_dir is .Some(d) { std.sys.Fs.remove_tree(d) ?? () }
     args
+}
+
+/// Runs one FFmpeg render attempt and removes its temporary `gain_db` envelope directory before
+/// returning, so a non-direct retry never overlaps the first attempt's temporary files on disk.
+priv fn run_ffmpeg_render_attempt(project: PJson, media: [ProjMediaMetadata], out: str,
+    start: i64, end: i64, codec: str, audio: bool, quality: i64, keyframes: i64,
+    direct_base: bool, progress: bool) -> ProjRfRunOutcome
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { ProjError } {
+    let stage_parent = proj_sv_parent(out)
+    let (args, env_dir) = build_ffmpeg_render_args_with_envs(project, media, out, start, end, codec,
+        audio, quality, keyframes, direct_base, stage_parent)?
+    defer {
+        if env_dir is .Some(d) { std.sys.Fs.remove_tree(d) ?? () }
+    }
+    run_ffmpeg_with_spilled_graph(args.view_of(), end - start, stage_parent, progress)?
 }
 
 /// Exact `render.render`: write [start, end) through FFmpeg, retrying non-direct after a crop miss.
@@ -551,14 +628,11 @@ priv fn proj_rf_render(project: PJson, media: [ProjMediaMetadata], out: str, sta
         audio = false
     }
     let total = end - start
-    let stage_parent = proj_sv_parent(out)
-    let args = proj_rf_render_args(project, media, out, start, end, codec,
-        audio, quality, keyframes, true)?
-    let first = run_ffmpeg_with_spilled_graph(args.view_of(), total, stage_parent, progress)?
+    let first = run_ffmpeg_render_attempt(project, media, out, start, end, codec,
+        audio, quality, keyframes, true, progress)?
     if !first.spawn_failed && first.status != 0 && first.needs_canvas && first.frames == 0 {
-        let args2 = proj_rf_render_args(project, media, out, start, end, codec,
-            audio, quality, keyframes, false)?
-        let second = run_ffmpeg_with_spilled_graph(args2.view_of(), total, stage_parent, progress)?
+        let second = run_ffmpeg_render_attempt(project, media, out, start, end, codec,
+            audio, quality, keyframes, false, progress)?
         proj_rf_finish_run(second, total, progress)?
     } else {
         proj_rf_finish_run(first, total, progress)?

@@ -33,7 +33,7 @@ float3 stellar_flux(device const Object &lamp, float3 normal, float3 dir) {
 }
 // The cosine window on a silk falls to zero at both edges. A separable
 // tent has an analytic inverse and retains support over the entire panel.
-bool soft_panel(device const Object &o) { return o.finish.w==3 || o.finish.w==7; }
+bool soft_panel(device const Object &o) { return has_soft_panels && (o.finish.w==3 || o.finish.w==7); }
 float2 sample_panel(device const Object &o, float2 u) {
     if (!soft_panel(o)) return u-.5f;
     float2 v = u*2-1;
@@ -47,20 +47,22 @@ float panel_density(device const Object &o, float2 uv) {
 // One-sided studio_light (finish.w == 2) or scrim (finish.w == -3) with cone.x > 0 emits
 // only into its +z (+u x v) hemisphere. `outgoing` points from the lamp toward the receiver.
 bool studio_backface(device const Object &lamp, float3 outgoing) {
-    return (lamp.finish.w == 2 || lamp.finish.w == -3) && lamp.cone.x > 0 && dot(lamp.z.xyz, outgoing) <= 0;
+    return has_one_sided_lights && (lamp.finish.w == 2 || lamp.finish.w == -3) && lamp.cone.x > 0 && dot(lamp.z.xyz, outgoing) <= 0;
 }
 float lamp_specular_scale(device const Object &lamp) {
+    if (!has_light_scale) return 1.f;
     float k = lamp.finish.w;
     return (k == 1 || k == 2 || k == 3 || k == 7 || k == 8 || k == -3) ? lamp.lamp.w : 1.f;
 }
 // ScrimOptions.glossy_only (cone.y > 0 on finish.w == -3) suppresses diffuse emission.
 float lamp_diffuse_scale(device const Object &lamp) {
-    return (lamp.finish.w == -3 && lamp.cone.y > 0) ? 0.f : 1.f;
+    return (has_light_scale && lamp.finish.w == -3 && lamp.cone.y > 0) ? 0.f : 1.f;
 }
 // Emitters omitted from the TLAS (mask 0) have no competing BSDF hit in MIS.
 bool lamp_is_hidden_field(device const Object &lamp) {
     float k = lamp.finish.w;
-    return (k == 5 && lamp.lamp.w == 2) || ((k == 2 || k == 7) && lamp.lamp.w == 0);
+    return (has_spot_lights && k == 5 && lamp.lamp.w == 2) ||
+           (has_light_scale && (k == 2 || k == 7) && lamp.lamp.w == 0);
 }
 float light_pdf(device const Object &lamp, float3 point, float3 dir, float dist2) {
     if (studio_backface(lamp, -dir)) return 0.f;

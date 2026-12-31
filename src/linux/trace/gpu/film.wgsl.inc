@@ -17,7 +17,7 @@ struct Batch {
     stellar:u32, draws:u32, orbit:u32, count:u32,
     coal:u32, clusters:u32, domain:vec4f, mapPitch:f32, pilots:u32,
     mists:u32, contactRange:f32, contactLoss:f32,
-    fogSunInscatter:f32, fogAnisotropy:f32, cloth:u32,
+    fogSunInscatter:f32, fogAnisotropy:f32, extBase:u32,
     fog0:vec4f, fog1:vec4f, glass:vec4f,
     tile:u32, place:u32, moment:f32, dispersion:u32,
     distantMass:f32, finiteMass:f32, spare1:f32, spare2:f32,
@@ -56,8 +56,6 @@ const BS_SPAN_GROOM: u32 = 0x20000000u;
 const BS_SPAN_PAINT: u32 = 0x40000000u;
 const BS_SPAN_MOVING: u32 = 0x80000000u;
 const BS_SPAN_COUNT_MASK: u32 = 0x1fffffffu;
-// Mirrors MaskAir in packet.h.
-const maskAir=0x800000u;
 struct Net { seed:u32, sample:u32, }
 struct Ray { o:vec3f, d:vec3f, }
 struct Lens { eye:vec3f, axes:mat3x3f, slope:f32, focus:f32, aperture:f32, }
@@ -110,7 +108,12 @@ fn lens(time:f32)->Lens {
     let q=cam.aim+(cam.closeAim-cam.aim)*t;
     let f=unit(q.xyz-p.xyz);
     let spin=cam.bank.y-cam.bank.x;
-    var r=right(f,cam.bank.x+t*(spin-360.*round(spin/360.)));
+    // Break exact +/-0.5-turn ties away from zero like C roundf() without the
+    // 0.49999997 + 0.5 == 1.0 float32 rounding jump at +/-179.999985 deg.
+    let a=abs(spin);
+    let n=floor(a/360.);
+    let wrap=sign(spin)*(n+step(180.,a-360.*n));
+    var r=right(f,cam.bank.x+t*(spin-360.*wrap));
     if(t>0.) {
         let a=unit(cam.aim.xyz-cam.eye.xyz);
         if(max(abs(a.y),abs(f.y))>.997) {

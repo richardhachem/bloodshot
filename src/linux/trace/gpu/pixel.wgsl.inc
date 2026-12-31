@@ -41,19 +41,30 @@ fn trace(@builtin(workgroup_id) block:vec3u,@builtin(local_invocation_index) lan
     var pixel:Pixel;
     var gpix:Pixel;
     var mpix:Pixel;
-    if(cam.first!=0u || cam.history.y>0.) {pixel=pixels[i];}
-    else {
+    // Pack secondN (bits 11..20) and guideN (bits 21..30) above samples (bits 0..10)
+    // on intermediate batches; pt_camera caps budgets at 1024, so while
+    // cam.end < cam.count both counts are <= 1023.
+    var guideN=0u;
+    var secondN=0u;
+    if(cam.first!=0u || cam.history.y>0.) {
+        pixel=pixels[i];
+        if(cam.first!=0u) {
+            secondN=(pixel.samples>>11u)&1023u;
+            guideN=(pixel.samples>>21u)&1023u;
+            pixel.samples&=2047u;
+        }
+    } else {
         pixel.samples=budget(p);
         if(hasStar && cam.stellar!=0u) {pixel.samples=limb(p,pixel.samples);}
     }
     if(split && cam.first!=0u) {gpix=pixels[i+strip];}
-    if(hasMedia && cam.first!=0u) {mpix=pixels[i+moff];}
+    if((hasMedia || hasMatte) && cam.first!=0u) {mpix=pixels[i+moff];}
     let meter=hasStar && cam.stellar!=0u && cam.quality.z==0.;
     // The film sums rest between batches in words that a spatial plate leaves unread.
     var film=vec2f(0);
     if(hasFilm && cam.first!=0u) {film=select(vec2f(pixel.total.w,pixel.second),vec2f(gpix.worst.w,gpix.next.w),split);}
     var shadow=vec4f(0);
-    let coff=moff+select(0u,strip,hasMedia);
+    let coff=moff+select(0u,strip,hasMedia || hasMatte);
     if(hasCatcher && cam.first!=0u) {shadow=pixels[i+coff].total;}
     let loff=i+coff+select(0u,strip,hasCatcher);
     lampsLoad(loff,strip);
@@ -70,23 +81,27 @@ fn trace(@builtin(workgroup_id) block:vec3u,@builtin(local_invocation_index) lan
             pixel.tintRough=s.tintRough;
             pixel.id=s.id;
             pixel.second=s.second;
+            if(s.id!=paneImage) {guideN=1u;secondN=select(0u,1u,s.second>0.);}
         } else if(meanGuides && s.id!=paneImage) {
             let inv=1./f32(j+1u);
             pixel.normalZ=vec4f(mix(pixel.normalZ.xyz,s.normalZ.xyz,inv),pixel.normalZ.w);
             pixel.tintRough=vec4f(mix(pixel.tintRough.xyz,s.tintRough.xyz,inv),pixel.tintRough.w);
             if(s.id!=pixel.id) {pixel.id=none-1u;}
-        } else if(s.id!=paneImage && s.id!=pixel.id) {
-            pixel.id=none-1u;
-            pixel.tintRough=vec4f(1,1,1,pixel.tintRough.w);
-        } else if(cam.quality.z>0. && cam.history.y==0. && s.id!=paneImage) {
-            // Online mean over the footprint, persistent across batches.
-            // As on the host, reflected pane rays hold the current mean.
-            let inv=1./f32(j+1u);
-            pixel.normalZ+=(s.normalZ-pixel.normalZ)*inv;
-            pixel.tintRough+=(s.tintRough-pixel.tintRough)*inv;
-            if(s.second>0.) {
-                pixel.second=select(pixel.second+(s.second-pixel.second)*inv,s.second,pixel.second<=0.);
+        } else if(s.id!=paneImage) {
+            if(s.id!=pixel.id) {pixel.id=none-1u;}
+            if((cam.mode&0x10000u)!=0u) {
+                // Online mean over transmitted samples of the footprint, persistent
+                // across batches; reflected pane/glass rays hold the current mean.
+                guideN+=1u;
+                let inv=1./f32(guideN);
+                pixel.normalZ+=(s.normalZ-pixel.normalZ)*inv;
+                pixel.tintRough+=(s.tintRough-pixel.tintRough)*inv;
+                if(s.second>0.) {
+                    secondN+=1u;
+                    pixel.second=select(pixel.second+(s.second-pixel.second)*(1./f32(secondN)),s.second,secondN==1u);
+                }
             }
+            if(pixel.id==none-1u) {pixel.tintRough=vec4f(1,1,1,pixel.tintRough.w);}
         }
         if(cam.limits.x>0. && peak(s.light)>pixel.third) {
             var v=s.light;
@@ -109,6 +124,12 @@ fn trace(@builtin(workgroup_id) block:vec3u,@builtin(local_invocation_index) lan
             mpix.total+=vec4f(finiteVec(s.vol),0.);
             mpix.normalZ+=vec4f(finiteVec(s.sky),0.);
             mpix.tintRough+=vec4f(finiteVec(s.trans),0.);
+        }
+        if(hasMatte && s.id<cam.draws+sphereCloudCount()) {
+            let mg=(objects[s.id].mask>>8u)&3u;
+            if(mg!=0u) {
+                mpix.worst+=vec4f(select(0.,1.,mg==1u),select(0.,1.,mg==2u),select(0.,1.,mg==3u),0.);
+            }
         }
         if(hasFilm) {film+=s.film;}
         if(hasCatcher) {shadow+=s.caught;}
@@ -170,15 +191,20 @@ fn trace(@builtin(workgroup_id) block:vec3u,@builtin(local_invocation_index) lan
             mpix.normalZ=vec4f(mpix.normalZ.xyz*scale,0.);
             mpix.tintRough=vec4f(saturate(mpix.tintRough.xyz/count),0.);
         }
+        if(hasMatte) {
+            let mv=select(mpix.worst.xyz/max(count,1.),vec3f(1.),mpix.worst.xyz==vec3f(count));
+            mpix.worst=vec4f(saturate(mv),0.);
+        }
         if(hasFilm) {film/=count;}
     }
     if(hasFilm) {
         if(split) {gpix.worst.w=film.x;gpix.next.w=film.y;}
         else {pixel.total.w=film.x;pixel.second=film.y;}
     }
+    if(cam.end!=cam.count) {pixel.samples|=(secondN<<11u)|(guideN<<21u);}
     pixels[i]=pixel;
     if(split) {pixels[i+strip]=gpix;}
-    if(hasMedia) {pixels[i+moff]=mpix;}
+    if(hasMedia || hasMatte) {pixels[i+moff]=mpix;}
     if(hasCatcher) {pixels[i+coff].total=shadow;}
     lampsStore(loff,strip,lampScale);
 }

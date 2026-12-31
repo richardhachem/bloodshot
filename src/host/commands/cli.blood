@@ -58,7 +58,7 @@ priv fn apply_preset_hd60(mut spec: CanvasSpec, mut blur: BlurConfig, samples: u
     let ss = SubSamples(samples)
     spec = CanvasSpec {
         width_px: EvenPx(1920u32), height_px: EvenPx(1080u32), fps: Fps(60u32),
-        shutter_samples: ss, shutter_deg: 180u16, ..spec
+        shutter_samples: ss, ..spec
     }
     blur = BlurConfig { mode: ShutterMode.Fixed { samples: ss }, yield_to_scene3d: true, ..blur }
 }
@@ -178,6 +178,7 @@ priv fn drain_still_pngs(
 priv fn run_cli_stills<Rig: Painter>(
     scene: Scene<Rig>, spec: CanvasSpec, blur: BlurConfig, shutter_ranges: [ShutterRange], opts_cli: FilmCli, dir: str,
 ) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, ui.WindowHost, Host, TextHost } fails { Error } {
+    validate_output_path(dir)?
     let frames = pick_frames(opts_cli.at, spec.fps, total_frames_for(scene.duration_ns, spec.fps))?
     try { std.sys.Fs.make_dir_all(dir)? } catch {
         std.sys.IoError { .. } => fail err(ErrorKind.Io, "failed to create stills directory '$dir'")
@@ -201,8 +202,9 @@ priv fn run_cli_stills<Rig: Painter>(
         let tile_size = if sheet.columns > 0 { spec.frame_bytes() } else { 0u64 }
         let tile = std.buf.filled<u8>(tile_size, 0u8)
         let pixels = std.buf.filled<u8>(size, 0u8)
+        let flavor = std.path.host_flavor()
         for frame in frames {
-            let path = "$dir/f$frame.png"
+            let path = stills_frame_path_in(flavor, dir, frame, "png")
             if pending_png_matches(batch, path) {
                 drain_still_pngs(mut batch, true, opts_cli.json, mut timings)?
             }
@@ -218,7 +220,7 @@ priv fn run_cli_stills<Rig: Painter>(
                 let scratch = std.buf.slice_mut<u8>(mut tile, 0, tile_size)
                 reader.read_sheet(scene, frame, frame_blur, sheet, mut scratch, mut dst)?
             } else if opts_cli.negative {
-                reader.read_negative(scene, frame, frame_blur, mut dst, "$dir/f$frame.exr")?
+                reader.read_negative(scene, frame, frame_blur, mut dst, stills_frame_path_in(flavor, dir, frame, "exr"))?
             } else {
                 reader.read_bgra(scene, frame, frame_blur, mut dst)?
             }
@@ -337,12 +339,21 @@ priv fn resolve_render_format(
     fmt
 }
 
+priv fn resolve_audio_bitrate(raw: Option<u64>) -> u32 fails { Error } {
+    let .Some(kbps) = raw else { return 256u32 }
+    if kbps < 32 || kbps > 512 {
+        fail err(ErrorKind.Cli, "--audio-bitrate must be in 32..=512 kbps (got $kbps)")
+    }
+    kbps.to_u32()
+}
+
 priv fn run_cli_render<Rig: Painter>(
     scene: Scene<Rig>, spec: CanvasSpec, blur: BlurConfig, shutter_ranges: [ShutterRange], resolved: ResolvedPreset,
     opts_cli: FilmCli, render_path: str, no_audio: bool, audio_copy: Option<str>,
 ) needs {
     std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, ui.WindowHost, Host, TextHost
 } fails { Error } {
+    validate_output_path(render_path)?
     let (start_f, end_f) = shot_range(scene, spec, opts_cli)?
     let audio_skip_ns: u64 = if start_f > 0 { frame_to_ns(start_f, spec.fps) } else { 0 }
     let backend = match resolved.backend {
@@ -353,6 +364,7 @@ priv fn run_cli_render<Rig: Painter>(
     if resolved.print_roll && (crf == 0 || crf > 51) {
         fail err(ErrorKind.Cli, "print requires --crf in 1..=51")
     }
+    let audio_bitrate_kbps = resolve_audio_bitrate(opts_cli.audio_bitrate)?
     let fmt = resolve_render_format(render_path, resolved.format, opts_cli.transparent)?
     let ropts = RenderOptions {
         format: fmt
@@ -364,6 +376,7 @@ priv fn run_cli_render<Rig: Painter>(
         verify_before_render: !resolved.no_verify
         check_lufs: !no_audio
         audio_skip_ns
+        audio_bitrate_kbps
         frame_hashes: opts_cli.frame_hashes
         log_progress: true
     }
@@ -432,6 +445,7 @@ priv fn export_scene_audio(
     if wav_path.len() == 0 {
         fail err(ErrorKind.Cli, "--audio-out requires a non-empty output path")
     }
+    validate_output_path(wav_path)?
     if clips.len == 0 {
         fail err(ErrorKind.Cli, "--audio-out: film has no audio tracks")
     }
@@ -528,6 +542,7 @@ pub fn run_scene_cli<Rig: Painter>(scene: Scene<Rig>, move opts_cli: FilmCli) ->
         }
 
         if opts_cli.export_glb is .Some(glb_path) && glb_path.len > 0 {
+            validate_output_path(glb_path)?
             let t_ns = parse_time_ns(opts_cli.at, spec.fps)?
             let frame = ns_to_frame(t_ns, spec.fps)
             let (stage, slab, eval_scratch, fb) = EvalHarness.for_spec(scene.tl, spec).split()
@@ -597,18 +612,22 @@ pub fn run_scene_cli<Rig: Painter>(scene: Scene<Rig>, move opts_cli: FilmCli) ->
                 Option.Some(p) => if p.len > 0 { p } else { fail err(ErrorKind.Cli, "--crop requires --out <path.png>") }
                 Option.None => fail err(ErrorKind.Cli, "--crop requires --out <path.png>")
             }
+            validate_output_path(out_path)?
             let upscale: u64 = if opts_cli.scale == 0 { 1 } else { opts_cli.scale }
             if upscale < 1 || upscale > 4 {
                 fail err(ErrorKind.Cli, "--scale for --crop must be in 1..=4 (got $upscale)")
             }
             let cs = parse_crop_spec(crop_raw, opts_cli.at, spec.fps)?
-            let crop_blur = blur_for_frame(blur, shutter_ranges.view_of(), ns_to_frame(cs.t_ns, spec.fps))
+            let crop_frame = ns_to_frame(cs.t_ns, spec.fps)
+            require_frame_in_bounds(crop_frame, total_frames_for(scene.duration_ns, spec.fps))?
+            let crop_blur = blur_for_frame(blur, shutter_ranges.view_of(), crop_frame)
             render_crop(scene, spec, cs, upscale, out_path, crop_blur)?
             println_out("crop: wrote $out_path (${cs.width}x${cs.height} @ ${cs.x},${cs.y} -> ${cs.width * upscale}x${cs.height * upscale} ${upscale}x at ${format_timecode(cs.t_ns)})")?
             return 0u8
         }
 
         if opts_cli.beats is .Some(beats_dir) && beats_dir.len > 0 {
+            validate_output_path(beats_dir)?
             let summary = render_beats(scene, spec, beats_dir)?
             println_out(summary)?
             return 0u8
@@ -630,13 +649,12 @@ pub fn run_scene_cli<Rig: Painter>(scene: Scene<Rig>, move opts_cli: FilmCli) ->
         }
 
         if opts_cli.still is .Some(still_path) && still_path.len > 0 {
+            validate_output_path(still_path)?
             let at = parse_time_ns(opts_cli.at, spec.fps)?
             let frame = ns_to_frame(at, spec.fps)
+            require_frame_in_bounds(frame, total_frames_for(scene.duration_ns, spec.fps))?
             let t_ns = if opts_cli.match_render { frame_to_ns(frame, spec.fps) } else { at }
             let use_shutter = still_uses_shutter(opts_cli) || shutter_ranges_cover(shutter_ranges.view_of(), frame)
-            if use_shutter && frame >= total_frames_for(scene.duration_ns, spec.fps) {
-                fail err(ErrorKind.Cli, "frame $frame is past the end of the film")
-            }
             invalidate_stills_resume_for_path(still_path)?
             if use_shutter {
                 let full = CropSpec { x: 0, y: 0, width: spec.width_px.to_u64(), height: spec.height_px.to_u64(), t_ns }
@@ -652,6 +670,7 @@ pub fn run_scene_cli<Rig: Painter>(scene: Scene<Rig>, move opts_cli: FilmCli) ->
         }
 
         if opts_cli.strip is .Some(strip_path) && strip_path.len > 0 {
+            validate_output_path(strip_path)?
             let _ = strip_plan(scene.duration_ns, spec.fps, opts_cli.frames, opts_cli.from_at, opts_cli.to_at)?
             invalidate_stills_resume_for_path(strip_path)?
             let summary = render_strip(

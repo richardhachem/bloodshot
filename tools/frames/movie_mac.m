@@ -69,6 +69,81 @@ static bool looks_like_isobmff(const char *path) {
     return false;
 }
 
+typedef enum { BsSoundNone, BsSoundFound, BsSoundInconclusive } BsSoundScan;
+
+static uint32_t read_be32(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+static uint64_t read_be64(const uint8_t *p) {
+    return ((uint64_t)read_be32(p) << 32) | (uint64_t)read_be32(p + 4);
+}
+
+static bool read_at(FILE *fp, uint64_t off, uint8_t *buf, size_t n) {
+    return off <= (uint64_t)INT64_MAX && fseeko(fp, (off_t)off, SEEK_SET) == 0 &&
+           fread(buf, 1, n, fp) == n;
+}
+
+// Scan moov/trak/mdia/hdlr for a "soun" handler so audio tracks omitted by
+// AVURLAsset (such as MP3/MP2 in MP4 mp4a+esds) are rejected instead of
+// treated as silent. Unrelated boxes (such as mdat) are skipped by seeking,
+// and depth 0 stops once moov finishes cleanly so trailing moof/mdat or free
+// boxes cannot exhaust the budget.
+static BsSoundScan scan_isobmff_sound(FILE *fp, uint64_t off, uint64_t end,
+                                      uint32_t depth, uint32_t *budget) {
+    static const char *const want[4] = {"moov", "trak", "mdia", "hdlr"};
+    if (depth >= 4) return BsSoundInconclusive;
+    BsSoundScan result = BsSoundNone;
+    while (off < end) {
+        uint64_t rem = end - off;
+        if (*budget == 0 || rem < 8) return BsSoundInconclusive;
+        --(*budget);
+        uint8_t hdr[16];
+        if (!read_at(fp, off, hdr, 8)) return BsSoundInconclusive;
+        uint32_t size32 = read_be32(hdr);
+        uint64_t hdr_len = 8, box_size = size32;
+        if (size32 == 1) {
+            if (rem < 16 || !read_at(fp, off + 8, hdr + 8, 8)) return BsSoundInconclusive;
+            hdr_len = 16;
+            box_size = read_be64(hdr + 8);
+        } else if (size32 == 0) {
+            box_size = rem;
+        }
+        if (box_size < hdr_len || box_size > rem) return BsSoundInconclusive;
+        if (memcmp(hdr + 4, want[depth], 4) == 0) {
+            uint64_t body = off + hdr_len, body_len = box_size - hdr_len;
+            if (depth == 3) {
+                uint8_t handler[4];
+                if (body_len < 12 || !read_at(fp, body + 8, handler, 4)) return BsSoundInconclusive;
+                if (memcmp(handler, "soun", 4) == 0) return BsSoundFound;
+            } else {
+                BsSoundScan sub = scan_isobmff_sound(fp, body, off + box_size, depth + 1, budget);
+                if (sub == BsSoundFound) return BsSoundFound;
+                if (sub == BsSoundInconclusive) result = BsSoundInconclusive;
+                else if (depth == 0 && result == BsSoundNone) return BsSoundNone;
+            }
+        } else if (depth == 1 && memcmp(hdr + 4, "cmov", 4) == 0) {
+            result = BsSoundInconclusive;
+        }
+        off += box_size;
+    }
+    return depth == 0 ? BsSoundInconclusive : result;
+}
+
+static BsSoundScan isobmff_sound_track(const char *path) {
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return BsSoundInconclusive;
+    BsSoundScan res = BsSoundInconclusive;
+    if (fseeko(fp, 0, SEEK_END) == 0) {
+        off_t len = ftello(fp);
+        uint32_t budget = 4096;
+        if (len > 0) res = scan_isobmff_sound(fp, 0, (uint64_t)len, 0, &budget);
+    }
+    fclose(fp);
+    return res;
+}
+
 static bool time_to_ticks_exact(CMTime t, int32_t scale, int64_t *out) {
     if (!CMTIME_IS_NUMERIC(t) || t.timescale <= 0 || scale <= 0) return false;
     __int128 num = (__int128)t.value * (__int128)scale;
@@ -351,6 +426,14 @@ static bool open_streams(BsFramesMovie *m, const char *path, bool sound) {
             m->channels = (uint32_t)asbd->mChannelsPerFrame;
             if (!bs_frames_start_audio_reader(m)) {
                 return bs_frames_set_error("cannot open AAC decoder");
+            }
+        } else {
+            BsSoundScan scan = isobmff_sound_track(path);
+            if (scan == BsSoundFound) {
+                return bs_frames_set_error("expected AAC on its sample clock; use --no-audio or bloodshot review");
+            }
+            if (scan == BsSoundInconclusive) {
+                return bs_frames_set_error("cannot verify whether movie has audio; use --no-audio or bloodshot review");
             }
         }
     }

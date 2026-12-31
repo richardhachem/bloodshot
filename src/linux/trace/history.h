@@ -6,9 +6,12 @@
 enum : uint32_t { Gap=UINT32_MAX, Mixed=UINT32_MAX-1, Diffuse=0, Mirror=1, Transmit=2 };
 typedef struct {
   V local,displacement;
-  unsigned target,kind;
+  unsigned target;
+  uint8_t kind,mean_vis;
+  uint16_t vis_mask;
   float visibility,flux;
 } Echo;
+static_assert(sizeof(Echo)==48);
 typedef struct {
   float *key;
   V4 *raw;

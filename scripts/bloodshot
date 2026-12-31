@@ -21,6 +21,7 @@
 #   ./scripts/bloodshot package <example> [dir] [--asset PATH]
 #   ./scripts/bloodshot lab <a.mp4> <b.mp4> <out.mp4>
 #   ./scripts/bloodshot frames <movie.mp4> --at f180 --out frame.png [--json]
+#   ./scripts/bloodshot audio <input> --out <file.wav> [--stream N] [--from T] [--to T] [--rate HZ] [--mono]
 #   ./scripts/bloodshot sync
 #
 # On Windows, scripts\bloodshot.cmd is the entry point: it finds Git Bash and runs this same
@@ -122,7 +123,7 @@ case "$cmd" in
     done
     "$ROOT/scripts/install-toolchain.sh" "$@"
     if [[ $_skip_oidn == 0 && "$(uname -sm)" == "Darwin arm64" ]]; then
-      "$ROOT/scripts/install-oidn.sh"
+      BLOOD_STD_STORE="${_BS_CALLER_BLOOD_STD_STORE:-}" "$ROOT/scripts/install-oidn.sh"
     fi
     ;;
   performance)
@@ -134,6 +135,7 @@ case "$cmd" in
     exec "$TOOL_BIN" "$@"
     ;;
   project)
+    export BLOODSHOT_ROOT="${BLOODSHOT_ROOT:-${BLOODSHOT_NATIVE_ROOT:-$ROOT}}"
     build_if_needed src/cli/project.blood
     exec "$EXAMPLE_BIN" "$@"
     ;;
@@ -313,6 +315,10 @@ case "$cmd" in
   inspect|frame)
     run_inspect_or_frame "$@"
     ;;
+  audio)
+    build_if_needed src/cli/audio.blood "$ROOT/target/.bin"
+    exec "$EXAMPLE_BIN" "$@"
+    ;;
   qa)
     build_if_needed src/cli/qa.blood "$ROOT/target/.bin"
     exec "$EXAMPLE_BIN" "$@"
@@ -336,6 +342,10 @@ case "$cmd" in
   daylight)
     build_if_needed src/cli/sky_meter.blood "$ROOT/target/.bin"
     "$EXAMPLE_BIN" "$@"
+    ;;
+  movie)
+    build_if_needed src/cli/movie.blood "$ROOT/target/.bin"
+    exec "$EXAMPLE_BIN" "$@"
     ;;
   scout)
     ex="${1:-}"
@@ -432,6 +442,7 @@ Studio
   ./scripts/bloodshot frames cut.mp4 --at f34 --out still.png [--json]  Full-size movie frame
   ./scripts/bloodshot sheet [args...]             Build labeled contact sheets from PNGs or frame folders
   ./scripts/bloodshot image <crop|grid|probe|exr2png|deflicker|flash-limit> [args...]  Offline image inspection and utilities
+  ./scripts/bloodshot audio talk.mp4 --from 60s --to 120s --rate 16000 --mono --out talk.wav  Extract audio to WAV (JSON)
   ./scripts/bloodshot qa [args...]                Photosensitivity, picture-health and audio QA (JSON)
   ./scripts/bloodshot gpus [--json]               List the graphics cards that BLOODSHOT_GPU can choose
   ./scripts/bloodshot probe [--json] [--section NAME]  Inspect engine limits, materials, transfer and camera
@@ -441,6 +452,7 @@ Studio
   ./scripts/bloodshot review a.json --compare b.json --around @cut --out pair.png --json  Match project frames
   ./scripts/bloodshot review a.json --frames 25,90,125 --crop 640,320,400,300 --out detail.png  Full-size details
   ./scripts/bloodshot review a.json --compare b.json --changes --out changes.png --json  Sample edited ranges
+  ./scripts/bloodshot movie <trim|join> [args...]  Trim or join MP4/MOV movies without re-encoding
   ./scripts/bloodshot sync                        Sync the 15 upstream packages under pkg/ and .blood/std-store
 
 USAGE

@@ -46,10 +46,6 @@ priv struct ProjLsProof {
     icc: Vec<u8>
 }
 
-priv fn proj_ls_io_message(kind: std.sys.IoKind, path: str) -> str {
-    proj_io_errno_message(kind, path, "cannot read file: ${path}")
-}
-
 priv fn proj_ls_channel_new(white: f64) -> ProjLsChannel {
     ProjLsChannel {
         white: white,
@@ -252,7 +248,7 @@ priv fn proj_ls_measure_file(path: str, width: i64, height: i64, roi: (i64, i64,
     let st = try {
         std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
     } catch {
-        std.sys.IoError { kind, .. } => fail proj_failed(proj_ls_io_message(kind, path))
+        std.sys.IoError { kind, .. } => fail proj_failed(proj_io_errno_message(kind, path, "cannot read file: ${path}"))
     }
     if st.kind is std.sys.FileKind.Dir {
         fail proj_failed("[Errno 21] Is a directory: '${path}'")
@@ -261,7 +257,7 @@ priv fn proj_ls_measure_file(path: str, width: i64, height: i64, roi: (i64, i64,
         fail proj_problem("scopes", "scopes", "invalid linear still size")
     }
     let data = try { std.sys.Fs.read(path)? } catch {
-        std.sys.IoError { kind, .. } => fail proj_failed(proj_ls_io_message(kind, path))
+        std.sys.IoError { kind, .. } => fail proj_failed(proj_io_errno_message(kind, path, "cannot read file: ${path}"))
     }
     let header_ok = header.len() <= data.len()
     if header_ok {
@@ -275,7 +271,7 @@ priv fn proj_ls_measure_file(path: str, width: i64, height: i64, roi: (i64, i64,
     let offsets_ok = for i in 0..height.to_u64() {
         let at = hlen + i * 8u64
         let want = first + i * stride
-        let got = proj_ls_u64_le(data.view_of(), at)
+        let got = std.bytes.load_u64_le(data.view_of(), at)
         if got != want { break false }
     } else { true }
     if !offsets_ok {
@@ -492,14 +488,6 @@ priv fn proj_ls_measure_file(path: str, width: i64, height: i64, roi: (i64, i64,
         pjson_obj_push(mut out, "histogram", PJson.Obj(move hist))
     }
     PJson.Obj(move out)
-}
-
-priv fn proj_ls_u64_le(d: [u8], at: u64) -> u64 {
-    let v = 0u64
-    for k in 0..8u64 {
-        v = v | (d[at + k].to_u64() << (8u64 * k))
-    }
-    v
 }
 
 /// Shared validation, EXR render and measurement for signed scopes and rendered proofs.

@@ -16,13 +16,12 @@
 #include <pthread.h>
 #endif
 
-enum { ClothRows=12 };
-static const uint32_t nap_bits=1u<<BS_MAT_EXT_FUZZ_WEIGHT|1u<<BS_MAT_EXT_FUZZ_ROUGHNESS|1u<<BS_MAT_EXT_FUZZ_COLOR;
 
 // Reserve data[0..FuzzWords) for the 32x32x3 LTC sheen LUT so fuzz.wgsl.inc
 // reads the bound table via indexAt() instead of a 12 KiB WGSL const array.
 enum { FuzzWords=sizeof k_fuzz_ltc/sizeof k_fuzz_ltc[0] };
 static_assert(FuzzWords==3072 && sizeof k_fuzz_ltc==FuzzWords*4 && FuzzWords%4==0);
+static_assert(BS_STORAGE_LIMIT/sizeof(DrawPacket)<(1u<<24));
 
 typedef struct {
   Node *nodes;
@@ -80,6 +79,8 @@ static void append(Stream *s,const Tree *tree,const Bank *bank,const Span *span,
 static size_t sat_add_sz(size_t a,uint64_t b) {
   return b>(uint64_t)(SIZE_MAX-a) ? SIZE_MAX : a+(size_t)b;
 }
+#include "packet_spheres.h"
+#include "packet_mat_ext.h"
 // Each binary SAH has (nodes + 1) / 2 leaves, each with one length word.
 static void size_mesh(Layout *p,const Mesh *m) {
   p->nodes=sat_add_sz(p->nodes,m->tree.used);
@@ -141,37 +142,23 @@ static const Mips *bound_role(const Maps *m,unsigned j) {
   const Image *image=m->images+j/2;
   return image->active&(1u<<(j%2)) ? &image->role[j%2] : &empty;
 }
-// Says which extension that the shader lacks keeps a scene off it.
-static const char *mat_ext_refusal(const BsMatExt *ext) {
-  if (!ext) return NULL;
-  if (ext->present_bits&~nap_bits) return "Scene3D Material3D.masks other than fuzz are unsupported on wgpu";
-  if (ext->matte_group) return "Scene3D matte_group is unsupported on wgpu";
-  return NULL;
-}
 const char *pt_layout(const Exposure *e,size_t storage,bool triangles,Layout *p) {
   const World *w=e->world;
   const Bank *bank=w->bank;
-  if (w->spheres) return "Scene3D SphereCloud3D is unsupported on wgpu";
   const char *media=pt_media_refusal(w);
   if (media) return media;
-  if (w->reveal) return "Scene3D PassReveal3D is unsupported on wgpu";
-  if (w->fog3.x>0.f || w->fog3.y>0.f || w->fog3.z>0.f ||
-      w->air0.y>0.f || w->air0.z>0.f || w->air1.x>0.f || w->air1.y>0.f)
-    return "Scene3D extended Fog and Air3D fields are unsupported on wgpu";
-  if (e->matte) {
-    // Under auto/unset, fall back to CPU so matte is written instead of skipped;
-    // explicit BLOODSHOT_TRACE=wgpu still renders other AOVs and skips matte.
-    const char *mode=getenv("BLOODSHOT_TRACE");
-    if (!mode || strcmp(mode,"wgpu")) return "Scene3D matte AOV is unsupported on wgpu";
-  }
-  for (unsigned j=0;j<w->count;j++) {
-    const char *err=mat_ext_refusal(w->objects[j].ext);
-    if (err) return err;
+  uint64_t total_draws=(uint64_t)w->count+w->sphere_clouds;
+  bool has_ext=false,has_fa=pt_has_fog_air_ext(w);
+  for (uint64_t j=0;j<total_draws;j++) {
+    const char *me_err=pt_mat_ext_unsupported(w->objects[j].ext,w->objects[j].mask!=0u,
+                                              w->mediums!=NULL,j>=w->count);
+    if (me_err) return me_err;
+    if (j<w->count && pt_mat_ext_basic(w->objects+j)) has_ext=true;
   }
   if (e->width>65535*8) return "Scene3D width exceeds wgpu dispatch limit";
   if (!p) return NULL;
-  if (w->count*sizeof(DrawPacket)>storage) return "Scene3D draws exceed a wgpu storage buffer";
-  *p=(Layout){.words=FuzzWords,.vertices=bank->packed_nv/8,.triangles=triangles};
+  if (total_draws>storage/sizeof(DrawPacket)) return "Scene3D draws exceed a wgpu storage buffer";
+  *p=(Layout){.words=FuzzWords,.vertices=bank->packed_nv/8,.triangles=triangles,.mat_ext=has_ext,.fog_air_ext=has_fa};
   // Align the final BLAS as well as the end of the bank. If a pose
   // replaces it, its first leaf never shares a texel with the prefix.
   size_t last=bank->ns/4-1;
@@ -186,13 +173,20 @@ const char *pt_layout(const Exposure *e,size_t storage,bool triangles,Layout *p)
     size_mesh(p,m);
     p->vertices=sat_add_sz(p->vertices,2ull*(m->span.count&CountMask));
   }
-  p->nodes=sat_add_sz(p->nodes,w->tree.used);
+  const char *sp_err=pt_spheres_size(w,&p->sphere_nodes,&p->sphere_words);
+  if (sp_err) return sp_err;
+  p->nodes=sat_add_sz(sat_add_sz(p->nodes,w->tree.used),p->sphere_nodes);
   uint64_t tlas_words=w->tree.used ? (uint64_t)w->count+((uint64_t)w->tree.used+1ull)/2 : 0ull;
+  const char *me_err=pt_mat_ext_size(w,total_draws,&p->me_words);
+  if (me_err) return me_err;
+  uint64_t fa_words=has_fa ? (uint64_t)FogAirExtWords : 0ull;
+  uint64_t ext_words=(has_ext || p->me_words || has_fa) ? 2ull*w->count : 0ull;
   if (w->light_tree) {
     const BsLightTreeHeader *hdr=(const BsLightTreeHeader *)w->light_tree;
     p->light_tree_words=bs_light_tree_buffer_size(hdr->finite_count,hdr->light_count,hdr->distant_count,NULL,NULL)/4u;
   }
-  p->words=aligned(sat_add_sz(sat_add_sz(p->words,tlas_words),p->light_tree_words));
+  size_t more=sat_add_sz(sat_add_sz(sat_add_sz(p->sphere_words,p->me_words),fa_words),ext_words);
+  p->words=aligned(sat_add_sz(sat_add_sz(sat_add_sz(p->words,tlas_words),more),p->light_tree_words));
   const Maps *m=w->maps;
   p->sky=sat_add_sz(0,2ull*m->used);
   for (unsigned j=0;j<2*m->used;j++) {
@@ -237,8 +231,9 @@ const char *pt_layout(const Exposure *e,size_t storage,bool triangles,Layout *p)
   p->rows=262144/e->width;
   if (!p->rows) p->rows=1;
   if (p->rows>e->height) p->rows=e->height;
-  // With light groups a pixel has up to six records.
-  while (tile_bytes(e,p->rows)>storage || (e->groups && 6ull*p->rows*e->width*sizeof(Pixel)>storage)) {
+  size_t planes=(w->c[BS_CAM_DENOISE_PASSES]!=0 ? 2u : 1u)+(e->media || e->matte ? 1u : 0u)+(e->caught ? 1u : 0u)+
+                (e->groups ? 2u : 0u);
+  while (tile_bytes(e,p->rows)>storage || (uint64_t)p->rows*e->width*planes*sizeof(Pixel)>storage) {
     p->rows/=2;
     if (!p->rows) return "Scene3D fields exceed a wgpu storage buffer";
   }
@@ -334,6 +329,23 @@ static const char *hierarchy(Compute *g,TraceBuffers *b,const World *w,const Lay
   batch->top=s.base+s.nn;
   if (w->tree.used) append(&s,&w->tree,bank,NULL,p->triangles ? w : NULL);
   if (batch->top==s.base+s.nn) batch->top=UINT32_MAX;
+  if (p->sphere_words) pt_spheres_pack(w,&s,draws);
+  batch->ext_base=0;
+  if (p->me_words) {
+    const char *me_err=pt_mat_ext_pack(w,&s,p->me_words);
+    if (me_err) { free(s.nodes); free(s.words); return me_err; }
+  }
+  if (p->fog_air_ext) {
+    // Store (fog3, fog4.xy, air0, air1.xy) immediately before batch->ext_base.
+    const float fa[FogAirExtWords]={w->fog3.x,w->fog3.y,w->fog3.z,w->fog3.w,w->fog4.x,w->fog4.y,
+                                    w->air0.x,w->air0.y,w->air0.z,w->air0.w,w->air1.x,w->air1.y};
+    memcpy(s.words+s.nw,fa,sizeof fa);
+    s.nw+=FogAirExtWords;
+  }
+  if (p->mat_ext || p->me_words || p->fog_air_ext) {
+    batch->ext_base=(uint32_t)(s.offset+s.nw);
+    pt_ext_basic_pack(w,&s,p->mat_ext);
+  }
   batch->light_tree=0;
   if (p->light_tree_words) {
     batch->light_tree=(uint32_t)(s.offset+s.nw);
@@ -523,13 +535,14 @@ static const char *atlas(Compute *g,TraceBuffers *b,const World *w,const Layout 
       unsigned levels=p ? p->levels : 1u;
       for (unsigned k=0;k<levels;k++) {
         const V *in=p ? p->pixels[k] : sky->pixels;
+        const float *al=p ? p->alpha[k] : NULL;
         size_t count=(size_t)x*y,i=0;
         while (i<count) {
           size_t n=st.window-st.filled;
           if (n>count-i) n=count-i;
           if (p) {
             for (size_t q=0;q<n;q++)
-              st.buf[st.filled+q]=(V4){in[i+q].x,in[i+q].y,in[i+q].z,p->alpha[k] ? p->alpha[k][i+q] : 1};
+              st.buf[st.filled+q]=(V4){in[i+q].x,in[i+q].y,in[i+q].z,al ? al[i+q] : 1.f};
           } else {
             for (size_t q=0;q<n;q++)
               st.buf[st.filled+q]=(V4){in[i+q].x,in[i+q].y,in[i+q].z,sky->cdf[i+q]};
@@ -586,74 +599,32 @@ const char *pt_pack(Compute *gpu,TraceBuffers *b,const World *w,const Layout *pl
   batch->sky=plan->sky; batch->env_p=w->env_p;
   batch->sw=w->dome ? w->dome->width : 1;
   batch->sh=w->dome ? w->dome->height : 1;
-  size_t bytes=w->count*sizeof(DrawPacket);
+  size_t total_draws=(size_t)w->count+w->sphere_clouds,bytes=total_draws*sizeof(DrawPacket);
   DrawPacket *packet=malloc(bytes);
   if (!packet) return "cannot stage Scene3D draw packets";
   err=hierarchy(gpu,b,w,plan,packet,batch);
   if (err) { free(packet); return err; }
-  for (unsigned j=0;j<w->count;j++) {
+  for (size_t j=0;j<total_draws;j++) {
     const Object *o=w->objects+j;
     DrawPacket *p=packet+j;
+    bool is_sp=j>=w->count;
     p->m=o->m;
     p->nx.xyz=o->dual.x; p->nx.w=o->area;
     p->ny.xyz=o->dual.y; p->ny.w=o->pmf;
     p->nz.xyz=o->dual.z; p->nz.w=o->cdf;
-    uint8_t prio=pt_obj_prio(o);
     // Ray masks end at bit 8; packet.h explains the rest.
-    p->mask=o->mask|(uint32_t)prio<<MaskPriority;
-    if (o->m.medium.w<=1.f && pt_obj_is_dielectric(o,prio)) p->mask|=MaskAir;
-    if (o->null_med) p->mask|=MaskHull;
-    if (pt_medium_of_obj(w,o)) p->mask|=o->ext->medium_id<<MaskMedium;
-    uint32_t count=o->canopy ? o->canopy->span.count : w->bank->meshes[o->mesh].span.count;
-    p->span=count;
-    p->light=j<w->light_count || j>=w->count-w->mists ? w->lights[j] : 0;
+    uint32_t matte=(o->ext && o->m.finish.w==0.f) ? (o->ext->matte_group&3u) : 0u;
+    p->mask=(o->mask&0xffu)|matte<<MaskMatte|(uint32_t)pt_obj_prio(o)<<MaskPriority;
+    if (!is_sp && o->null_med) p->mask|=MaskHull;
+    if (!is_sp && pt_medium_of_obj(w,o)) p->mask|=o->ext->medium_id<<MaskMedium;
+    p->span=is_sp ? 0u : (o->canopy ? o->canopy->span.count : w->bank->meshes[o->mesh].span.count);
+    p->light=(!is_sp && (j<w->light_count || j>=w->count-w->mists)) ? w->lights[j] : 0;
   }
   bool ok=bs_upload(gpu,&b->objects,packet,bytes);
   free(packet);
   return ok ? NULL : "cannot upload Scene3D draws";
 }
 
-// What Material3D.weave, the fuzz masks, specular_aa, triplanar_scale and weather hold. See cloth.wgsl.inc.
-bool pt_cloth_on(const BsMatExt *ext) {
-  return ext && (ext->weave_warp || ext->sheer || (ext->fiber_tt&0x00ff00ffu) || (ext->present_bits&nap_bits) || ext->specular_aa!=0.f ||
-                 ext->triplanar_scale>0.f || ext->weather_flags);
-}
-bool pt_cloth_planes(const BsMatExt *ext) {
-  uint32_t refs=ext->weave_warp;
-  for (unsigned k=BS_MAT_EXT_FUZZ_WEIGHT;k<=BS_MAT_EXT_FUZZ_COLOR;k++)
-    if (ext->present_bits&(1u<<k)) refs|=ext->slots[k];
-  return ext->triplanar_scale>0.f || (refs&BS_MASK_TRIPLANAR_BIT) || (ext->weather_flags&BS_WEATHER_WETNESS_MESH_UV);
-}
-static V4 four(const float *a) { return (V4){a[0],a[1],a[2],a[3]}; }
-const char *pt_cloth(Compute *g,TraceBuffers *b,const World *w,const Batch *batch) {
-  if (batch->cloth==batch->di_base) return NULL;
-  V4 *rows=calloc((size_t)ClothRows*w->count,sizeof(V4));
-  if (!rows) return "cannot allocate Scene3D cloth";
-  for (unsigned j=0;j<w->count;j++) {
-    const Object *o=w->objects+j;
-    if (o->m.finish.w!=0 || !pt_cloth_on(o->ext)) continue;
-    V4 *row=rows+(size_t)ClothRows*j;
-    row[0]=pt_unpack_unorm4x8(o->ext->weft_finish);
-    row[1]=pt_unpack_unorm4x8(o->ext->sheer);
-    row[2]=pt_unpack_unorm4x8(o->ext->fiber_tt);
-    row[2].w=o->ext->weft_anisotropy;
-    row[3]=pt_unpack_unorm4x8(o->ext->fiber_tint);
-    row[6]=four(o->ext->ao);
-    row[7]=four(o->ext->mottle);
-    row[8]=four(o->ext->top);
-    row[9]=four(o->ext->grime);
-    row[10]=four(o->ext->weather_params);
-    row[11]=(V4){o->ext->grime_base_y,o->ext->top_threshold,o->ext->streak_scale,(float)(o->ext->weather_flags&BS_WEATHER_SURFACE_MASK)};
-    // A MaskRef has 23 bits, which a float holds exactly.
-    row[4].x=(float)o->ext->weave_warp;
-    for (unsigned k=0;k<3;k++)
-      if (o->ext->present_bits&(1u<<(BS_MAT_EXT_FUZZ_WEIGHT+k))) row[4][k+1]=(float)o->ext->slots[BS_MAT_EXT_FUZZ_WEIGHT+k];
-    row[5]=(V4){1,o->ext->specular_aa,o->ext->triplanar_scale,(o->ext->weather_flags&BS_WEATHER_WETNESS_MESH_UV)!=0};
-  }
-  wgpuQueueWriteBuffer(g->queue,b->aux.handle,(size_t)batch->cloth*sizeof(V4),rows,(size_t)ClothRows*w->count*sizeof(V4));
-  free(rows);
-  return NULL;
-}
 // Read-only within the path kernel. Keep the whole (ping-ponged) probe
 // lattice across strips, but only the usable rows of reservoir/backdrop.
 // Explicit halo means an edge pixel has the same neighbours at any tiling.
@@ -665,9 +636,6 @@ size_t pt_tile(const Exposure *e,Batch *t) {
   size_t words=t->cells*2ull*sizeof(Probe)/sizeof(V4);
   t->coal=words;
   words+=pt_clusters(w,t);
-  t->cloth=words;
-  for (unsigned j=0;j<w->count;j++)
-    if (pt_cloth_on(w->objects[j].ext)) { words+=(size_t)ClothRows*w->count; break; }
   t->di_base=words;
   if (c[BS_CAM_DI_CANDIDATES] && (w->light_count || w->dome)) {
     unsigned last=t->origin+t->rows+6;

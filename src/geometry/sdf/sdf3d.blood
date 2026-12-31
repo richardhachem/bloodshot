@@ -62,27 +62,26 @@ priv struct SdfGridSpec {
     inv_span: V3
 }
 
-priv struct SdfState {
-    mesh: Mesh3D
-    edges: Map<u64, u32>
+priv const SDF_CULL_BRICK: u64 = 4
+priv const SDF_CULL_MAG_MAX: f32 = 1.0e6
+
+@inline priv fn sdf_is_finite(x: f32) -> bool { (x.to_bits() & 0x7F80_0000u32) != 0x7F80_0000u32 }
+@inline priv fn sdf_min(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+@inline priv fn sdf_max(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+@inline priv fn sdf_nonneg(x: f32) -> bool { sdf_is_finite(x) && x >= 0.0 }
+@inline priv fn sdf_pos(x: f32) -> bool { sdf_is_finite(x) && x > 0.0 }
+
+@inline priv fn sdf_finite_v3(v: V3) -> bool {
+    sdf_is_finite(v.x) && sdf_is_finite(v.y) && sdf_is_finite(v.z)
 }
 
-priv fn sdf_min(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
-priv fn sdf_max(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
-priv fn sdf_nonneg(x: f32) -> bool { std.f32.is_finite(x) && x >= 0.0 }
-priv fn sdf_pos(x: f32) -> bool { std.f32.is_finite(x) && x > 0.0 }
-
-priv fn sdf_finite_v3(v: V3) -> bool {
-    std.f32.is_finite(v.x) && std.f32.is_finite(v.y) && std.f32.is_finite(v.z)
-}
-
-priv fn sdf_unit(v: V3) -> V3 {
+@inline priv fn sdf_unit(v: V3) -> V3 {
     let d = v.length()
-    if std.f32.is_finite(d) && d > 1.0e-12 { v.mul(1.0 / d) } else { v3(0.0, 1.0, 0.0) }
+    if sdf_is_finite(d) && d > 1.0e-12 { v.mul(1.0 / d) } else { v3(0.0, 1.0, 0.0) }
 }
 
 // C2-continuous cubic polynomial smooth minimum (Inigo Quilez).
-priv fn sdf_smin(a: f32, b: f32, k: f32) -> f32 {
+@inline priv fn sdf_smin(a: f32, b: f32, k: f32) -> f32 {
     let h = sdf_max(k - std.f32.abs(a - b), 0.0) / k
     sdf_min(a, b) - h * h * h * k * (1.0 / 6.0)
 }
@@ -285,124 +284,6 @@ priv fn sdf_validate_grid(grid: SdfGrid3D) -> SdfGridSpec fails { Error } {
     }
 }
 
-priv fn sdf_uv(p: V3, n: V3, origin: V3, inv_span: V3) -> UV3D {
-    let rx = (p.x - origin.x) * inv_span.x
-    let ry = (p.y - origin.y) * inv_span.y
-    let rz = (p.z - origin.z) * inv_span.z
-    let ax = std.f32.abs(n.x)
-    let ay = std.f32.abs(n.y)
-    let az = std.f32.abs(n.z)
-    if ay >= ax && ay >= az { UV3D { u: rx, v: rz } }
-    else if ax >= az { UV3D { u: rz, v: ry } }
-    else { UV3D { u: rx, v: ry } }
-}
-
-priv fn sdf_sample_grad(values: [f32], spec: SdfGridSpec, x: u64, y: u64, z: u64) -> V3 {
-    let plane = spec.sx * spec.sy
-    let xm = if x > 0 { x - 1 } else { 0 }
-    let xp = if x < spec.nx { x + 1 } else { spec.nx }
-    let ym = if y > 0 { y - 1 } else { 0 }
-    let yp = if y < spec.ny { y + 1 } else { spec.ny }
-    let zm = if z > 0 { z - 1 } else { 0 }
-    let zp = if z < spec.nz { z + 1 } else { spec.nz }
-    let row = z * plane + y * spec.sx
-    let gx = (values[row + xp] - values[row + xm]) / ((xp - xm).to_f32() * spec.step.x)
-    let gy = (values[z * plane + yp * spec.sx + x] - values[z * plane + ym * spec.sx + x]) / ((yp - ym).to_f32() * spec.step.y)
-    let gz = (values[zp * plane + y * spec.sx + x] - values[zm * plane + y * spec.sx + x]) / ((zp - zm).to_f32() * spec.step.z)
-    v3(gx, gy, gz)
-}
-
-priv struct SdfMarchSpec { grid: SdfGrid3D, spec: SdfGridSpec }
-
-priv struct SdfCellSpec { ci: [u64; 8], cv: [f32; 8] }
-
-priv fn sdf_edge_vert(mut st: SdfState, values: [f32], ctx: SdfMarchSpec, c0: u64, c1: u64) -> u64 {
-    let grid = ctx.grid
-    let spec = ctx.spec
-    let lo = if c0 < c1 { c0 } else { c1 }
-    let hi = if c0 < c1 { c1 } else { c0 }
-    let key = (lo << 32) | hi
-    if st.edges.get_cloned(key) is .Some(id) { return id.to_u64() }
-    let d_lo = values[lo]
-    let denom = values[hi] - d_lo
-    let t = if std.f32.abs(denom) > SDF_EPS_AXIS {
-        std.num.clamp<f32>((grid.iso - d_lo) / denom, SDF_T_MIN, SDF_T_MAX)
-    } else { 0.5 }
-    let lx = lo % spec.sx
-    let lt = lo / spec.sx
-    let ly = lt % spec.sy
-    let lz = lt / spec.sy
-    let hx = hi % spec.sx
-    let ht = hi / spec.sx
-    let hy = ht % spec.sy
-    let hz = ht / spec.sy
-    let p_lo = v3(grid.min.x + lx.to_f32() * spec.step.x, grid.min.y + ly.to_f32() * spec.step.y, grid.min.z + lz.to_f32() * spec.step.z)
-    let p_hi = v3(grid.min.x + hx.to_f32() * spec.step.x, grid.min.y + hy.to_f32() * spec.step.y, grid.min.z + hz.to_f32() * spec.step.z)
-    let p = p_lo.add(p_hi.sub(p_lo).mul(t))
-    let g_lo = sdf_sample_grad(values, spec, lx, ly, lz)
-    let g_hi = sdf_sample_grad(values, spec, hx, hy, hz)
-    let n = sdf_unit(g_lo.mul(1.0 - t).add(g_hi.mul(t)))
-    let uv = sdf_uv(p, n, grid.min, spec.inv_span)
-    let id = st.mesh.positions.len()
-    st.mesh.vertex(p, n, uv.u, uv.v)
-    st.edges.insert(key, id.to_u32())
-    id
-}
-
-priv fn sdf_emit_tri(mut st: SdfState, values: [f32], ctx: SdfMarchSpec, edges: [u64; 6]) fails { Error } {
-    if st.mesh.indices.len() / 3 + 1 > ctx.grid.max_tris.to_u64() { fail err(ErrorKind.Verify, "sdf: mesh exceeds max_tris") }
-    let v0 = sdf_edge_vert(mut st, values, ctx, edges[0], edges[1])
-    let v1 = sdf_edge_vert(mut st, values, ctx, edges[2], edges[3])
-    let v2 = sdf_edge_vert(mut st, values, ctx, edges[4], edges[5])
-    st.mesh.triangle(v0, v1, v2)
-}
-
-priv fn sdf_emit_quad(mut st: SdfState, values: [f32], ctx: SdfMarchSpec, edges: [u64; 8]) fails { Error } {
-    if st.mesh.indices.len() / 3 + 2 > ctx.grid.max_tris.to_u64() { fail err(ErrorKind.Verify, "sdf: mesh exceeds max_tris") }
-    let p0 = sdf_edge_vert(mut st, values, ctx, edges[0], edges[1])
-    let p1 = sdf_edge_vert(mut st, values, ctx, edges[2], edges[3])
-    let p2 = sdf_edge_vert(mut st, values, ctx, edges[4], edges[5])
-    let p3 = sdf_edge_vert(mut st, values, ctx, edges[6], edges[7])
-    if st.mesh.positions[p0].sub(st.mesh.positions[p2]).length() <= st.mesh.positions[p1].sub(st.mesh.positions[p3]).length() {
-        st.mesh.triangle(p0, p1, p2)
-        st.mesh.triangle(p0, p2, p3)
-    } else {
-        st.mesh.triangle(p0, p1, p3)
-        st.mesh.triangle(p1, p2, p3)
-    }
-}
-
-// Emits outward-CCW triangles for one positively-oriented tetrahedron `(a, b, c, d)`
-// where `dot(b - a, cross(c - a, d - a)) > 0`.
-priv fn sdf_march_tet(mut st: SdfState, values: [f32], ctx: SdfMarchSpec, cell: SdfCellSpec, tet: [u64; 4]) fails { Error } {
-    let iso = ctx.grid.iso
-    let mask = (if cell.cv[tet[0]] <= iso { 1u32 } else { 0u32 })
-        | (if cell.cv[tet[1]] <= iso { 2u32 } else { 0u32 })
-        | (if cell.cv[tet[2]] <= iso { 4u32 } else { 0u32 })
-        | (if cell.cv[tet[3]] <= iso { 8u32 } else { 0u32 })
-    if mask == 0u32 || mask == 15u32 { return () }
-    let ca = cell.ci[tet[0]]
-    let cb = cell.ci[tet[1]]
-    let cc = cell.ci[tet[2]]
-    let cd = cell.ci[tet[3]]
-    match mask {
-        1u32 => sdf_emit_tri(mut st, values, ctx, [ca, cb, ca, cc, ca, cd])?
-        14u32 => sdf_emit_tri(mut st, values, ctx, [ca, cb, ca, cd, ca, cc])?
-        2u32 => sdf_emit_tri(mut st, values, ctx, [cb, ca, cb, cd, cb, cc])?
-        13u32 => sdf_emit_tri(mut st, values, ctx, [cb, ca, cb, cc, cb, cd])?
-        4u32 => sdf_emit_tri(mut st, values, ctx, [cc, ca, cc, cb, cc, cd])?
-        11u32 => sdf_emit_tri(mut st, values, ctx, [cc, ca, cc, cd, cc, cb])?
-        8u32 => sdf_emit_tri(mut st, values, ctx, [cd, ca, cd, cc, cd, cb])?
-        7u32 => sdf_emit_tri(mut st, values, ctx, [cd, ca, cd, cb, cd, cc])?
-        3u32 => sdf_emit_quad(mut st, values, ctx, [ca, cc, ca, cd, cb, cd, cb, cc])?
-        12u32 => sdf_emit_quad(mut st, values, ctx, [cc, ca, cc, cb, cd, cb, cd, ca])?
-        5u32 => sdf_emit_quad(mut st, values, ctx, [ca, cd, ca, cb, cc, cb, cc, cd])?
-        10u32 => sdf_emit_quad(mut st, values, ctx, [cb, cc, cb, ca, cd, ca, cd, cc])?
-        6u32 => sdf_emit_quad(mut st, values, ctx, [cb, ca, cb, cd, cc, cd, cc, ca])?
-        _ => sdf_emit_quad(mut st, values, ctx, [ca, cb, ca, cc, cd, cc, cd, cb])?
-    }
-}
-
 /// Evaluates a postfix `SdfOp3D` program at world point `p`.
 /// Returns an error if the stack underflows, overflows (cap 64), or does not
 /// end with exactly 1 value, or if any parameter or `p` is non-finite or
@@ -417,58 +298,24 @@ pub fn sdf_eval(ops: [SdfOp3D], p: V3) -> f32 fails { Error } {
     d
 }
 
-/// Meshes a pre-evaluated `(nx + 1) * (ny + 1) * (nz + 1)` scalar grid stored
-/// in `(iz * (ny + 1) + iy) * (nx + 1) + ix` order into an indexed, outward-wound
-/// `Mesh3D` with finite-difference smooth normals and dominant-axis box UVs.
-pub fn sdf_mesh_samples(values: [f32], grid: SdfGrid3D) -> Mesh3D fails { Error } {
-    let spec = sdf_validate_grid(grid)?
-    let plane = spec.sx * spec.sy
-    if values.len != plane * spec.sz {
-        fail err(ErrorKind.Verify, "sdf: sample count must equal (nx+1)*(ny+1)*(nz+1)")
-    }
-    for v in values {
-        if !std.f32.is_finite(v) { fail err(ErrorKind.Verify, "sdf: non-finite grid sample") }
-    }
-    let st = SdfState { mesh: Mesh3D {}, edges: Map.new() }
-    let iso = grid.iso
-    let ctx = SdfMarchSpec { grid, spec }
-    for iz in 0..ctx.spec.nz {
-        let z0 = iz * plane
-        let z1 = z0 + plane
-        for iy in 0..ctx.spec.ny {
-            let y0 = iy * ctx.spec.sx
-            let y1 = y0 + ctx.spec.sx
-            for ix in 0..ctx.spec.nx {
-                let c0 = z0 + y0 + ix
-                let c2 = z0 + y1 + ix
-                let c4 = z1 + y0 + ix
-                let c6 = z1 + y1 + ix
-                let v0 = values[c0]
-                let v1 = values[c0 + 1]
-                let v2 = values[c2]
-                let v3 = values[c2 + 1]
-                let v4 = values[c4]
-                let v5 = values[c4 + 1]
-                let v6 = values[c6]
-                let v7 = values[c6 + 1]
-                let in0 = v0 <= iso
-                if (v1 <= iso) == in0 && (v2 <= iso) == in0 && (v3 <= iso) == in0 &&
-                   (v4 <= iso) == in0 && (v5 <= iso) == in0 && (v6 <= iso) == in0 &&
-                   (v7 <= iso) == in0 { continue }
-                let cell = SdfCellSpec {
-                    ci: [c0, c0 + 1, c2, c2 + 1, c4, c4 + 1, c6, c6 + 1],
-                    cv: [v0, v1, v2, v3, v4, v5, v6, v7],
-                }
-                sdf_march_tet(mut st, values, ctx, cell, [0, 1, 3, 7])?
-                sdf_march_tet(mut st, values, ctx, cell, [0, 5, 1, 7])?
-                sdf_march_tet(mut st, values, ctx, cell, [0, 3, 2, 7])?
-                sdf_march_tet(mut st, values, ctx, cell, [0, 2, 6, 7])?
-                sdf_march_tet(mut st, values, ctx, cell, [0, 4, 5, 7])?
-                sdf_march_tet(mut st, values, ctx, cell, [0, 6, 4, 7])?
-            }
+/// Returns the maximum coordinate/parameter magnitude when 1-Lipschitz brick culling
+/// is safe from `f32` overflow, or `.None` to force dense evaluation.
+priv fn cull_magnitude_bound(ops: [SdfPrepOp], grid: SdfGrid3D) -> Option<f32> {
+    let m = sdf_max(std.f32.abs(grid.iso), sdf_max(
+        sdf_max(std.f32.abs(grid.min.x), sdf_max(std.f32.abs(grid.min.y), std.f32.abs(grid.min.z))),
+        sdf_max(std.f32.abs(grid.max.x), sdf_max(std.f32.abs(grid.max.y), std.f32.abs(grid.max.z))),
+    ))
+    for op in ops {
+        m = sdf_max(m, sdf_max(std.f32.abs(op.a.x), sdf_max(std.f32.abs(op.a.y), std.f32.abs(op.a.z))))
+        m = sdf_max(m, sdf_max(std.f32.abs(op.b.x), sdf_max(std.f32.abs(op.b.y), std.f32.abs(op.b.z))))
+        m = sdf_max(m, std.f32.abs(op.p0))
+        if op.tag == SDF_OP_CAPSULE {
+            if !sdf_is_finite(op.p1) || op.p1 >= 1.0e20 { return .None }
+        } else {
+            m = sdf_max(m, std.f32.abs(op.p1))
         }
     }
-    st.mesh
+    if sdf_is_finite(m) && m < SDF_CULL_MAG_MAX { .Some(m) } else { .None }
 }
 
 /// Meshes a postfix `SdfOp3D` program into a closed, indexed, outward-wound
@@ -479,28 +326,93 @@ pub fn sdf_mesh(ops: [SdfOp3D], grid: SdfGrid3D) -> Mesh3D fails { Error } {
     let spec = sdf_validate_grid(grid)?
     let pops = prep.view_of()
     let stack: [f32; 64] = [0.0; 64]
-    let values = Vec.with_capacity<f32>(spec.sx * spec.sy * spec.sz)
-    for iz in 0..spec.sz {
-        let pz = grid.min.z + iz.to_f32() * spec.step.z
-        for iy in 0..spec.sy {
-            let py = grid.min.y + iy.to_f32() * spec.step.y
-            for ix in 0..spec.sx {
-                let px = grid.min.x + ix.to_f32() * spec.step.x
-                values.push(sdf_eval_raw(pops, v3(px, py, pz), mut stack))
+    let plane = spec.sx * spec.sy
+    let total = plane * spec.sz
+    let nbx = (spec.nx + SDF_CULL_BRICK - 1) / SDF_CULL_BRICK
+    let nby = (spec.ny + SDF_CULL_BRICK - 1) / SDF_CULL_BRICK
+    let nbz = (spec.nz + SDF_CULL_BRICK - 1) / SDF_CULL_BRICK
+    let active: Vec<bool> = []
+    let values: Vec<f32> = []
+    // Every `SdfOp3D` primitive and combinator (including cubic `sdf_smin`) is 1-Lipschitz;
+    // skip `4^3` bricks strictly away from `grid.iso` while keeping exact `(iz, iy, ix)` order.
+    let mag_opt: Option<f32> = if nbx * nby * nbz >= 8 { cull_magnitude_bound(pops, grid) } else { .None }
+    let ctx = SdfMarchSpec { grid, spec, need_grad: false }
+    if mag_opt is .Some(max_mag) {
+        let nb = nbx * nby * nbz
+        active = Vec.filled(nb, false)
+        let act_s = active.items.slice_mut(0, nb)
+        let any_active = false
+        for bi in 0..nb {
+            let bx = bi % nbx; let bt = bi / nbx; let by = bt % nby; let bz = bt / nby
+            let x0 = bx * SDF_CULL_BRICK; let x1 = std.num.min<u64>(x0 + SDF_CULL_BRICK, ctx.spec.nx)
+            let y0 = by * SDF_CULL_BRICK; let y1 = std.num.min<u64>(y0 + SDF_CULL_BRICK, ctx.spec.ny)
+            let z0 = bz * SDF_CULL_BRICK; let z1 = std.num.min<u64>(z0 + SDF_CULL_BRICK, ctx.spec.nz)
+            let h = v3(0.5 * (x1 - x0).to_f32() * ctx.spec.step.x, 0.5 * (y1 - y0).to_f32() * ctx.spec.step.y, 0.5 * (z1 - z0).to_f32() * ctx.spec.step.z)
+            let c = v3(grid.min.x + 0.5 * (x0 + x1).to_f32() * ctx.spec.step.x, grid.min.y + 0.5 * (y0 + y1).to_f32() * ctx.spec.step.y, grid.min.z + 0.5 * (z0 + z1).to_f32() * ctx.spec.step.z)
+            let dc = sdf_eval_raw(pops, c, mut stack)
+            if !sdf_is_finite(dc) { fail err(ErrorKind.Verify, "sdf: non-finite grid sample") }
+            let margin = 1.01 * h.length() + 1.0e-4 * (1.0 + max_mag + std.f32.abs(dc) + std.f32.abs(grid.iso))
+            if std.f32.abs(dc - grid.iso) <= margin { act_s[bi] = true; any_active = true }
+        }
+        if !any_active { return Mesh3D {} }
+        values = Vec.filled(total, 0.0f32)
+        let val_s = values.items.slice_mut(0, total)
+        let done: Vec<u8> = Vec.filled(total, 0u8)
+        let done_s = done.items.slice_mut(0, total)
+        let act_v = active.view_of()
+        for bi in 0..nb {
+            if !act_v[bi] { continue }
+            let bx = bi % nbx; let bt = bi / nbx; let by = bt % nby; let bz = bt / nby
+            let x0 = bx * SDF_CULL_BRICK; let x1 = std.num.min<u64>(x0 + SDF_CULL_BRICK, ctx.spec.nx)
+            let y0 = by * SDF_CULL_BRICK; let y1 = std.num.min<u64>(y0 + SDF_CULL_BRICK, ctx.spec.ny)
+            let z0 = bz * SDF_CULL_BRICK; let z1 = std.num.min<u64>(z0 + SDF_CULL_BRICK, ctx.spec.nz)
+            for iz in z0..(z1 + 1) {
+                let pz = grid.min.z + iz.to_f32() * ctx.spec.step.z
+                for iy in y0..(y1 + 1) {
+                    let py = grid.min.y + iy.to_f32() * ctx.spec.step.y
+                    let row = iz * plane + iy * ctx.spec.sx
+                    for ix in x0..(x1 + 1) {
+                        if done_s[row + ix] != 0u8 { continue }
+                        let d = sdf_eval_raw(pops, v3(grid.min.x + ix.to_f32() * ctx.spec.step.x, py, pz), mut stack)
+                        if !sdf_is_finite(d) { fail err(ErrorKind.Verify, "sdf: non-finite grid sample") }
+                        val_s[row + ix] = d; done_s[row + ix] = 1u8
+                    }
+                }
+            }
+        }
+    } else {
+        values = Vec.filled(total, 0.0f32)
+        let val_s = values.items.slice_mut(0, total)
+        for iz in 0..ctx.spec.sz {
+            let pz = grid.min.z + iz.to_f32() * ctx.spec.step.z
+            for iy in 0..ctx.spec.sy {
+                let py = grid.min.y + iy.to_f32() * ctx.spec.step.y
+                let row = iz * plane + iy * ctx.spec.sx
+                for ix in 0..ctx.spec.sx {
+                    let d = sdf_eval_raw(pops, v3(grid.min.x + ix.to_f32() * ctx.spec.step.x, py, pz), mut stack)
+                    if !sdf_is_finite(d) { fail err(ErrorKind.Verify, "sdf: non-finite grid sample") }
+                    val_s[row + ix] = d
+                }
             }
         }
     }
-    let m = sdf_mesh_samples(values.view_of(), grid)?
-    let eps = sdf_max(1.0e-5, 0.25 * sdf_min(spec.step.x, sdf_min(spec.step.y, spec.step.z)))
+    let step = ctx.spec.step
+    let inv_span = ctx.spec.inv_span
+    let m = march_grid_samples(values.view_of(), ctx, active.view_of(), nbx, nby)?
+    let eps = sdf_max(1.0e-5, 0.25 * sdf_min(step.x, sdf_min(step.y, step.z)))
     let inv2 = 0.5 / eps
-    for i in 0..m.positions.len() {
-        let p = m.positions[i]
+    let nv = m.positions.len()
+    let pos_v = m.positions.view_of()
+    let nrm_s = m.normals.items.slice_mut(0, nv)
+    let uv_s = m.uvs.items.slice_mut(0, nv)
+    for i in 0..nv {
+        let p = pos_v[i]
         let gx = (sdf_eval_raw(pops, v3(p.x + eps, p.y, p.z), mut stack) - sdf_eval_raw(pops, v3(p.x - eps, p.y, p.z), mut stack)) * inv2
         let gy = (sdf_eval_raw(pops, v3(p.x, p.y + eps, p.z), mut stack) - sdf_eval_raw(pops, v3(p.x, p.y - eps, p.z), mut stack)) * inv2
         let gz = (sdf_eval_raw(pops, v3(p.x, p.y, p.z + eps), mut stack) - sdf_eval_raw(pops, v3(p.x, p.y, p.z - eps), mut stack)) * inv2
         let n = sdf_unit(v3(gx, gy, gz))
-        m.normals[i] = n
-        m.uvs[i] = sdf_uv(p, n, grid.min, spec.inv_span)
+        nrm_s[i] = n
+        uv_s[i] = sdf_uv(p, n, grid.min, inv_span)
     }
     m
 }

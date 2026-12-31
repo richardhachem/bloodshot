@@ -40,7 +40,11 @@ static_assert(sizeof(Tile)==16);
 enum { Ring=8, Variants=8, BS_MAP_PLANES=16,
        MapsOn=1, GlossOn=2, GlassOn=4, CoatOn=8, SunOn=16, AlphaOn=32,
        FogOn=64, ClearShadow=128, Painted=256, HoldoutOn=512, DispersionOn=1024,
-       Specializations=11 };
+       TriOn=2048, SpecAaOn=4096, FuzzOn=8192, PomOn=16384, PrintOn=32768,
+       CamMotionOn=65536, ScatterOn=131072, MistOn=262144,
+       PrioOn=524288, AirOn=1048576, SkinOn=2097152, PaneOn=4194304, DetailOn=8388608,
+       MatteOn=16777216, MediaOn=33554432, RockOn=67108864, FogAirExtOn=134217728,
+       GroupsOn=268435456, StellarOn=536870912, FiberOn=1073741824, Specializations=31 };
 typedef struct {
   VkBuffer handle;
   VkDeviceMemory memory;

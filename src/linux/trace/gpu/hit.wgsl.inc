@@ -121,7 +121,9 @@ fn traverse(r:Ray,t:f32,mask:u32,start:f32,end:f32)->Hit {
         // The rest of this function then adds only what moves, and is not
         // compiled at all when nothing does.
         h=hardware(r,mask,start,end,cover);
-        if(!hasMotion || cam.top==none || (mask==2u && h.id!=none)) {return h;}
+        let done=!hasMotion || cam.top==none;
+        if((done && !hasSpheres) || (mask==2u && h.id!=none)) {return h;}
+        if(hasSpheres && done) {return spheresHit(r,inverseDirection(r.d),t,mask,start,h);}
     }
     let inv=inverseDirection(r.d);
     var i=cam.top;
@@ -133,7 +135,7 @@ fn traverse(r:Ray,t:f32,mask:u32,start:f32,end:f32)->Hit {
         let n=indexAt(a.list);
         for(var j=1u;j<=n;j++) {
             let id=indexAt(a.list+j);
-            if((objects[id].mask&mask)==0u || (hasHulls && (mask&skipHulls)!=0u && isHull(id))) {continue;}
+            if((objects[id].mask&mask&255u)==0u || (hasHulls && (mask&skipHulls)!=0u && isHull(id))) {continue;}
             let delta=closeOffset(objects[id].span);
             let m=pose(id,t);
             let o=(r.o-m.origin)*m.dual;
@@ -180,6 +182,7 @@ fn traverse(r:Ray,t:f32,mask:u32,start:f32,end:f32)->Hit {
             }
         }
     }
+    if(hasSpheres) {h=spheresHit(r,inv,t,mask,start,h);}
     return h;
 }
 fn intersect(r:Ray,t:f32,mask:u32,end:f32)->Hit {

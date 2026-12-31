@@ -1,8 +1,10 @@
 # Editing and playback
 
 [Inspect a movie](#inspect-an-encoded-movie) ·
+[Extract audio](#extract-audio-to-wav) ·
 [Edit a take](#edit-a-take-without-rebuilding) ·
 [Cut a timeline](#cut-a-live-shot-into-a-timeline) ·
+[Trim and join movies](#trim-and-join-movies-without-re-encoding) ·
 [Live stream-plate clips](#live-stream-plate-clips-macos-and-linux)
 
 Run these commands from the repository root after [setup](setup.md).
@@ -75,6 +77,75 @@ kept entries in `(frame, kind)` order, and records the dropped count in `truncat
 Audio-only inputs skip video analysis, and video-only inputs report picture cuts with
 `null` audio metrics and an empty `silences` list.
 
+## Extract audio to WAV
+
+Extract an audio stream from a movie or audio-only file to a 16-bit PCM WAV
+without creating a project or changing its level (also available in the standalone
+`bloodshot audio` binary):
+
+```sh
+./scripts/bloodshot audio talk.mp4 --from 60s --to 120s --rate 16000 --mono --out talk.wav
+./scripts/bloodshot audio rec.mkv --stream 1 --mono --rate 16000 -o mic.wav
+```
+
+- **Stream:** `--stream N` counts only audio streams, starting at `0` (the default).
+  Use `--stream 1` for the second audio track even when video comes first.
+  WAV accepts only `0`. A missing stream fails without writing output.
+  `source.stream` reports the selected number.
+- **Range and clamping:** `--from` (inclusive, default `0s`) and `--to` (exclusive,
+  default EOF) or `--duration` (mutually exclusive with `--to`) are interpreted on
+  the zero-based container timeline (relative to `format.start_time`). Times
+  require an explicit unit or clock format: `0`, `60s`, `1.5s`, `1500ms`,
+  `MM:SS[.frac]`, or `HH:MM:SS[.frac]`. Extraction returns the intersection with
+  the actual audio stream without inserting synthetic silence:
+  - **Delayed stream starts:** `source.start_s` reports `max(0, stream.start_time - format.start_time)`.
+    When `--from` is omitted, extraction begins at `source.start_s` without setting
+    `clamped`. An explicit `--from` earlier than `source.start_s` is clamped forward
+    to `source.start_s` and sets `"clamped": true`.
+  - **End clamping:** on the direct WAV path, `clamped` is `true` when the rounded
+    `--to` frame exceeds the exact source frame count. On the FFmpeg path, `clamped`
+    is derived from the actual decoded output frame count (not potentially
+    approximate container duration headers), comparing against the requested
+    `[max(from, source.start_s), to)` span with a rounding tolerance of
+    `max(2, ceil(dst_rate / src_rate) + 1)` output frames.
+  - **Empty and tiny ranges:** selections that end at or before `source.start_s`,
+    start at or past EOF, are shorter than one source or output sample, or decode
+    to 0 samples fail with exit code `2` without writing an output file.
+- **Rate and channels:** `--rate` accepts `8000..192000` Hz (default: source rate).
+  Pass `--channels 1..8`, `--mono`, or `--stereo` (default: source channel count).
+  No loudness normalization, gain, or limiter is applied (`"gain_db": 0`). Both
+  paths duplicate mono to stereo at unity (`L = R = M`, via explicit
+  `pan=stereo|c0=c0|c1=c0` on FFmpeg rather than its `-3 dB` default) and downmix
+  stereo to mono as `0.5 * (L + R)` (explicit `pan=mono|c0=0.5*c0+0.5*c1` on
+  FFmpeg).
+- **JSON output:** prints one JSON object to stdout (and accepts `--json`) with
+  `status`, `input`, `out`, `format` (`"pcm_s16le"`), `bits_per_sample` (`16`),
+  `sample_rate`, `channels`, `samples` (frames per channel), `total_samples`
+  (`samples * channels`), `from_s`, `to_s`, `duration_s`, `range_s`, `clamped`,
+  `gain_db`, and `source` (`stream`, `codec`, `sample_rate`, `channels`, `start_s`,
+  `duration_s`). For non-WAV containers, `source.duration_s` is the
+  container-reported value (which may be approximate), while `samples`,
+  `duration_s`, `from_s`, `to_s`, and `clamped` reflect the actual decoded output.
+- **Safe output:** `-o`/`--out` must end in `.wav`. Output is staged in a private
+  sibling directory and published atomically under the parent directory lock.
+  Existing files are refused unless `--replace` is passed; symlinks (including
+  dangling ones), directories, non-regular files, and the input file itself
+  (including hard links) are always refused.
+- **Decoding and metadata:** RIFF/RF64 WAV inputs are scanned strictly on a single
+  file descriptor (validating container bounds, even-byte chunk padding, sample
+  rate/alignment, and rejecting duplicate `ds64`/`fmt `/`data` chunks).
+  Uncompressed mono/stereo RIFF/WAVE inputs (`8000..192000` Hz) targeting mono or
+  stereo run directly in Blood—reading and decoding only the selected slice—when
+  the preflighted peak memory (input slice + optional stereo `f32` decode +
+  resampler + PCM16 + WAV output) fits within 256 MiB and the output fits in a
+  4 GiB RIFF container. Same-rate 16-bit PCM slices (and mono-to-stereo) copy raw
+  samples verbatim, and rate changes use `audio.PolyphaseResampler`. Movies,
+  compressed audio, RF64, >2-channel conversions, out-of-range source rates, and
+  extractions exceeding the memory or 4 GiB RIFF limit stream through local
+  `ffprobe` and `ffmpeg` with `-protocol_whitelist file`, `-map_metadata -1`,
+  `-map_chapters -1`, and `-rf64 auto` (stripping input metadata so oversized tags
+  cannot bloat the output WAV header).
+
 ## Edit a take without rebuilding
 
 A film that declares `FilmParams` (`src/host/commands/params.blood`) owns its editable controls.
@@ -104,6 +175,65 @@ Use `--set` and `--params-json` to pass overrides from the CLI. Native `motion.t
 overlay resolution (`src/project/schema/overlay.blood`), the resident `TakeSource` /
 `TakeFilm<Pose>` pipe (`src/host/io/take_source.blood`), and inline `motion.take/1` timeline
 playback (`src/project/media/live_take.blood`, below) run in Blood.
+
+## Match a project to a video
+
+```sh
+./scripts/bloodshot project init portrait.mp4 --match-source -o target/cut.json
+```
+
+`--match-source` uses the first video file's `project probe` values: `display_size`
+(including pixel aspect ratio and quarter-turn rotation) and `rate` (the average
+frame rate, including fractions such as `30000/1001`). Pass `--size 1080x1920` or
+`--rate 24` to override either setting independently. Without `--match-source`,
+the defaults remain 1920x1080 at 60 fps.
+
+Audio, stills, numbered sequences and nested compositions do not supply these
+settings. Matching requires a video file. Sequences default to the resulting
+project rate unless you pass `--source-rate`.
+
+## Import a numbered image sequence
+
+To import a numbered PNG or JPEG sequence as one clip without a lossy intermediate encode,
+pass an EXR-style frame pattern (`%d`, `%04d`, or a run of `1..12` `#` marks in the file
+name) and `--source-rate` (defaults to `--rate`):
+
+```sh
+./scripts/bloodshot project init frames/f_%04d.png --source-rate 25 -o target/cut.json
+```
+
+Pass directory names literally to `init`. In a project JSON pattern, write `%%` for
+each literal `%`, including in parent directories and when using `####`.
+`init` discovers `frame_origin` and `count` from matching files and writes a
+`type: "image_sequence"` media entry (explicit `files` lists are also accepted, and
+`package` rewrites patterns into content-addressed `files` entries checked by
+`verify-package`). Validation inspects every frame header (up to 128 MiB, 16384 px per side,
+32 megapixels; no animated PNGs or mixed PNG/JPEG sequences) and reports missing frames,
+format mismatches and oriented size changes with the offending `frame` number. Every frame
+is tracked in `project` dependencies, `validate --hash` / `inspect --hash`, protected-output
+checks, `package` input stamps and preview stale-frame checks.
+
+A sequence can contain up to 100,000 frames. A package can contain **4,096 distinct
+assets** totaling at most 64 GiB across all sequences, other media, fonts, pins and
+rewritten child projects. Identical file contents count once, even at different
+paths. The packed project and each child are limited to 16 MiB each and the manifest
+to 2 MiB. `project package --dry-run` checks these limits before writing. `--max-bytes`
+sets a separate total budget including metadata (default 1 GiB).
+
+PNG and JPEG sequences render on the native compositor (`--engine auto`, `metal` or
+`vulkan`; `--engine linear` remains EXR/10-bit-HEVC only, and `--engine ffmpeg` rejects
+them). Each frame decodes lazily (with a stat-checked single-frame cache) into associated
+linear-sRGB `RGBA16F` (11-bit significand), including PNG alpha and `tRNS`.
+
+- On macOS, a deep canvas bypasses the 8-bit UI target only when the source exactly
+  matches the canvas size, fills it without crop, pan or scaling, has unit tint and
+  has no active `fx.picture`. Other placements can lose 16-bit PNG precision.
+- On Linux and Windows, the project compositor binds external plates as straight
+  sRGB `RGBA8`. `StreamPlate` backdrops retain `RGBA16F`.
+- macOS uses ImageIO and Core Graphics color management, including embedded profiles.
+  Linux and Windows assume sRGB for JPEG and untagged PNG, ignore ICC profiles, and
+  use the sRGB curve for PNG `sRGB` or `gAMA` near 0.45455. Other supported explicit
+  `gAMA` values use a power curve. Profiled images can therefore differ across hosts.
 
 ## Cut a live shot into a timeline
 
@@ -147,8 +277,170 @@ document intact. After the preview ends, render it:
 ./scripts/bloodshot project render target/wide.json --frame-hashes -o target/wide.mp4
 ```
 
-The live input supplies opaque pictures. Put sound on its own track. Use
-`./scripts/bloodshot project schema --section live_take` for the source fields.
+The live input supplies opaque pictures. Put sound on its own track. Clip
+`gain_db` accepts either a number in `-120..36` or a `transform.keys` list in
+clip-local project frames (`linear`, `hold`, `smooth`, or `bezier`, plus
+optional `audio_range` from `project audio-keys --tag-range`), interpolated in
+dB per 48 kHz sample after `speed`/`ramp` and before `fade_in`/`fade_out`. Each
+render, mux, or loudness window allows up to 64 varying `gain_db` spans and 300
+envelope-seconds (57,600,000 bytes of temporary 48 kHz mono `f32le`; constant
+spans use no envelope file), and `project loudness --emit-ops` shifts every key
+value while retaining any first-key `audio_range` tag unchanged. Use
+`./scripts/bloodshot project schema --section live_take` for the source fields
+and `--section audio_gain` for volume automation.
+
+To export a single-clip audio edit (such as scalar or keyframed `gain_db`)
+without re-encoding the approved picture, pass `--preserve-video`:
+
+```sh
+./scripts/bloodshot project render cut.json --preserve-video -o out.mp4
+```
+
+`--preserve-video` stream-copies the source clip's video packets and original
+track timescale (`-c:v copy -video_track_timescale`) while running the normal
+48 kHz project audio mix (`aac` 256 kbps for H.264/HEVC, `pcm_s24le` for
+ProRes, or omitted with `--no-audio`). It is strictly opt-in and fails closed
+before creating any output or staging directory (field `preserve-video`) when
+new pictures or re-timing would be needed. Eligible projects have exactly one
+untrimmed clip covering the full timeline (`at: 0`, `in: 0`, `duration` equal
+to source frame count, full render range `[0, extent)`), `video: true`,
+`speed: 1`, `clock: "time"`, `opacity: 1`, full-canvas `rect`, `blend:
+"normal"`, no `ramp`, `effects`, `transform`, `pin`, `parent`, `matte`,
+`matte_visible`, `fit_align`, `optical_glow`, shutter sampling, or live
+`stream_plate` entries in `media` (even if unused; audio-only fields `gain_db`,
+`fade_in`, `fade_out`, `audio_offset_samples`, and `audio` are allowed). The
+source must be an MP4 or MOV (with an explicit `format_name` and
+`format.start_time` of 0) with one non-attached-picture, explicitly
+`progressive`, opaque, 1:1-SAR video stream with an identity display matrix (no
+rotation, mirror/flip, scale, shear, or translation) and no non-zero legacy
+`rotate` tag, explicit limited-range BT.709 tags (`color_range: tv`,
+`color_space: bt709`, `color_primaries: bt709`, `color_transfer: bt709`), in
+`h264`/`hevc` (`yuv420p`) or `prores` (`yuv422p10le`, `.mov` output), matching
+project size and constant frame rate (both `avg_frame_rate` and
+`r_frame_rate`), `start_pts` 0, exact `frames / rate` duration, a `1/N`
+`time_base` with integer ticks per frame, and no whole-millisecond quantized
+PTS (checked with a fallible `V:0` packet probe that rejects probe failures and
+missing `pts`). Use `--engine auto` or `--engine ffmpeg`, omit `--codec` or
+match the source codec (`h264`, `hevc`, or `prores`), and do not combine it
+with `--quality`, `--keyframes`, `--draft`, `--frame-hashes`, `--transparent`,
+`--proof-bg`, `--video-mbps`, `--max-bytes`, or `--audio-kbps`. The receipt
+adds `"preserve_video": true` after verifying the staged output's codec,
+`codec_tag_string`, present exact `start_pts` 0, nominal rate (`r_frame_rate`),
+rational `time_base`, and duration. Container metadata and chapters are
+still stripped (`-map_metadata -1 -map_chapters -1`), and CFR is checked from
+stream headers plus the whole-millisecond prefix probe rather than scanning
+every packet in advance. See `project schema --section preserve_video`.
+
+## Trim and join movies without re-encoding
+
+To cut or concatenate MP4/MOV movies without creating a project or re-encoding
+pictures or sound, use `bloodshot movie` (also available in the standalone
+`bloodshot` binary):
+
+```sh
+./scripts/bloodshot movie trim take.mp4 --from 60s --to 120s --out part.mp4
+./scripts/bloodshot movie join a.mp4 b.mp4 --out whole.mp4
+```
+
+Both subcommands stream-copy compressed packets through local `ffmpeg` and
+`ffprobe` with `-protocol_whitelist file`, preserve the video track timescale
+(`-video_track_timescale`), color tags (`+write_colr` when any source color tag
+is specified for `.mp4`, or primaries, transfer, or matrix for `.mov`, so
+untagged clips and range-only `.mov` files do not gain a synthetic `colr` atom),
+HEVC `hvc1` tag, and
+quarter-turn rotation (`0`/`90`/`180`/`270`), and verify the staged output
+before publishing atomically under the output directory lock. `trim` also
+preserves container metadata tags (including `creation_time`, `location`, and
+`com.apple.quicktime.*` keys such as `creationdate` and `location.ISO6709`) via
+`-map_metadata 0` and `+use_metadata_tags`, clearing `ftyp`-derived brand tags
+(`major_brand`, `minor_version`, `compatible_brands`) so `.mov`/`.mp4` remuxes
+keep the output container's brands. (`join` reads through FFmpeg's `concat`
+demuxer, which does not propagate per-input container format tags.)
+
+- **Supported inputs:** `.mp4` and `.mov` files with `format.start_time` of `0`,
+  one non-attached-picture video stream (`h264`, `hevc`, or `prores`, `start_pts`
+  `0`, `1/N` `time_base`), at most one audio stream (`aac`, `alac`, or
+  uncompressed `pcm_*`, `start_pts` `0`), and no subtitle, data, or
+  attached-picture streams (so nothing is dropped silently). ProRes and PCM
+  audio require a `.mov` output path. Mirror, scale, shear, and translation
+  display matrices are refused.
+- **`trim`:** `--from` (default `0`) and `--to` (exclusive, default EOF; must be
+  `> --from` and `<=` video duration) accept `0`, `60s`, `1.5s`, `1500ms`,
+  `MM:SS[.frac]`, or `HH:MM:SS[.frac]`. When `--from` is not on a video
+  keyframe, the start moves back to the nearest preceding keyframe and is
+  reported (`start_moved: true` in `--json`). With B-frames, `--to` moves back
+  to the latest closed presentation-order packet boundary at or before `--to`
+  (`end_moved: true`) so no kept frame loses a reference or leaves a PTS gap.
+  Pass `--exact` to refuse instead of moving either boundary. Open-GOP leading
+  frames that present before the start keyframe are refused. Bounded trims cut
+  video and audio with packet-drop bitstream filters (`-bsf:v`/`-bsf:a
+  noise=drop=...`, leaving kept packet bytes untouched) and partition audio
+  packets by `pts + duration`: packets ending at or before the start keyframe
+  that the demuxer retains (initial priming at PTS `0`, or packets ending after
+  the start keyframe's DTS when seeking) are counted as preroll, while packets
+  with `actual_from < pts + duration <= actual_to` (including a packet
+  straddling `actual_from`) are counted as audible. An explicit `--to` applies
+  this audio cutoff even when `--to` equals video EOF, so audio tails extending
+  past the video end (including a trailing AAC packet whose raw `pts + duration`
+  exceeds `--to`) are dropped rather than leaked. Omitting `--to` copies both
+  video and audio through their own EOFs (keeping any trailing audio tail and
+  verifying audio duration against the source audio end). Adjacent trims
+  `[0, T)` and `[T, U)` therefore partition audio packets with no duplicates or
+  loss.
+- **`join`:** takes two or more inputs and refuses before staging—naming the
+  differing field—when video codec, codec tag, profile, level, size, SAR, pixel
+  format, field order, color tags (`color_range`, `color_space`,
+  `color_primaries`, `color_transfer`), rotation, `r_frame_rate`, `time_base`,
+  or extradata hash differ, or when audio presence, codec, tag, profile, sample
+  format, sample rate, channels, channel layout, `time_base`, or extradata hash
+  differ. Each input must start on a video keyframe at PTS `0` with audio and
+  video durations within 50 ms of each other. Before staging, `join` also checks
+  every adjacent audio seam and refuses non-monotonic, overlapping, or `> 50 ms`
+  gap seams (`field: "audio_seam"`) instead of silently truncating or shifting
+  packets (for example, joining two non-adjacent trims whose straddling AAC
+  packets overlap). Because FFmpeg's `concat` demuxer matches streams
+  positionally by index, any input not already in canonical `[0: video, 1:
+  audio]` order (such as an audio-first MP4) is remapped into a staged copy
+  before concatenation; on inputs after the first, fully-discarded negative-PTS
+  audio preroll (`pts + duration <= 0`, such as AAC priming packets) is dropped
+  in the same staged pass (`dropped_audio_preroll_packets` in `--json`).
+- **Optional AAC overlap handling:** `movie join head.mp4 tail.mp4
+  --drop-overlapping-aac --out cut.mp4` permits dropping one incoming AAC
+  packet per overlapping seam if it straddles time zero and the next packet
+  passes the usual seam checks. This discards audible samples and can leave
+  an audible gap. Clean seams keep all audible packets. Non-monotonic starts,
+  residual overlaps and gaps over 50 ms still fail. The receipt reports the
+  affected inputs and planned gaps (`dropped_audio_overlap_packets` and
+  `audio_overlap_drops` with one-based `input` and `gap_s` in JSON). The first
+  retained packet after each drop must match its planned PTS and byte size.
+- **Verification and safe output:** before publishing, the staged file is
+  re-probed for canonical `[0: video, 1: audio]` stream order, matching codec,
+  tag, size, pixel format, color tags, rotation, `time_base`, `start_pts == 0`,
+  keyframe start, exact video packet count and `duration_ts` (plus first-packet
+  size on `trim`), monotonic video/audio DTS, exact audio packet count and
+  preroll/audible split on **both** `trim` and `join` (`audio_packets`,
+  `audio_preroll_packets`, `audio_audible_packets` in `--json`), audio start
+  drift `<= 25 ms`, and audio duration drift `<= 50 ms`. Raw `--out` spellings
+  are validated before path normalization: trailing separators (`out.mp4/`,
+  `out.mp4\` on Windows) and `.` / `..` leaves (`out.mp4/.`, `out.mp4/..`) are
+  always refused, even with `--replace`, preserving any existing file's bytes.
+  Existing files are refused without `--replace`; symlinks (including dangling),
+  non-regular files, and any input file (including hard links) are always
+  refused. Pass `--json` for a single JSON receipt on stdout (and structured
+  JSON errors on stderr).
+- **Resource limits for long recordings:** each stream—and each joined output
+  stream—is capped at `2,000,000` packets (`code: "limit_exceeded"`, roughly
+  9.2 h at 60 fps, 18.5 h at 30 fps, 23.1 h at 24 fps, or 11.8 h of 48 kHz
+  AAC-LC with 1024-sample frames). For `join`, declared `nb_frames` totals for
+  video and compressed audio are preflighted before running `-show_packets`, and
+  actual aggregate video and kept audio packet counts (including PCM, whose
+  container `nb_frames` counts samples rather than packets) are checked before
+  staging or remuxing. Packet-header CSV is streamed line-by-line (never
+  buffered whole) with a `128 MiB` per-stream byte cap, a `4 KiB` per-line cap,
+  and an initial vector reservation capped at `65,536` entries; `ffprobe` is
+  aborted immediately when a limit is hit. Metadata JSON and `ffmpeg`
+  diagnostic capture are capped at `4 MiB`. Timeouts are `60 s` per `ffprobe`
+  call and `10 min` per `ffmpeg` remux (`code: "timeout"`).
 
 ## Character animation
 
@@ -161,9 +453,11 @@ transfer, the separate score compiler directs mass, grip geometry, fatigue and t
 `--engine linear` can read a scene already open in a local external stream-plate daemon session over
 pure-binary `plate.bin-rpc/1` (`BKU1`, opcodes `0x0f` `SessionInfo`, `0x10`
 `RenderFrame`, `0x1a` `RenderSequence`; zero JSON on the wire and zero
-Psychoscript). Use one session for each live `.blend`. For example, after
-opening `shotA.blend` and `shotB.blend` as `shotA` and `shotB`, save this
-`edit.json` beside them:
+Psychoscript). Use one session for each live scene file: `blend` for a Blender
+`.blend` file (enforces the `.blend` suffix), or `source` for any other regular
+file served by a non-Blender `plate.bin-rpc/1` producer (set exactly one of
+`blend` or `source`). For example, after opening `shotA.blend` and `yard.scene`
+as `shotA` and `shotB`, save this `edit.json` beside them:
 
 ```json
 {
@@ -171,7 +465,7 @@ opening `shotA.blend` and `shotB.blend` as `shotA` and `shotB`, save this
   "media": {
     "a": {"type":"stream_plate", "blend":"shotA.blend", "session":"shotA", "scene":"Scene",
           "camera":"Cam_Hero", "passes":["beauty"], "frames":48, "frame_origin":1},
-    "b": {"type":"stream_plate", "blend":"shotB.blend", "session":"shotB", "frames":48}
+    "b": {"type":"stream_plate", "source":"yard.scene", "session":"shotB", "frames":48}
   },
   "clips": [
     {"id":"first", "src":"a", "at":0, "in":0, "duration":48, "track":0},
@@ -191,11 +485,28 @@ opening `shotA.blend` and `shotB.blend` as `shotA` and `shotB`, save this
   trims, reverse, holds and ramps before adding `frame_origin` (default 1).
   Set `frames` to enforce the shot's edit bounds. The default scene is `Scene`.
 * `camera` selects an existing camera object. Optional `engine` (`CYCLES` /
-  `EEVEE`), `device` (`AUTO`, `CPU`, `GPU`, `OPTIX`, `METAL`), `samples`,
+  `EEVEE` for `blend`, defaulting to `CYCLES`; `AUTO` / `CYCLES` / `EEVEE` for
+  `source`, defaulting to `AUTO`, wire tag `2` for "producer-chosen / neither"),
+  `device` (`AUTO`, `CPU`, `GPU`, `OPTIX`, `METAL`), `samples`,
   `percentage`, `file_format` (`OPEN_EXR` / `OPEN_EXR_MULTILAYER`) and
   `film_transparent` override the render. Scene and light edits stay in
-  `ba run *.blood` (inline `lights` overrides were removed). HALF or FLOAT EXR
+  `ba run *.blood` or the external producer (inline `lights` overrides were removed). HALF or FLOAT EXR
   channels decode into associated RGBA16F.
+* `SessionInfo` (`0x8f`) replies may append an optional trailing `opt_str`
+  `producer` label (up to 256 UTF-8 bytes, no ASCII control characters) after
+  `sequence_digest`; older replies without it remain valid. When non-empty,
+  `project render` receipts record it at `stream_sources.<id>.producer`, and
+  full `project inspect` (without `--compact` or `--at`) writes it at
+  `sources.<id>.stream_plate.producer`. Full `project inspect` probes each
+  distinct `session` once with a 1 s timeout, reusing that `SessionInfo`
+  reply (including failures) across sources sharing the session for that
+  `inspect` call only while still verifying session, file and scene identity
+  per source. The `producer` key is omitted when the reply omits it or leaves
+  it empty, or on `inspect` when the session is missing, unreachable, times
+  out, fails, or does not match that source (without failing `inspect`).
+* Live `stream_plate` sources carry picture only (`audio: false`). Put sound on
+  its own audio media entry and track in `edit.json`, aligned to the clip's
+  `at` frame.
 * Multi-layer EXR (`OPEN_EXR_MULTILAYER`) is supported on `SEQ_STREAM` on both
   macOS and Linux: set `layer` (e.g. `"ViewLayer.Depth"`) to select one named
   EXR layer, or `layers` to map pass roles (`shadow_mult`, `indirect_add`,
@@ -211,7 +522,7 @@ Rendered EXRs live in the stream-plate daemon's persistent `ba-frames` store (`u
 and are never deleted by Bloodshot. Freshness uses two tiers: a fast O(1)
 `(pid, producer_generation)` fence (read-only commands never bump it) followed
 by a per-camera `sequence_digest` check when the fence moves, so editing one
-camera leaves sibling cameras in the same `.blend` cached and undoing an edit
+camera leaves sibling cameras in the same scene file cached and undoing an edit
 hits the persistent EXR cache with zero renders. On `project render`, Bloodshot
 preflights the exact needed frames and batches them through `RenderSequence`.
 Replies include `cache_stats`, `stream_renders`, `stream_cached` and `frame_hash`.

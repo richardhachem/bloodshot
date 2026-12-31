@@ -34,7 +34,12 @@
 #include "png_check.h"
 #include "png_exif.h"
 #include "jpeg_check.h"
+#include "gif_check.h"
+#include "tiff_check.h"
 #include "../linux/linear_seq.h"
+#include "../mac/err_shared.h"
+#include "../mac/linear_exr.h"
+#include "../gpu/color_transfer_abi.h"
 
 _Thread_local BsMediaErrorSlot bs_media_error_slot;
 
@@ -52,6 +57,9 @@ static const GUID bs_iid_wic_factory = {
 static const GUID bs_wic_fmt_rgba = {
     0xF5C7AD2Du, 0x6A8Du, 0x43DDu,
     {0xA7, 0xA8, 0xA2, 0x99, 0x35, 0x26, 0x1A, 0xE9}};
+static const GUID bs_wic_fmt_rgba64 = {
+    0x6FDDC324u, 0x4E03u, 0x4BFEu,
+    {0xB1, 0x85, 0x3D, 0x77, 0x76, 0x8D, 0xC9, 0x16}};
 
 static _Thread_local struct {
   uint8_t *data;
@@ -178,8 +186,8 @@ static WICBitmapTransformOptions bs_exif_transform(unsigned turn) {
 }
 
 static uint8_t *bs_wic_pixels(IWICImagingFactory *f, uint8_t *data, size_t size,
-                              unsigned png_turn, uint32_t *out_w,
-                              uint32_t *out_h) {
+                              unsigned png_turn, const GUID *fmt, uint32_t bpp,
+                              uint32_t *out_w, uint32_t *out_h) {
   IWICStream *stream = NULL;
   IWICBitmapDecoder *decoder = NULL;
   IWICBitmapFrameDecode *frame = NULL;
@@ -205,7 +213,7 @@ static uint8_t *bs_wic_pixels(IWICImagingFactory *f, uint8_t *data, size_t size,
   if (FAILED(f->lpVtbl->CreateFormatConverter(f, &conv)) || !conv)
     goto done;
   if (FAILED(conv->lpVtbl->Initialize(conv, (IWICBitmapSource *)frame,
-                                      &bs_wic_fmt_rgba,
+                                      fmt,
                                       WICBitmapDitherTypeNone, NULL, 0.0,
                                       WICBitmapPaletteTypeCustom)))
     goto done;
@@ -219,9 +227,9 @@ static uint8_t *bs_wic_pixels(IWICImagingFactory *f, uint8_t *data, size_t size,
         (uint64_t)w * h > BS_IMAGE_MAX_PIXELS)
       goto done;
   }
-  pixels = malloc(4ull * w * h);
+  pixels = malloc((uint64_t)bpp * w * h);
   if (!pixels) goto done;
-  if (FAILED(src->lpVtbl->CopyPixels(src, NULL, 4u * w, 4u * w * h, pixels))) {
+  if (FAILED(src->lpVtbl->CopyPixels(src, NULL, bpp * w, bpp * w * h, pixels))) {
     free(pixels);
     pixels = NULL;
     goto done;
@@ -265,6 +273,14 @@ uint64_t bloodshot_image_open_slice(const uint8_t *path, uint64_t len,
              !bs_jpeg_valid(file, size, 0x7FFFFFFFu, BS_IMAGE_MAX_PIXELS)) {
     free(file);
     return bs_media_error("invalid, truncated or oversized JPEG");
+  } else if (bs_is_gif(file, size) &&
+             !bs_gif_valid(file, size, 0x7FFFFFFFu, BS_IMAGE_MAX_PIXELS)) {
+    free(file);
+    return bs_media_error("invalid, truncated or oversized GIF");
+  } else if (bs_is_tiff(file, size) &&
+             !bs_tiff_valid(file, size, 0x7FFFFFFFu, BS_IMAGE_MAX_PIXELS)) {
+    free(file);
+    return bs_media_error("invalid, truncated or oversized TIFF");
   }
   IWICImagingFactory *f = bs_wic();
   if (!f) {
@@ -272,10 +288,81 @@ uint64_t bloodshot_image_open_slice(const uint8_t *path, uint64_t len,
     return bs_media_error("cannot start the Windows Imaging Component");
   }
   uint32_t w = 0, h = 0;
-  uint8_t *pixels = bs_wic_pixels(f, file, size, png_turn, &w, &h);
+  uint8_t *pixels = bs_wic_pixels(f, file, size, png_turn, &bs_wic_fmt_rgba, 4u, &w, &h);
   free(file);
   if (!pixels) return bs_media_error("invalid, truncated or oversized image");
   return store(pixels, w, h, meta);
+}
+
+// WIC's IWICFormatConverter does not run IWICColorTransform, so samples are already raw.
+uint64_t bloodshot_image_open_raw_slice(const uint8_t *path, uint64_t len,
+                                        uint64_t *meta, uint64_t cap) {
+  return bloodshot_image_open_slice(path, len, meta, cap);
+}
+
+// Decode a PNG (8- or 16-bit, preserving alpha) or JPEG into associated
+// linear-sRGB RGBA16F with EXIF orientation applied. Caller frees *out_px.
+bool bs_image_decode_linear_rgba16f(const char *path, BsHalf **out_px,
+                                    uint32_t *out_w, uint32_t *out_h,
+                                    char *err, size_t cap) {
+  if (!path || !out_px || !out_w || !out_h) {
+    bs_err_set(err, cap, "invalid image decode arguments");
+    return false;
+  }
+  wchar_t wpath[BS_MEDIA_WIDE_MAX];
+  if (!bs_media_path_wide(path, wpath)) {
+    bs_err_set(err, cap, "invalid UTF-8 image path");
+    return false;
+  }
+  uint8_t *file = NULL;
+  size_t size = 0;
+  if (!bs_read_file(wpath, &file, &size)) {
+    bs_err_set(err, cap, "expected a regular image up to 128 MiB");
+    return false;
+  }
+  float exponent = 0.0f;
+  unsigned png_turn = 0;
+  if (bs_is_png(file, size)) {
+    png_turn = bs_png_orientation(file, size);
+    if (!png_turn || png_turn > 8 ||
+        !bs_png_valid(file, size, 16384u, BS_IMAGE_MAX_PIXELS)) {
+      free(file);
+      bs_err_set(err, cap, "invalid, truncated or oversized PNG");
+      return false;
+    }
+    exponent = bs_png_inverse_gamma(file, size);
+  } else if (!bs_is_jpeg(file, size) ||
+             !bs_jpeg_valid(file, size, 16384u, BS_IMAGE_MAX_PIXELS)) {
+    free(file);
+    bs_err_set(err, cap, "invalid, truncated or unsupported PNG or JPEG frame");
+    return false;
+  }
+  IWICImagingFactory *f = bs_wic();
+  uint32_t w = 0, h = 0;
+  uint8_t *raw = f ? bs_wic_pixels(f, file, size, png_turn, &bs_wic_fmt_rgba64, 8u, &w, &h) : NULL;
+  free(file);
+  if (!raw) {
+    bs_err_set(err, cap, f ? "invalid, truncated or oversized PNG or JPEG"
+                           : "cannot start the Windows Imaging Component");
+    return false;
+  }
+  const size_t n = (size_t)w * h;
+  BsHalf *out = malloc(n * 4u * sizeof(BsHalf));
+  if (!out) { free(raw); bs_err_set(err, cap, "out of memory"); return false; }
+  const uint16_t *src = (const uint16_t *)raw;
+  for (size_t i = 0; i < n; i++) {
+    const float a = (float)src[i * 4u + 3u] * (1.0f / 65535.0f);
+    for (unsigned c = 0; c < 3; c++) {
+      const float v = (float)src[i * 4u + c] / 65535.0f;
+      out[i * 4u + c] = bs_half_from_float((exponent ? powf(v, exponent) : bs_srgb_to_lin(v)) * a);
+    }
+    out[i * 4u + 3u] = bs_half_from_float(a);
+  }
+  free(raw);
+  *out_px = out;
+  *out_w = w;
+  *out_h = h;
+  return true;
 }
 
 // ── SF Symbol stand-ins from the native icon fonts ────────────────────────────────────────

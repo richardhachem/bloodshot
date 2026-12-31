@@ -19,6 +19,13 @@ if [[ $WINDOWS == 1 ]]; then
   BLOODSHOT_NATIVE_ROOT="${BLOODSHOT_NATIVE_ROOT:-$(cygpath -w "$ROOT" 2>/dev/null || printf '%s' "$ROOT")}"
   export BLOODSHOT_NATIVE_ROOT
 fi
+if [[ -z "${BLOODSHOT_WRAPPER:-}" ]]; then
+  if [[ $WINDOWS == 1 ]]; then
+    export BLOODSHOT_WRAPPER="${BLOODSHOT_NATIVE_ROOT}\\scripts\\bloodshot"
+  else
+    export BLOODSHOT_WRAPPER="$ROOT/scripts/bloodshot"
+  fi
+fi
 
 # The Windows toolchain lives under target/win: windows-setup.ps1 writes include/, lib/,
 # bin/ (ffmpeg, ffprobe, wgpu, the compiler) and env.sh there. Caller-set BLOOD_BIN and
@@ -314,6 +321,123 @@ list_examples() {
   fi
 }
 
+_bs_resolve_cc_cmd() {
+  local raw="$1"; cc_cmd=()
+  [[ -n "$raw" ]] || return 1
+  if [[ -x "$raw" && ! -d "$raw" ]] || command -v "$raw" >/dev/null 2>&1; then cc_cmd=("$raw"); return 0; fi
+  read -r -a cc_cmd <<< "$raw"
+  (( ${#cc_cmd[@]} > 0 )) && command -v "${cc_cmd[0]}" >/dev/null 2>&1
+}
+
+# Probe the exact headers gating UI_LINUX_HAS_SHELL and UI_LINUX_HAS_WAYLAND_PROTO
+# in pkg/ui/linux/ui_linux.h (which uses __has_include directly, not pkg-config).
+# Without them, pkg/ui/linux/shell_linux.c silently compiles a fail-closed stub
+# that breaks even headless renders, and Blood caches that C object across installs.
+# Prints one "<header>:<debian-pkg>" line per missing header.
+linux_missing_ui_headers() {
+  local cc_bin="${BLOOD_CC:-${CC:-clang}}"
+  [[ $# -gt 0 ]] && cc_bin="$1"
+  local specs=(
+    "wayland-client.h:libwayland-dev" "wayland-util.h:libwayland-dev" "xcb/xcb.h:libxcb1-dev"
+    "xkbcommon/xkbcommon.h:libxkbcommon-dev" "xkbcommon/xkbcommon-keysyms.h:libxkbcommon-dev"
+  )
+  local probe="" spec hdr out="" rc=0 cc_cmd=()
+  if ! _bs_resolve_cc_cmd "$cc_bin"; then
+    for spec in "${specs[@]}"; do
+      hdr="${spec%%:*}"
+      [[ -f "/usr/include/$hdr" || -f "/usr/local/include/$hdr" ]] || printf '%s\n' "$spec"
+    done
+    return 0
+  fi
+  # Match Blood 0.0.23's CC_SCRUBBED_ENV so headers visible only through ambient
+  # include-path variables do not pass the probe and then compile as a stub.
+  local -a scrub_env=(
+    env -u CPATH -u C_INCLUDE_PATH -u CPLUS_INCLUDE_PATH
+    -u OBJC_INCLUDE_PATH -u OBJCPLUS_INCLUDE_PATH -u CCC_OVERRIDE_OPTIONS
+  )
+  for spec in "${specs[@]}"; do
+    hdr="${spec%%:*}"
+    probe+="#if !defined(__has_include) || !__has_include(<$hdr>)"$'\n'"#error BS_MISSING:$hdr"$'\n'"#endif"$'\n'
+  done
+  out="$(printf '%s' "$probe" | "${scrub_env[@]}" "${cc_cmd[@]}" -E -x c - 2>&1 >/dev/null)" || rc=$?
+  (( rc == 0 )) && return 0
+  for spec in "${specs[@]}"; do
+    hdr="${spec%%:*}"
+    if [[ "$out" == *"BS_MISSING:"* ]]; then
+      [[ "$out" == *"BS_MISSING:$hdr"* ]] && printf '%s\n' "$spec"
+    else
+      printf '#include <%s>\n' "$hdr" | "${scrub_env[@]}" "${cc_cmd[@]}" -E -x c - >/dev/null 2>&1 || printf '%s\n' "$spec"
+    fi
+  done
+  return 0
+}
+
+_BS_LINUX_UI_STUB_MARKER='ui linux: built without Wayland/XCB/xkbcommon headers'
+
+_bs_linux_ui_recovery_hint() {
+  local rebuild_cmd="${1:-./scripts/bloodshot build <example>}"
+  if [[ -n "${BLOOD_DB:-}" ]]; then
+    printf 'BLOOD_DB is set (%s) and overrides BLOOD_CACHE_DIR; unset BLOOD_DB and rebuild with a fresh 0700 BLOOD_CACHE_DIR outside the checkout (or point BLOOD_DB at a fresh store directory):\n' "$BLOOD_DB" >&2
+    printf '  cache="$(mktemp -d "${TMPDIR:-/tmp}/bloodshot-cache.XXXXXX")"\n' >&2
+    printf '  env -u BLOOD_DB BLOOD_CACHE_DIR="$cache" %s\n' "$rebuild_cmd" >&2
+  else
+    printf 'Rebuild with a fresh 0700 BLOOD_CACHE_DIR outside the checkout (and reuse it for subsequent builds):\n' >&2
+    printf '  cache="$(mktemp -d "${TMPDIR:-/tmp}/bloodshot-cache.XXXXXX")"\n' >&2
+    printf '  BLOOD_CACHE_DIR="$cache" %s\n' "$rebuild_cmd" >&2
+  fi
+}
+
+_bs_linux_ui_headers_hint() {
+  printf 'Debian/Ubuntu: sudo apt-get install -y %s\n' "$*" >&2
+  printf 'If you already built without these headers, Blood may reuse the cached stub after installing them.\n' >&2
+  _bs_linux_ui_recovery_hint
+}
+
+require_linux_ui_headers() {
+  [[ $OSTYPE == linux* && -f "$ROOT/pkg/ui/linux/ui_linux.h" ]] || return 0
+  local cc_bin="${BLOOD_CC:-${CC:-clang}}" cc_cmd=() missing=() pkgs=() spec hdr pkg
+  if ! _bs_resolve_cc_cmd "$cc_bin"; then
+    printf 'bloodshot: C compiler not found (%s); install clang or set BLOOD_CC\n' "$cc_bin" >&2
+    return 1
+  fi
+  while IFS= read -r spec; do
+    [[ -n "$spec" ]] || continue
+    hdr="${spec%%:*}"; pkg="${spec#*:}"
+    missing+=("$hdr ($pkg)")
+    [[ " ${pkgs[*]:-} " == *" $pkg "* ]] || pkgs+=("$pkg")
+  done < <(linux_missing_ui_headers "$cc_bin")
+  (( ${#missing[@]} == 0 )) && return 0
+  printf 'bloodshot: missing Linux UI headers required by pkg/ui/linux (even for headless renders):\n' >&2
+  for spec in "${missing[@]}"; do printf '  - %s\n' "$spec" >&2; done
+  printf 'Without them, pkg/ui silently compiles and caches a stub that fails at runtime.\n' >&2
+  _bs_linux_ui_headers_hint "${pkgs[@]}"
+  return 1
+}
+
+# Refuse to publish a freshly built Linux binary that linked the headerless
+# pkg/ui/linux stub (for example from a stale compiler cache or mismatched BLOOD_CC).
+# Fails closed if the binary cannot be read or scanned.
+reject_linux_ui_stub_bin() {
+  [[ $OSTYPE == linux* && -f "$ROOT/pkg/ui/linux/ui_linux.h" ]] || return 0
+  local bin="$1" name="$2" rebuild_cmd="${3:-./scripts/bloodshot build $2}" rc=0
+  if [[ ! -f "$bin" || ! -r "$bin" ]]; then
+    printf 'bloodshot: cannot inspect built binary %s for the pkg/ui/linux stub\n' "$bin" >&2
+    return 1
+  fi
+  LC_ALL=C grep -aFq -- "$_BS_LINUX_UI_STUB_MARKER" "$bin" || rc=$?
+  if (( rc == 1 )); then
+    return 0
+  fi
+  if (( rc != 0 )); then
+    printf 'bloodshot: failed to inspect %s for the pkg/ui/linux stub (grep exit %d)\n' "$name" "$rc" >&2
+    return 1
+  fi
+  printf 'bloodshot: %s linked the headerless pkg/ui/linux stub even though the required headers are present.\n' "$name" >&2
+  printf 'Verify BLOOD_CC matches the compiler used by blood (CPATH and C_INCLUDE_PATH are ignored by blood build).\n' >&2
+  _bs_linux_ui_recovery_hint "$rebuild_cmd"
+  return 1
+}
+
 # Verify required Linux build compiler, headers, and wgpu-native library matching
 # src/package.blood's linux Link block and src/linux/ includes. Prints every
 # missing dependency in one pass and returns 1 when any are absent.
@@ -389,6 +513,14 @@ check_linux_build_deps() {
     _bs_has_header "$header" || missing+=("wgpu-native header ($header)")
   done
 
+  local ui_pkgs=() pkg
+  while IFS= read -r spec; do
+    [[ -n "$spec" ]] || continue
+    header="${spec%%:*}"; pkg="${spec#*:}"
+    missing+=("$pkg ($header)")
+    [[ " ${ui_pkgs[*]:-} " == *" $pkg "* ]] || ui_pkgs+=("$pkg")
+  done < <(linux_missing_ui_headers "$cc_bin")
+
   lib_dirs=("$wgpu_home/lib" /usr/local/lib /usr/lib /usr/lib64 /usr/lib/x86_64-linux-gnu /usr/lib/aarch64-linux-gnu)
   if [[ -n "${LIBRARY_PATH:-}" ]]; then
     IFS=':' read -r -a parts <<< "$LIBRARY_PATH"
@@ -409,6 +541,7 @@ check_linux_build_deps() {
     printf 'bloodshot setup: NOT ready — missing %d required Linux build %s:\n' \
       "${#missing[@]}" "$( (( ${#missing[@]} == 1 )) && echo dependency || echo dependencies )" >&2
     for d in "${missing[@]}"; do printf '  - %s\n' "$d" >&2; done
+    (( ${#ui_pkgs[@]} > 0 )) && _bs_linux_ui_headers_hint "${ui_pkgs[@]}"
     printf 'See docs/setup.md#linux-headless for install instructions.\n' >&2
     return 1
   fi

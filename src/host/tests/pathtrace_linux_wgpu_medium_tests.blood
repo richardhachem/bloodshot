@@ -233,8 +233,9 @@ test "bloodshot.gpu: wgpu Medium3D matches Linux CPU" {
         let _ = try { std.sys.Fs.remove_tree(dir)?; true } catch { std.sys.IoError { .. } => false }
         std.sys.Fs.make_dir_all(dir)?
         defer { let _ = try { std.sys.Fs.remove_tree(dir)?; true } catch { std.sys.IoError { .. } => false } }
-        let _ = spawn_wgpu_parity_child("med", "cpu", dir)?
-        let wgpu_err = spawn_wgpu_parity_child("med", "wgpu", dir)?
+        let exe = std.sys.Process.self_path()?
+        let _ = spawn_wgpu_parity_child(exe, "med", "cpu", dir)?
+        let wgpu_err = spawn_wgpu_parity_child(exe, "med", "wgpu", dir)?
         assert !wgpu_err.contains("trace: CPU")
         assert !wgpu_err.contains("unsupported on wgpu")
         let cases = [
@@ -247,7 +248,7 @@ test "bloodshot.gpu: wgpu Medium3D matches Linux CPU" {
         for name in cases {
             let v = parse_case_variant(wgpu_err, name)
             assert v is .Some(_)
-            std.sys.Stdio.eprintln("VARIANT ${name}=${v ?? 0u64}")
+            std.sys.Stdio.eprintln("VARIANT ${name}=${v ?? 0u32}")
             // med_shadow_key hashes raw f32 bits of the shadow-ray origin, so a
             // 1-ULP difference in a surface hit or log() can decorrelate a single
             // stochastic ratio-tracking sample while preserving the unbiased mean.
@@ -257,9 +258,9 @@ test "bloodshot.gpu: wgpu Medium3D matches Linux CPU" {
         let het0 = std.sys.Fs.read("${dir}/wgpu_med_hetero_f16.bin")?
         let het1 = std.sys.Fs.read("${dir}/wgpu_med_hetero_f16_repeat.bin")?
         assert std.bytes.eq(het0.view_of(), het1.view_of())
-        // VolumeOn = 4194304 (1 << 22).
-        assert ((parse_case_variant(wgpu_err, "med_control") ?? 4194304u64) & 4194304u64) == 0u64
-        assert ((parse_case_variant(wgpu_err, "med_absorb_u8") ?? 0u64) & 4194304u64) != 0u64
+        // VolumeOn = 67108864 (1 << 26).
+        assert ((parse_case_variant(wgpu_err, "med_control") ?? 67108864u32) & 67108864u32) == 0u32
+        assert ((parse_case_variant(wgpu_err, "med_absorb_u8") ?? 0u32) & 67108864u32) != 0u32
         // Verify touching ior=1 shadow attenuation matches Beer-Lambert in both orders.
         let want_g = std.f32.exp(-(0.8 * 1.0 + 1.4 * 1.0))
         let want_b = std.f32.exp(-(0.6 * 2.0))

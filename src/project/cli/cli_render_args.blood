@@ -18,6 +18,7 @@ pub struct ProjCrArgs {
     pub no_audio: bool
     pub draft: bool
     pub frame_hashes: bool
+    pub preserve_video: bool
     pub keyframes: Option<i64>
     pub video_mbps: Option<str>
     pub max_bytes: Option<i64>
@@ -47,25 +48,14 @@ priv fn proj_cr_parse_proof_color(text: str) -> Option<i64> {
     if text.len() != 7 || text.byte(0) != '#' { return .None }
     let v: i64 = 0
     for i in 1..7u64 {
-        let b = text.byte(i)
-        let d: i64 = 0
-        if b >= '0' && b <= '9' { d = (b - '0').to_i64() }
-        else if b >= 'a' && b <= 'f' { d = (b - 'a').to_i64() + 10 }
-        else if b >= 'A' && b <= 'F' { d = (b - 'A').to_i64() + 10 }
-        else { return .None }
-        v = v * 16 + d
+        let .Some(d) = std.enc.hex_nibble(text.byte(i)) else { return .None }
+        v = v * 16 + d.to_i64()
     }
     .Some(v)
 }
 
 priv fn proj_cr_hex6(v: i64) -> str {
-    let digits = "0123456789ABCDEF"
-    let out = std.bytes.Bytes.with_capacity(7)
-    out.push_byte('#')
-    let u = v.to_u32()
-    let shifts: [u32; 6] = [20u32, 16u32, 12u32, 8u32, 4u32, 0u32]
-    for i in 0..6u64 { out.push_byte(digits.byte(((u >> shifts[i]) & 0xFu32).to_u64())) }
-    out.to_str() ?? "#000000"
+    "#${std.text.fmt_hex_u64_upper((v.to_u32() & 0xFF_FFFFu32).to_u64(), 6)}"
 }
 
 /// `preview.signatures`: stat identity plus size and nanosecond mtimes.
@@ -147,6 +137,7 @@ priv fn proj_cr_check_artwork(doc: PJson, path: str, plan: PJson, staged: Option
     let base = proj_sv_parent(path)
     let val = proj_validate_doc(pjson_clone(edited), base, false)?
     proj_typo_validate_layout(pjson_clone(edited), val.media.view_of(), val.children.view_of())?
+    hdr_1132_check_window(edited, val.media.view_of(), val.children.view_of(), 0, proj_extent(edited))?
     let preflight = proj_metal_preflight_pins(pjson_clone(edited), val.media.view_of(),
         val.children.view_of(), val.pins, false)?
     pjson_with_field(plan, "preflight", move preflight)
@@ -224,7 +215,8 @@ priv fn proj_cr_clip_composites(clip: PJson, media: [ProjMediaMetadata], rate: R
     let item = proj_media_clone(media[mi])
     if item.is_generator || pjson_has(item.json, "generator") || item.is_comp
         || pjson_has(item.json, "comp") || pjson_has(item.json, "take") || item.still
-        || pjson_truthy(pjson_get(item.json, "still") ?? PJson.Null) {
+        || pjson_truthy(pjson_get(item.json, "still") ?? PJson.Null)
+        || media_is_image_sequence(item.json) {
         return true
     }
     let alpha = pjson_truthy(pjson_get(item.json, "alpha_capable") ?? PJson.Null)
@@ -248,7 +240,7 @@ priv fn clip_is_translucent(clip: PJson, media: [ProjMediaMetadata]) -> bool {
 priv fn media_is_native_video(item: ProjMediaMetadata) -> bool {
     if !item.video || item.still || item.is_generator || item.is_comp
         || pjson_has(item.json, "take") || pjson_has(item.json, "stream_plate")
-        || pjson_truthy(pjson_get(item.json, "exr_sequence") ?? PJson.Null) {
+        || media_is_frame_sequence(item.json) {
         return true
     }
     if item.format_name.len() > 0 {
@@ -359,6 +351,7 @@ priv fn proj_cr_parse_args(args: [str]) -> ProjCrArgs fails { ProjError } {
     let no_audio = false
     let draft = false
     let frame_hashes = false
+    let preserve_video = false
     let keyframes: Option<i64> = .None
     let video_mbps: Option<str> = .None
     let max_bytes: Option<i64> = .None
@@ -413,6 +406,7 @@ priv fn proj_cr_parse_args(args: [str]) -> ProjCrArgs fails { ProjError } {
         else if a == "--no-audio" { if verb != "render" { fail project_usage("unrecognized argument: $a") }; no_audio = true }
         else if a == "--draft" { if verb != "render" { fail project_usage("unrecognized argument: $a") }; draft = true }
         else if a == "--frame-hashes" { if verb != "render" { fail project_usage("unrecognized argument: $a") }; frame_hashes = true }
+        else if a == "--preserve-video" { if verb != "render" { fail project_usage("unrecognized argument: $a") }; preserve_video = true }
         else if a == "--keyframes" || a.starts_with("--keyframes=") {
             if verb != "render" { fail project_usage("unrecognized argument: $a") }
             let raw = proj_take_flag_val(args, mut i, "--keyframes")?
@@ -453,7 +447,33 @@ priv fn proj_cr_parse_args(args: [str]) -> ProjCrArgs fails { ProjError } {
         engine: engine.clone(), progress: progress, quality: quality, transparent: transparent,
         proof_bg: proof_bg, hash: hash, replace: replace, start: start.clone(),
         end_arg: end_arg, no_audio: no_audio, draft: draft, frame_hashes: frame_hashes,
-        keyframes: keyframes, video_mbps: video_mbps, max_bytes: max_bytes,
-        audio_kbps: audio_kbps, codec: codec,
+        preserve_video: preserve_video, keyframes: keyframes, video_mbps: video_mbps,
+        max_bytes: max_bytes, audio_kbps: audio_kbps, codec: codec,
+    }
+}
+
+/// Rejects `project render` CLI flags that require re-encoding or compositing when
+/// `--preserve-video` is requested.
+priv fn check_preserve_video_flags(a: ProjCrArgs) fails { ProjError } {
+    proj_require(a.engine == "auto" || a.engine == "ffmpeg", "preserve-video",
+        "--preserve-video requires --engine auto or --engine ffmpeg")?
+    proj_require(!a.draft, "preserve-video",
+        "--preserve-video cannot be combined with --draft")?
+    proj_require(!a.frame_hashes, "preserve-video",
+        "--preserve-video cannot be combined with --frame-hashes")?
+    proj_require(!a.transparent, "preserve-video",
+        "--preserve-video cannot be combined with --transparent")?
+    proj_require(a.proof_bg.is_none(), "preserve-video",
+        "--preserve-video cannot be combined with --proof-bg")?
+    proj_require(a.quality.is_none(), "preserve-video",
+        "--preserve-video cannot be combined with --quality")?
+    proj_require(a.keyframes.is_none(), "preserve-video",
+        "--preserve-video cannot be combined with --keyframes")?
+    proj_require(a.video_mbps.is_none() && a.max_bytes.is_none() && a.audio_kbps.is_none(),
+        "preserve-video",
+        "--preserve-video cannot be combined with --video-mbps, --max-bytes or --audio-kbps")?
+    if a.codec is .Some(cg) {
+        proj_require(cg == "h264" || cg == "hevc" || cg == "prores", "preserve-video",
+            "--preserve-video does not re-encode; omit --codec or match the source codec (h264, hevc or prores)")?
     }
 }

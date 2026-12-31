@@ -5,6 +5,10 @@
 #import "media_shared.h"
 #include "../gpu/pathtrace_map_abi.h"
 #include <dispatch/dispatch.h>
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
+#include <stdatomic.h>
 
 #pragma GCC visibility push(hidden)
 
@@ -29,6 +33,7 @@ static const size_t kMaxPendingBytes = 128u << 20;
 static const size_t kMaxDecodeBatchBytes = 256u << 20;
 enum { kMaxDecodeBatch = 16 };
 static NSData *source;
+static id<MTLBuffer> sourceBuf;
 static uint64_t mapsGen;
 static uint32_t offsets[BS_MAP_MAX_COUNT], count;
 static id<MTLArgumentEncoder> layout;
@@ -188,10 +193,100 @@ static bool setup(char *err,size_t cap) {
     return true;
 }
 
+static bool map_bytes_equal(const void *a, const void *b, size_t len) {
+    const size_t kMinPar = 16u << 20;
+    if (len < kMinPar) return memcmp(a, b, len) == 0;
+    const size_t chunks = 16u;
+    const uint8_t *pa = (const uint8_t *)a, *pb = (const uint8_t *)b;
+    __block atomic_bool diff = false;
+    dispatch_apply(chunks, DISPATCH_APPLY_AUTO, ^(size_t c) {
+        if (atomic_load_explicit(&diff, memory_order_relaxed)) return;
+        const size_t o0 = (len * c) / chunks;
+        const size_t o1 = (len * (c + 1u)) / chunks;
+        if (memcmp(pa + o0, pb + o0, o1 - o0) != 0)
+            atomic_store_explicit(&diff, true, memory_order_relaxed);
+    });
+    return !atomic_load_explicit(&diff, memory_order_relaxed);
+}
+
+// Returns 0 when all packed RGBA16F halves are finite and >= 0 (-0.0 allowed),
+// 1 if the first invalid half is non-finite, or 2 if it is negative.
+static int map_scan_f16_scalar(const uint32_t *src, size_t words, uint8_t *outNz) {
+    uint8_t mask = 0u;
+    for (size_t k = 0; k < words; ++k) {
+        const uint32_t word = src[k];
+        const unsigned base = (unsigned)((k & 1u) << 1);
+        for (int lane = 0; lane < 2; ++lane) {
+            const uint32_t hb = (word >> (lane * 16)) & 0xffffu;
+            if ((hb & 0x7c00u) == 0x7c00u) return 1;
+            if ((hb & 0x8000u) && (hb & 0x7fffu)) return 2;
+            if (hb & 0x7fffu) mask |= (uint8_t)(1u << (base + (unsigned)lane));
+        }
+    }
+    if (outNz) *outNz = mask;
+    return 0;
+}
+
+// k0 must be even so uint16 lanes stay aligned to RGBA channels.
+static int map_scan_f16_chunk(const uint32_t *src, size_t k0, size_t k1, uint8_t *outNz) {
+#if defined(__ARM_NEON)
+    static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "RGBA16F lane order assumes little-endian");
+    const uint16x8_t mAbs = vdupq_n_u16(0x7fffu);
+    const uint16x8_t mInf = vdupq_n_u16(0x7c00u);
+    const uint16x8_t mNeg0 = vdupq_n_u16(0x8000u);
+    uint16x8_t bad = vdupq_n_u16(0), nz = vdupq_n_u16(0);
+    size_t k = k0;
+    for (; k + 16u <= k1; k += 16u) {
+        const uint16_t *p = (const uint16_t *)(src + k);
+        for (unsigned j = 0; j < 4u; ++j) {
+            const uint16x8_t v = vld1q_u16(p + j * 8u);
+            const uint16x8_t a = vandq_u16(v, mAbs);
+            bad = vorrq_u16(bad, vorrq_u16(vcgeq_u16(a, mInf), vcgtq_u16(v, mNeg0)));
+            nz = vorrq_u16(nz, a);
+        }
+    }
+    if (vmaxvq_u16(bad) != 0u) return map_scan_f16_scalar(src + k0, k1 - k0, outNz);
+    const uint16x4_t lo = vorr_u16(vget_low_u16(nz), vget_high_u16(nz));
+    uint8_t mask = (uint8_t)((vget_lane_u16(lo, 0) ? 1u : 0u) | (vget_lane_u16(lo, 1) ? 2u : 0u) |
+                             (vget_lane_u16(lo, 2) ? 4u : 0u) | (vget_lane_u16(lo, 3) ? 8u : 0u));
+    if (k < k1) {
+        uint8_t tail = 0u;
+        const int rc = map_scan_f16_scalar(src + k, k1 - k, &tail);
+        if (rc) return rc;
+        mask |= tail;
+    }
+    if (outNz) *outNz = mask;
+    return 0;
+#else
+    return map_scan_f16_scalar(src + k0, k1 - k0, outNz);
+#endif
+}
+
+static int map_scan_f16(const uint32_t *src, size_t words, uint8_t *outNz) {
+    const size_t kMinParWords = (2u * 1024u * 1024u) / sizeof(uint32_t);
+    if (words < kMinParWords) return map_scan_f16_chunk(src, 0, words, outNz);
+    const size_t chunks = MIN((size_t)32u, (words + kMinParWords - 1u) / kMinParWords);
+    int rcs[32] = {};
+    uint8_t nzs[32] = {};
+    int *rcPtr = rcs;
+    uint8_t *nzPtr = nzs;
+    dispatch_apply(chunks, DISPATCH_APPLY_AUTO, ^(size_t c) {
+        const size_t k0 = ((words * c) / chunks) & ~(size_t)1u;
+        const size_t k1 = (c + 1u == chunks) ? words : (((words * (c + 1u)) / chunks) & ~(size_t)1u);
+        rcPtr[c] = map_scan_f16_chunk(src, k0, k1, &nzPtr[c]);
+    });
+    uint8_t mask = 0u;
+    for (size_t c = 0; c < chunks; ++c) {
+        if (rcs[c]) return rcs[c];
+        mask |= nzs[c];
+    }
+    if (outNz) *outNz = mask;
+    return 0;
+}
 bool bs_maps_prepare(const uint32_t *p,uint64_t n,char *err,size_t cap) {
     if (n>UINT32_MAX || (n && !p)) return fail(err,cap,"invalid Scene3D image bank");
     bs_maps_discard();
-    if (source && source.length==4*n && (!n || !memcmp(source.bytes,p,4*n))) return true;
+    if (source && source.length==4*n && (!n || map_bytes_equal(source.bytes,p,(size_t)(4*n)))) return true;
     uint32_t starts[BS_MAP_MAX_COUNT], used=0;
     for (uint64_t i=0;i<n;) {
         if (used==BS_MAP_MAX_COUNT || n-i<2 || !p[i+1])
@@ -238,7 +333,13 @@ bool bs_maps_prepare(const uint32_t *p,uint64_t n,char *err,size_t cap) {
         i+=2+words;
     }
     if (!setup(err,cap)) return false;
-    NSData *bytes=[NSData dataWithBytes:p length:n*4];
+    const size_t byteLen=(size_t)(n*4);
+    id<MTLDevice> dev=bs_metal_device();
+    id<MTLBuffer> buf=(byteLen>0 && byteLen<=dev.maxBufferLength)
+        ? [dev newBufferWithBytes:p length:byteLen options:MTLResourceStorageModeShared] : nil;
+    NSData *bytes=buf
+        ? [NSData dataWithBytesNoCopy:buf.contents length:byteLen freeWhenDone:NO]
+        : [NSData dataWithBytes:p length:byteLen];
     if (!bytes) return fail(err,cap,"Scene3D image bank allocation failed");
     bs_history_forget();
     for (uint32_t j=0;j<2*count;++j) {
@@ -258,6 +359,7 @@ bool bs_maps_prepare(const uint32_t *p,uint64_t n,char *err,size_t cap) {
     memcpy(offsets,starts,used*sizeof(uint32_t));
     count=used;
     source=bytes;
+    sourceBuf=buf;
     ++mapsGen;
     return true;
 }
@@ -280,8 +382,19 @@ bool bs_map_key(const uint32_t *record,uint64_t *outGen,uint32_t *outOffset) {
     return true;
 }
 
+// Reuse the shared map-bank MTLBuffer directly when the record payload meets
+// Metal's per-pixel sourceOffset alignment; otherwise allocate a staging copy.
+static id<MTLBuffer> map_staging_for(const uint32_t *payload,size_t bytes,size_t bpp,size_t *outOff) {
+    if (sourceBuf && source) {
+        const size_t off=(size_t)((uintptr_t)payload-(uintptr_t)source.bytes);
+        if ((off%bpp)==0u) { *outOff=off; return sourceBuf; }
+    }
+    *outOff=0;
+    return [bs_metal_device() newBufferWithBytes:payload length:bytes options:MTLResourceStorageModeShared];
+}
+
 static bool stage_texture(uint32_t slot,MTLTextureDescriptor *d,id<MTLBuffer> staging,
-                          size_t bpr,size_t bytes,size_t w,size_t h,size_t charge,
+                          size_t srcOff,size_t bpr,size_t bytes,size_t w,size_t h,size_t charge,
                           char *err,size_t cap) {
     d.usage=MTLTextureUsageShaderRead;
     d.storageMode=MTLStorageModePrivate;
@@ -292,7 +405,7 @@ static bool stage_texture(uint32_t slot,MTLTextureDescriptor *d,id<MTLBuffer> st
         pendingBlit=bs_metal_blit(pendingCb,"Scene3D image mip chain",err,cap);
         if (!pendingBlit) { pendingCb=nil; return false; }
     }
-    [pendingBlit copyFromBuffer:staging sourceOffset:0 sourceBytesPerRow:bpr
+    [pendingBlit copyFromBuffer:staging sourceOffset:srcOff sourceBytesPerRow:bpr
      sourceBytesPerImage:bytes sourceSize:MTLSizeMake(w,h,1)
                toTexture:image destinationSlice:0 destinationLevel:0
        destinationOrigin:MTLOriginMake(0,0,0)];
@@ -360,7 +473,7 @@ bool bs_maps_flush(char *err, size_t cap) {
                 const MTLPixelFormat fmt = role ? MTLPixelFormatRGBA8Unorm_sRGB : MTLPixelFormatRGBA8Unorm;
                 MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt
                                                                                              width:w height:h mipmapped:YES];
-                ok = stage_texture(2u * id0 + role, d, staging, bpr, bytes, w, h, charge, err, cap);
+                ok = stage_texture(2u * id0 + role, d, staging, 0, bpr, bytes, w, h, charge, err, cap);
                 charge = 0;
             }
         }
@@ -405,15 +518,9 @@ static bool upload(float binding,bool colour,char *err,size_t cap) {
             pendingSlots[pendingCount++]=slot;
             return true;
         }
-        const size_t words=2*w*h;
-        for (size_t k=0;k<words;++k) {
-            const uint32_t word=record[2+k];
-            for (int lane=0;lane<2;++lane) {
-                const uint32_t half_bits=(word>>(lane*16))&0xffffu;
-                if ((half_bits&0x7c00u)==0x7c00u) return fail(err,cap,"invalid Scene3D RGBA16F non-finite texel");
-                if ((half_bits&0x8000u) && (half_bits&0x7fffu)) return fail(err,cap,"invalid Scene3D RGBA16F negative texel");
-            }
-        }
+        const int rc=map_scan_f16(record+2,2*w*h,NULL);
+        if (rc==1) return fail(err,cap,"invalid Scene3D RGBA16F non-finite texel");
+        if (rc==2) return fail(err,cap,"invalid Scene3D RGBA16F negative texel");
     }
     if (!w) {
         const uint32_t id0=index-1u;
@@ -433,13 +540,17 @@ static bool upload(float binding,bool colour,char *err,size_t cap) {
                                                       MTLTextureSwizzleOne,MTLTextureSwizzleOne);
     else if (r16) d.swizzle=MTLTextureSwizzleChannelsMake(MTLTextureSwizzleRed,MTLTextureSwizzleRed,
                                                          MTLTextureSwizzleRed,MTLTextureSwizzleOne);
-    const size_t bpr=(wide ? 8u : r16 ? 2u : 4u)*w;
+    const size_t bpp=wide ? 8u : r16 ? 2u : 4u;
+    const size_t bpr=bpp*w;
     const size_t bytes=bpr*h;
-    if (pendingBytes > 0 && bytes > kMaxPendingBytes - MIN(pendingBytes, kMaxPendingBytes)) {
+    const bool direct=sourceBuf && source && (((size_t)((uintptr_t)(record+2)-(uintptr_t)source.bytes)%bpp)==0u);
+    if (!direct && pendingBytes > 0 && bytes > kMaxPendingBytes - MIN(pendingBytes, kMaxPendingBytes)) {
         if (!flush_staged(err,cap)) return false;
     }
-    id<MTLBuffer> staging=[bs_metal_device() newBufferWithBytes:record+2 length:bytes options:MTLResourceStorageModeShared];
-    return stage_texture(slot,d,staging,bpr,bytes,w,h,bytes,err,cap);
+    size_t srcOff=0;
+    id<MTLBuffer> staging=map_staging_for(record+2,bytes,bpp,&srcOff);
+    const size_t charge=(staging==sourceBuf) ? 0u : bytes;
+    return stage_texture(slot,d,staging,srcOff,bpr,bytes,w,h,charge,err,cap);
 }
 
 bool bs_maps_material(const BsObject *o,char *err,size_t cap) {
@@ -472,123 +583,7 @@ bool bs_maps_mat_ext(const BsMatExt *ext,char *err,size_t cap) {
     return true;
 }
 
-void bs_maps_begin_volumes(void) { ++volFrame; }
-
-static uint32_t reusable_volume_slot(void) {
-    if (volCount<BS_VOL3D_MAX_COUNT) return volCount;
-    uint32_t oldest=BS_VOL3D_MAX_COUNT;
-    for (uint32_t j=0;j<volCount;++j) {
-        if (volStamp[j]<volFrame && (oldest==BS_VOL3D_MAX_COUNT || volStamp[j]<volStamp[oldest])) oldest=j;
-    }
-    return oldest;
-}
-
-// Build in the upload command buffer, before publishing either resource.
-// Cache and evict the two resources as a pair, including in the residency list.
-static id<MTLBuffer> volume_bounds(id<MTLCommandBuffer> cb, id<MTLTexture> tex, char *err, size_t cap) {
-    static id<MTLComputePipelineState> pipeline;
-    if (!pipeline) {
-        static const char code[] = {
-#embed "shaders/pathtrace_volume_bounds.metal.inc"
-        };
-        pipeline=bs_metal_compile_pipeline(bs_embed_msl(code,sizeof(code)),@"volume_bounds",err,cap);
-        if (!pipeline) return nil;
-    }
-    const NSUInteger nx=(tex.width+7)/8, ny=(tex.height+7)/8, nz=(tex.depth+7)/8;
-    id<MTLBuffer> bounds=[bs_metal_device() newBufferWithLength:nx*ny*nz*sizeof(simd_half4)
-                                                   options:MTLResourceStorageModePrivate];
-    if (!bounds) { bs_err_set(err,cap,"Scene3D volume bounds allocation failed"); return nil; }
-    id<MTLComputeCommandEncoder> ce=bs_metal_compute(cb,"Scene3D volume bounds",err,cap);
-    if (!ce) return nil;
-    [ce setComputePipelineState:pipeline];
-    [ce setTexture:tex atIndex:0];
-    [ce setBuffer:bounds offset:0 atIndex:0];
-    [ce dispatchThreads:MTLSizeMake(nx,ny,nz) threadsPerThreadgroup:MTLSizeMake(8,4,1)];
-    [ce endEncoding];
-    return bounds;
-}
-
-bool bs_maps_upload_vol3d(uint32_t mapIndex, uint32_t *outSlot, uint8_t *outNonzero, char *err, size_t cap) {
-    if (!outSlot || !mapIndex) return fail(err,cap,"invalid Scene3D 3D volume index");
-    for (uint32_t j=0;j<volCount;++j) {
-        if (volMapIndex[j]==mapIndex) {
-            volStamp[j]=volFrame; *outSlot=j;
-            if (outNonzero) *outNonzero=volNonzero[j];
-            return true;
-        }
-    }
-    const uint32_t *record=bs_map_record((float)mapIndex);
-    if (!record) return fail(err,cap,"invalid Scene3D 3D volume map index");
-    const uint32_t raw=record[0], h1=record[1];
-    if ((raw&BS_MAP_VOL3D_BIT)==0u) return fail(err,cap,"Scene3D Medium3D volume is not a 3D volume record");
-    const uint32_t slot=reusable_volume_slot();
-    if (slot>=BS_VOL3D_MAX_COUNT) return fail(err,cap,"Scene3D exceeds 64 active 3D volumes in one frame");
-    const size_t nx=raw&~(uint32_t)BS_MAP_FLAGS_MASK;
-    const size_t ny=h1&BS_VOL3D_HEIGHT_MASK;
-    const size_t nz=(h1>>BS_VOL3D_DEPTH_SHIFT)&BS_VOL3D_DEPTH_MASK;
-    const bool vf16=(h1&BS_VOL3D_F16_BIT)!=0u;
-    uint8_t nzMask=0u;
-    if (vf16) {
-        const size_t words=2u*nx*ny*nz;
-        for (size_t k=0;k<words;++k) {
-            const uint32_t word=record[2+k];
-            const unsigned base=(unsigned)((k&1u)<<1);
-            for (int lane=0;lane<2;++lane) {
-                const uint32_t hb=(word>>(lane*16))&0xffffu;
-                if ((hb&0x7c00u)==0x7c00u) return fail(err,cap,"invalid Scene3D Vol3D RGBA16F non-finite voxel");
-                if ((hb&0x8000u) && (hb&0x7fffu)) return fail(err,cap,"invalid Scene3D Vol3D RGBA16F negative voxel");
-                if (hb&0x7fffu) nzMask|=(uint8_t)(1u<<(base+(unsigned)lane));
-            }
-        }
-    } else {
-        const size_t words=nx*ny*nz;
-        uint32_t any=0u;
-        for (size_t k=0;k<words;++k) any|=record[2+k];
-        if (any&0x000000ffu) nzMask|=1u;
-        if (any&0x0000ff00u) nzMask|=2u;
-        if (any&0x00ff0000u) nzMask|=4u;
-        if (any&0xff000000u) nzMask|=8u;
-    }
-    const size_t bpr=(vf16 ? 8u : 4u)*nx;
-    const size_t bpi=bpr*ny;
-    const size_t bytes=bpi*nz;
-    id<MTLDevice> dev=bs_metal_device();
-    MTLTextureDescriptor *d=[MTLTextureDescriptor new];
-    d.textureType=MTLTextureType3D;
-    d.pixelFormat=vf16 ? MTLPixelFormatRGBA16Float : MTLPixelFormatRGBA8Unorm;
-    d.width=nx;
-    d.height=ny;
-    d.depth=nz;
-    d.mipmapLevelCount=1;
-    d.usage=MTLTextureUsageShaderRead;
-    d.storageMode=MTLStorageModePrivate;
-    id<MTLTexture> tex=[dev newTextureWithDescriptor:d];
-    id<MTLBuffer> staging=tex ? [dev newBufferWithBytes:record+2 length:bytes options:MTLResourceStorageModeShared] : nil;
-    if (!tex || !staging) return fail(err,cap,"Scene3D 3D volume texture allocation failed");
-    id<MTLCommandBuffer> cb=[bs_metal_queue() commandBuffer];
-    id<MTLBlitCommandEncoder> blit=bs_metal_blit(cb,"Scene3D 3D volume upload",err,cap);
-    if (!blit) return false;
-    [blit copyFromBuffer:staging sourceOffset:0 sourceBytesPerRow:bpr
-     sourceBytesPerImage:bpi sourceSize:MTLSizeMake(nx,ny,nz)
-               toTexture:tex destinationSlice:0 destinationLevel:0
-       destinationOrigin:MTLOriginMake(0,0,0)];
-    [blit endEncoding];
-    id<MTLBuffer> bounds=volume_bounds(cb,tex,err,cap);
-    if (!bounds || !bs_metal_finish(cb,"Scene3D 3D volume upload",err,cap)) return false;
-    if (slot==volCount) { ++volCount; volResident[slot]=residentCount; residentCount+=2; }
-    volTextures[slot]=tex;
-    volBounds[slot]=bounds;
-    volMapIndex[slot]=mapIndex;
-    volNonzero[slot]=nzMask;
-    volStamp[slot]=volFrame;
-    [layout setTexture:tex atIndex:FirstVolume+slot];
-    [layout setBuffer:bounds offset:0 atIndex:FirstVolumeBounds+slot];
-    residentRaw[volResident[slot]]=tex;
-    residentRaw[volResident[slot]+1]=bounds;
-    *outSlot=slot;
-    if (outNonzero) *outNonzero=nzMask;
-    return true;
-}
+#import "pathtrace_texture_vol.h"
 
 void bs_maps_set_mat_ext(id<MTLBuffer> buf) {
     matExtBuf=buf;

@@ -4,12 +4,20 @@
 #include <hb-ft.h>
 #include FT_TRUETYPE_TABLES_H
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
+#include "../font_stage_io.h"
 
 static _Thread_local FT_Library lib;
 static _Thread_local FT_Face faces[256], fallback;
 static _Thread_local hb_font_t *hb_faces[256], *hb_fallback;
+static _Thread_local char fallback_file[1024], fallback_family[256],
+    fallback_ps[128], fallback_spec[1024];
+static _Thread_local int fallback_index, fallback_fc_weight;
+static _Thread_local uint32_t fallback_weight;
+static _Thread_local bool fallback_spec_ready;
 static _Thread_local bool project_bound[256];
 static bool init(void) { return lib || !FT_Init_FreeType(&lib); }
 
@@ -305,6 +313,14 @@ FT_Face bs_run_face(FT_Face primary, uint32_t slot, uint32_t cp, float size) {
     FT_Face temp = NULL;
     if (FcPatternGetString(match, FC_FILE, 0, &file) == FcResultMatch &&
         !FT_New_Face(lib, (char *)file, index, &temp)) {
+      // FcFontMatch treats FC_CHARSET and FC_SCALABLE as preferences, not hard
+      // filters; keep primary (and any cached fallback) when temp lacks cp.
+      if (!FT_IS_SCALABLE(temp) || !temp->units_per_EM ||
+          !FT_Get_Char_Index(temp, cp)) {
+        FT_Done_Face(temp);
+        FcPatternDestroy(match);
+        return primary;
+      }
       if (hb_fallback) {
         hb_font_destroy(hb_fallback);
         hb_fallback = NULL;
@@ -312,163 +328,43 @@ FT_Face bs_run_face(FT_Face primary, uint32_t slot, uint32_t cp, float size) {
       if (fallback)
         FT_Done_Face(fallback);
       fallback = temp;
+      size_t flen = strlen((const char *)file);
+      if (flen < sizeof(fallback_file))
+        memcpy(fallback_file, file, flen + 1);
+      else
+        fallback_file[0] = 0;
+      fallback_index = index;
+      fallback_fc_weight = FC_WEIGHT_REGULAR;
+      FcPatternGetInteger(match, FC_WEIGHT, 0, &fallback_fc_weight);
+      FcChar8 *fam = NULL, *ps = NULL;
+      fallback_family[0] = 0;
+      if (FcPatternGetString(match, FC_FAMILY, 0, &fam) == FcResultMatch &&
+          fam && strlen((const char *)fam) < sizeof(fallback_family))
+        snprintf(fallback_family, sizeof(fallback_family), "%s",
+                 (const char *)fam);
+      const char *ps_str =
+          (FcPatternGetString(match, FC_POSTSCRIPT_NAME, 0, &ps) ==
+               FcResultMatch &&
+           ps)
+              ? (const char *)ps
+              : FT_Get_Postscript_Name(temp);
+      fallback_ps[0] = 0;
+      if (ps_str && strlen(ps_str) < sizeof(fallback_ps))
+        snprintf(fallback_ps, sizeof(fallback_ps), "%s", ps_str);
+      fallback_spec[0] = 0;
+      fallback_weight = 0;
+      fallback_spec_ready = false;
     }
     FcPatternDestroy(match);
   }
-  if (!fallback || !fallback->units_per_EM ||
+  if (!fallback || !FT_IS_SCALABLE(fallback) || !fallback->units_per_EM ||
+      !FT_Get_Char_Index(fallback, cp) ||
       FT_Set_Char_Size(fallback, 0, lroundf(bs_text_bucket(size) * 64), 72, 72))
     return primary;
   return fallback;
 }
 
-static int next_cluster(const uint8_t *s, int len, int pos,
-                        hb_unicode_funcs_t *uf, uint32_t *base_cp) {
-  UChar32 cp;
-  U8_NEXT(s, pos, len, cp);
-  *base_cp = (uint32_t)cp;
-  while (pos < len) {
-    int probe = pos;
-    U8_NEXT(s, probe, len, cp);
-    if (!bs_cluster_extend(uf, (uint32_t)cp))
-      break;
-    pos = probe;
-  }
-  return pos;
-}
-
-static int prev_cluster(const uint8_t *s, int len, int end,
-                        hb_unicode_funcs_t *uf, uint32_t *base_cp) {
-  int pos = end;
-  UChar32 cp;
-  for (;;) {
-    while (pos > 0 && (s[--pos] & 0xc0u) == 0x80u) {
-    }
-    int probe = pos;
-    U8_NEXT(s, probe, len, cp);
-    if (pos == 0 || !bs_cluster_extend(uf, (uint32_t)cp))
-      break;
-  }
-  *base_cp = (uint32_t)cp;
-  return pos;
-}
-
-static hb_direction_t run_direction(const uint8_t *s, int lo, int hi,
-                                    hb_unicode_funcs_t *uf,
-                                    hb_direction_t fallback) {
-  for (int pos = lo; pos < hi;) {
-    UChar32 cp;
-    U8_NEXT(s, pos, hi, cp);
-    hb_script_t sc = hb_unicode_script(uf, (uint32_t)cp);
-    if (sc != HB_SCRIPT_COMMON && sc != HB_SCRIPT_INHERITED &&
-        sc != HB_SCRIPT_UNKNOWN && sc != HB_SCRIPT_INVALID) {
-      hb_direction_t dir = hb_script_get_horizontal_direction(sc);
-      return HB_DIRECTION_IS_VALID(dir) ? dir : fallback;
-    }
-  }
-  return fallback;
-}
-
-static bool shape_span(const uint8_t *s, int len, int lo, int hi, bool rtl,
-                       FT_Face primary, uint32_t i, float size, double pt,
-                       hb_buffer_t *b, hb_unicode_funcs_t *uf, double *x,
-                       double bounds[4], float *offsets, uint64_t cap) {
-  int cursor = rtl ? hi : lo;
-  // Shape and consume each same-face sub-run immediately: bs_run_face caches
-  // a single thread-local fallback face and frees the previous one on miss.
-  while (rtl ? cursor > lo : cursor < hi) {
-    uint32_t lead;
-    int sub_lo, sub_hi;
-    if (rtl) {
-      sub_hi = cursor;
-      sub_lo = prev_cluster(s, hi, cursor, uf, &lead);
-      if (sub_lo < lo) {
-        int probe = lo;
-        UChar32 c;
-        U8_NEXT(s, probe, hi, c);
-        lead = (uint32_t)c;
-        sub_lo = lo;
-      }
-    } else {
-      sub_lo = cursor;
-      sub_hi = next_cluster(s, hi, cursor, uf, &lead);
-    }
-    bool primary_run = bs_keep_primary(primary, i, lead);
-    FT_Face f = primary_run ? primary : bs_run_face(primary, i, lead, size);
-    if (rtl) {
-      while (sub_lo > lo) {
-        uint32_t cp;
-        int base = prev_cluster(s, hi, sub_lo, uf, &cp);
-        if (base < lo) {
-          int probe = lo;
-          UChar32 c;
-          U8_NEXT(s, probe, hi, c);
-          cp = (uint32_t)c;
-          base = lo;
-        }
-        if (!bs_same_subrun(primary, f, primary_run, i, cp))
-          break;
-        sub_lo = base;
-      }
-      cursor = sub_lo;
-    } else {
-      while (sub_hi < hi) {
-        uint32_t cp;
-        int end = next_cluster(s, hi, sub_hi, uf, &cp);
-        if (!bs_same_subrun(primary, f, primary_run, i, cp))
-          break;
-        sub_hi = end;
-      }
-      cursor = sub_hi;
-    }
-    if (!f || !f->units_per_EM)
-      continue;
-    hb_buffer_reset(b);
-    hb_buffer_add_utf8(b, (const char *)s, len, sub_lo, sub_hi - sub_lo);
-    if (!hb_buffer_allocation_successful(b))
-      return false;
-    hb_buffer_set_direction(b, rtl ? HB_DIRECTION_RTL : HB_DIRECTION_LTR);
-    hb_font_t *font = bs_font(f);
-    double scale = pt / f->units_per_EM;
-    bs_shape(font, b, i);
-    if (!hb_buffer_allocation_successful(b)) {
-      hb_font_destroy(font);
-      return false;
-    }
-    unsigned count;
-    hb_glyph_info_t *info = hb_buffer_get_glyph_infos(b, &count);
-    hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(b, NULL);
-    bool sub_rtl = HB_DIRECTION_IS_BACKWARD(hb_buffer_get_direction(b));
-    for (unsigned k = 0; k < count; k++) {
-      hb_glyph_extents_t box;
-      if (bounds && hb_font_get_glyph_extents(font, info[k].codepoint, &box) &&
-          box.width && box.height) {
-        double a = *x + (box.x_bearing + pos[k].x_offset) * scale,
-               y = (box.y_bearing + pos[k].y_offset) * scale;
-        bounds[0] = fmin(bounds[0], a);
-        bounds[1] = fmax(bounds[1], a + box.width * scale);
-        bounds[2] = fmax(bounds[2], y);
-        bounds[3] = fmin(bounds[3], y + box.height * scale);
-      }
-      double width = pos[k].x_advance * scale;
-      if (offsets && (!k || info[k - 1].cluster != info[k].cluster)) {
-        unsigned next = k + 1;
-        while (next < count && info[next].cluster == info[k].cluster)
-          next++;
-        double adv = width;
-        for (unsigned m = k + 1; m < next; m++)
-          adv += pos[m].x_advance * scale;
-        unsigned end = sub_rtl ? (k ? info[k - 1].cluster : (unsigned)sub_hi)
-                               : (next < count ? info[next].cluster
-                                               : (unsigned)sub_hi);
-        for (unsigned j = info[k].cluster; j < end && j < cap; j++)
-          offsets[j] = sub_rtl ? *x + adv : *x;
-      }
-      *x += width;
-    }
-    hb_font_destroy(font);
-  }
-  return true;
-}
+#include "text_span.h"
 
 #include "text_bidi.h"
 
@@ -643,3 +539,14 @@ uint64_t bloodshot_text_offsets(const uint8_t *s, uint64_t n, float size,
 }
 
 #include "project_type.h"
+
+uint64_t bloodshot_font_file_read(const uint8_t *path, uint64_t path_len,
+                                  uint8_t *out, uint64_t cap) {
+  return bs_font_file_read_impl(path, path_len, out, cap);
+}
+
+uint64_t bloodshot_font_stage_write(const uint8_t *name, uint64_t name_len,
+                                    const uint8_t *data, uint64_t data_len,
+                                    uint8_t *out_path, uint64_t out_cap) {
+  return bs_font_stage_write_impl(name, name_len, data, data_len, out_path, out_cap);
+}

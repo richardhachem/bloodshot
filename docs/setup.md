@@ -60,13 +60,51 @@ See the [command guides](README.md) for additional dependencies.
 
 The `linux-x86_64` compiler requires x86-64-v3 (AVX2/BMI2) and glibc 2.27+.
 Tested on Arch x86-64 with RADV and Mesa software Vulkan. Install the Vulkan
-driver, Clang with C23 `#embed`, `glslc`, util-linux, FFmpeg
-8.0+ with development headers and zscale (8.1+ for ProRes `alpha_mode`
-metadata tagging and premultiplied-alpha detection), Wayland/XCB, xkbcommon, Fontconfig,
+driver, Clang with C23 `#embed`, `glslc`, util-linux, FFmpeg with matching
+development headers and zscale, Wayland/XCB and xkbcommon
+development headers (on Debian/Ubuntu: `libwayland-dev`, `libxcb1-dev`,
+`libxkbcommon-dev`), Fontconfig,
 HarfBuzz, FreeType, FriBidi, ICU headers, GLU, cairo, libpng, libexif, and zlib.
 Install Noto Sans, DejaVu Sans and Liberation Sans for the text fixtures.
 The launcher uses `scripts/fonts-linux.conf` unless `FONTCONFIG_FILE` is set.
 It also reads fonts from `$XDG_DATA_HOME/bloodshot/fonts`.
+
+For Linux films built from source, the oldest verified FFmpeg version is
+6.1.1 (Ubuntu 24.04 LTS). The optional `bloodshot frames` tool requires
+FFmpeg 8+ (`libavfilter` 11+). Prebuilt Linux releases still target the
+FFmpeg 8 shared library ABI.
+
+Use FFmpeg 8.1+ for ProRes `alpha_mode` metadata tagging, premultiplied-alpha
+detection, and `--transparent` WebM VP9 or ProRes 4444 export from premultiplied
+frames. FFmpeg 6.1.1 lacks the `setparams=alpha_mode` and `scale=in_transfer`
+options used to convert those frames to straight alpha.
+
+The Wayland, XCB, and xkbcommon headers (`wayland-client.h`, `wayland-util.h`,
+`xcb/xcb.h`, `xkbcommon/xkbcommon.h`, and `xkbcommon/xkbcommon-keysyms.h`) are
+required even for headless stills and renders (`BLOODSHOT_TRACE=cpu` included):
+`pkg/ui/linux/ui_linux.h` checks them with `__has_include` and otherwise
+compiles a fail-closed `WindowShell` stub. `./scripts/bloodshot setup`,
+`build` (and commands that build on demand, plus `golden`), `./scripts/view`,
+and `scripts/package-cli.sh` probe those headers with ambient include-path
+variables (`CPATH`, `C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH`,
+`OBJC_INCLUDE_PATH`, `OBJCPLUS_INCLUDE_PATH`, and `CCC_OVERRIDE_OPTIONS`)
+cleared (matching `blood build`), fail early when any are missing, and reject
+any newly built binary that still links the headerless stub before replacing
+the previous output. Bloodshot does not modify compiler-owned caches; because
+Blood 0.0.23 does not invalidate cached `#b2-hdr4:` C depfile receipts when
+headers are newly installed under system include roots (deleting
+`~/.cache/blood/objs` alone does not clear them), if an earlier headerless
+build cached the stub, rebuild with a fresh `0700` `BLOOD_CACHE_DIR` outside
+the checkout and reuse it for subsequent builds:
+
+```sh
+cache="$(mktemp -d "${TMPDIR:-/tmp}/bloodshot-cache.XXXXXX")"
+BLOOD_CACHE_DIR="$cache" ./scripts/bloodshot build <example>
+```
+
+If `BLOOD_DB` is set, it overrides `BLOOD_CACHE_DIR`; unset it
+(`env -u BLOOD_DB BLOOD_CACHE_DIR="$cache" ...`) or point `BLOOD_DB` at a fresh
+store directory.
 
 Extract [wgpu-native v29.0.1.1](https://github.com/gfx-rs/wgpu-native/releases/tag/v29.0.1.1)
 (`wgpu-linux-x86_64-release.zip`) so `include/webgpu/webgpu.h` and `lib/` sit
@@ -171,6 +209,18 @@ Run the one-command setup from the checkout in PowerShell (5.1 or 7):
 .\scripts\bloodshot.cmd verify copper_relay
 .\scripts\bloodshot.cmd warmup
 ```
+
+On Windows x64, `bloodshot.cmd`, `scripts/view`, `scripts/measure` and the
+Windows CLI packager ask Clang about the current host on each invocation.
+They keep Blood's `x86-64-v3` default when the CPU and OS support it and
+use `BLOOD_CPU=generic` if any feature is missing or the probe fails. This
+avoids `0xC000001D` on older CPUs without rebuilding the standard library.
+Cached executables with a missing or different `.cpu` marker are rebuilt;
+run `warmup` again before using `BLOODSHOT_PREBUILT_ONLY=1`.
+
+An explicit `BLOOD_CPU` takes precedence. Set `$env:BLOOD_CPU = 'generic'`
+in PowerShell (or `export BLOOD_CPU=generic` in Git Bash) for direct
+`blood.exe` builds on older machines or to package a CLI for older hosts.
 
 Or run `.\scripts\bloodshot.cmd setup` (or `./scripts/bloodshot setup` in Git
 Bash), which installs `.toolchain/` via `install-toolchain.sh` and then chains
@@ -346,7 +396,7 @@ Set `BLOODSHOT_NO_CACHE=1` to disable disk reads and writes.
 
 The build uses checked-in SPIR-V and needs no Vulkan SDK. After changing
 [the GLSL](../src/linux/trace/vk/shaders/path.comp), run
-`./scripts/build-vk-spv.sh` with glslangValidator 15.1.0 and SPIRV-Tools.
+`blood run tools/build_vk_spv.blood` with glslangValidator 15.1.0 and SPIRV-Tools.
 To exercise the driver from a POSIX shell:
 
 ```sh

@@ -12,7 +12,7 @@ priv const PROJ_VPK_EXT_MEDIA: u8 = 0u8
 priv const PROJ_VPK_EXT_FONT: u8 = 1u8
 priv const PROJ_VPK_EXT_EXR: u8 = 2u8
 priv const PROJ_VPK_EXT_JSON: u8 = 3u8
-priv const PROJ_VPK_HEX: str = "0123456789abcdef"
+priv const PROJ_VPK_EXT_IMAGE_SEQ: u8 = 4u8
 
 pub struct ProjVpkAsset {
     pub path: str
@@ -140,75 +140,58 @@ priv fn proj_vpk_has_huge_int(v: PJson) -> bool {
     }
 }
 
-priv fn proj_vpk_hex_byte(b: u8) -> str {
-    let hi = (b >> 4u8).to_u64()
-    let lo = (b & 0x0fu8).to_u64()
-    let hs = PROJ_VPK_HEX[hi..hi + 1u64].clone()
-    let ls = PROJ_VPK_HEX[lo..lo + 1u64].clone()
-    "0x$hs$ls"
-}
-
-/// `_decode`: UTF-8 JSON with unique keys, integers up to 20 digits, and no NaN/Infinity.
-priv fn proj_vpk_decode(data: [u8]) -> PJson fails { ProjError, ProjVpkAbort } {
-    let valid = true
-    let err_pos: u64 = 0u64
-    let err_end: u64 = 0u64
-    let err_msg = ""
+/// Strict UTF-8 decode error text matching `'utf-8' codec can't decode ...`, or `.None` when valid.
+priv fn utf8_decode_error(data: [u8]) -> Option<str> {
     let i: u64 = 0u64
     while i < data.len() {
         let b = data[i]
         if b < 0x80u8 { i += 1u64; continue }
-        let need: u64 = 0u64
-        if b >= 0xc2u8 && b <= 0xdfu8 {
-            need = 1u64
+        let need: u64 = if b >= 0xc2u8 && b <= 0xdfu8 {
+            1u64
         } else if b >= 0xe0u8 && b <= 0xefu8 {
-            need = 2u64
+            2u64
         } else if b >= 0xf0u8 && b <= 0xf4u8 {
-            need = 3u64
+            3u64
+        } else {
+            return .Some("'utf-8' codec can't decode byte 0x${std.enc.hex_str([b])} in position $i: invalid start byte")
         }
-        if need == 0u64 {
-            valid = false
-            err_pos = i
-            err_end = i
-            err_msg = "invalid start byte"
-            break
-        }
-        let failed = false
         let k: u64 = 1u64
         while k <= need {
             if i + k >= data.len() {
-                valid = false
-                failed = true
-                err_pos = i
-                err_end = data.len() - 1u64
-                err_msg = "unexpected end of data"; break
+                let end_pos = data.len() - 1u64
+                if end_pos == i {
+                    return .Some("'utf-8' codec can't decode byte 0x${std.enc.hex_str([b])} in position $i: unexpected end of data")
+                }
+                return .Some("'utf-8' codec can't decode bytes in position $i-$end_pos: unexpected end of data")
             }
             let c = data[i + k]
             let cont = c >= 0x80u8 && c <= 0xbfu8
-            let first_ok = true
-            if k == 1u64 {
-                if b == 0xe0u8 { first_ok = c >= 0xa0u8 && c <= 0xbfu8 }
-                else if b == 0xedu8 { first_ok = c >= 0x80u8 && c <= 0x9fu8 }
-                else if b == 0xf0u8 { first_ok = c >= 0x90u8 && c <= 0xbfu8 }
-                else if b == 0xf4u8 { first_ok = c >= 0x80u8 && c <= 0x8fu8 }
-                else { first_ok = cont }
-            } else { first_ok = cont }
-            if !first_ok {
-                valid = false; failed = true; err_pos = i
-                err_end = if k == 1u64 { i } else { i + k - 1u64 }
-                err_msg = "invalid continuation byte"; break
+            let ok = if k == 1u64 {
+                if b == 0xe0u8 { c >= 0xa0u8 && c <= 0xbfu8 }
+                else if b == 0xedu8 { c >= 0x80u8 && c <= 0x9fu8 }
+                else if b == 0xf0u8 { c >= 0x90u8 && c <= 0xbfu8 }
+                else if b == 0xf4u8 { c >= 0x80u8 && c <= 0x8fu8 }
+                else { cont }
+            } else {
+                cont
+            }
+            if !ok {
+                let end_pos = i + k - 1u64
+                if end_pos == i {
+                    return .Some("'utf-8' codec can't decode byte 0x${std.enc.hex_str([b])} in position $i: invalid continuation byte")
+                }
+                return .Some("'utf-8' codec can't decode bytes in position $i-$end_pos: invalid continuation byte")
             }
             k += 1u64
         }
-        if failed { break }
         i += need + 1u64
     }
-    if !valid {
-        let msg = if err_pos == err_end {
-            "'utf-8' codec can't decode byte ${proj_vpk_hex_byte(data[err_pos])} in position $err_pos: $err_msg"
-        } else {
-            "'utf-8' codec can't decode bytes in position $err_pos-$err_end: $err_msg"
-        }
+    .None
+}
+
+/// `_decode`: UTF-8 JSON with unique keys, integers up to 20 digits, and no NaN/Infinity.
+priv fn proj_vpk_decode(data: [u8]) -> PJson fails { ProjError, ProjVpkAbort } {
+    if utf8_decode_error(data) is .Some(msg) {
         fail ProjVpkAbort { message: msg, key_field: .None, not_found: false }
     }
     let text = try { std.text.from_utf8_slice(data)? } catch {
@@ -240,6 +223,18 @@ priv fn proj_vpk_decode(data: [u8]) -> PJson fails { ProjError, ProjVpkAbort } {
     val
 }
 
+/// The writer applies these receipt limits to distinct digests, including rewritten children.
+priv fn proj_pkg_check_asset_count(count: u64) fails { ProjError } {
+    proj_require(count <= PROJ_VPK_MAX_ASSETS.to_u64(), "assets",
+                 "expected at most $PROJ_VPK_MAX_ASSETS assets")?
+}
+
+priv fn proj_pkg_asset_total(total: i64, bytes: i64) -> i64 fails { ProjError } {
+    proj_require(bytes > 0 && bytes <= PROJ_VPK_MAX_VERIFY_BYTES - total, "assets",
+                 "expected nonempty assets totaling at most 64 GiB")?
+    total + bytes
+}
+
 /// `_manifest`: validate the receipt and return its asset rows in manifest order.
 priv fn proj_vpk_manifest(data: [u8]) -> (PJson, Vec<ProjVpkAsset>)
     fails { ProjError, ProjVpkAbort } {
@@ -259,8 +254,7 @@ priv fn proj_vpk_manifest(data: [u8]) -> (PJson, Vec<ProjVpkAsset>)
     let .Arr(rows) = rows_v else {
         fail proj_problem("invalid", "assets", "expected at most $PROJ_VPK_MAX_ASSETS assets")
     }
-    proj_require(rows.len().to_i64() <= PROJ_VPK_MAX_ASSETS, "assets",
-                 "expected at most $PROJ_VPK_MAX_ASSETS assets")?
+    proj_pkg_check_asset_count(rows.len())?
     let files: Vec<ProjVpkAsset> = []
     let seen = Map.new<str, bool>()
     let total: i64 = 0
@@ -301,9 +295,7 @@ priv fn proj_vpk_manifest(data: [u8]) -> (PJson, Vec<ProjVpkAsset>)
             proj_require(!pjson_has(row, "postscript"), "$key.postscript", "only fonts have a PostScript name")?
         }
         let bytes = proj_integer(pjson_get(row, "bytes") ?? PJson.Null, "$key.bytes", 1, PROJ_VPK_MAX_VERIFY_BYTES)?
-        total += bytes
-        proj_require(total <= PROJ_VPK_MAX_VERIFY_BYTES, "assets",
-                     "asset bytes exceed the verification limit")?
+        total = proj_pkg_asset_total(total, bytes)?
         files.push(ProjVpkAsset { path: path.clone(), sha256: sha.clone(), bytes })
         let _ = seen.insert(sha.clone(), true)
     }
@@ -338,6 +330,8 @@ priv fn proj_vpk_reference(value: PJson, field: str, ext_kind: u8, files: [ProjV
         ext == "ttf" || ext == "otf"
     } else if ext_kind == PROJ_VPK_EXT_EXR {
         ext == "exr"
+    } else if ext_kind == PROJ_VPK_EXT_IMAGE_SEQ {
+        ext == "png" || ext == "jpg"
     } else {
         ext == "json"
     }
@@ -345,18 +339,36 @@ priv fn proj_vpk_reference(value: PJson, field: str, ext_kind: u8, files: [ProjV
     links.push(path.clone())
 }
 
-/// `_sequence_links`: a packaged EXR take carries every frame as a whole asset.
+/// `_sequence_links`: a packaged EXR or PNG/JPEG sequence carries every frame as a whole asset.
 priv fn proj_vpk_sequence_links(spec: PJson, field: str, files: [ProjVpkAsset],
     prepend: bool, mut links: Vec<str>) fails { ProjError } {
-    proj_fields(spec, field, ["type", "files"],
-                ["frame_origin", "layer", "rate", "events", "camera"])?
+    let is_img = is_image_sequence(spec)
+    if is_img {
+        proj_fields(spec, field, ["type", "files", "rate"], ["frame_origin", "events"])?
+        let _ = proj_ratio(pjson_get(spec, "rate") ?? PJson.Null, "$field.rate",
+            rat_from_i64(1), rat_from_i64(240))?
+    } else {
+        proj_fields(spec, field, ["type", "files"],
+                    ["frame_origin", "layer", "rate", "events", "camera"])?
+    }
     let frames_v = pjson_get(spec, "files") ?? PJson.Null
     let .Arr(frames) = frames_v else {
         fail proj_problem("invalid", "$field.files", "expected packaged frame files")
     }
     proj_require(frames.len() >= 1u64, "$field.files", "expected packaged frame files")?
+    let ext_kind = if is_img { PROJ_VPK_EXT_IMAGE_SEQ } else { PROJ_VPK_EXT_EXR }
+    let first_ext = ""
     for i in 0..frames.len() {
-        proj_vpk_reference(frames[i], "$field.files[$i]", PROJ_VPK_EXT_EXR, files, prepend, mut links)?
+        proj_vpk_reference(frames[i], "$field.files[$i]", ext_kind, files, prepend, mut links)?
+        if is_img {
+            let added = links[links.len() - 1u64]
+            let suf = proj_sv_suffix(added)
+            if i == 0u64 { first_ext = suf }
+            else {
+                proj_require(suf == first_ext, "$field.files[$i]",
+                    "packaged image sequence frames must share one format")?
+            }
+        }
     }
     if pjson_has(spec, "frame_origin") {
         let _ = proj_integer(pjson_get(spec, "frame_origin") ?? PJson.Null,
@@ -428,7 +440,7 @@ priv fn proj_vpk_project_links(doc: PJson, files: [ProjVpkAsset], mut children: 
             proj_require(children.len() <= PROJ_COMP_MAX_CANVASES, field, "too many child projects")?
             continue
         }
-        if proj_is_exr_sequence(source) {
+        if is_frame_sequence(source) {
             proj_vpk_sequence_links(pjson_clone(source), field, files, prepend, mut links)?
             continue
         }
@@ -491,7 +503,7 @@ priv fn proj_vpk_project_links(doc: PJson, files: [ProjVpkAsset], mut children: 
         proj_require(clk_time || clk_pictures, "$key.clock", "expected time or pictures")?
         if clk_pictures {
             let picture = pjson_get(media_v, src) ?? PJson.Null
-            let pic_ok = pjson_is_str(picture) || proj_is_exr_sequence(picture)
+            let pic_ok = pjson_is_str(picture) || is_frame_sequence(picture)
             let video_ok = match pjson_get(clip, "video") {
                 .None => true,
                 .Some(v) => v is .Bool(_),
