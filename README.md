@@ -17,13 +17,11 @@ the people who make it: test results, clear bug reports, and code under the same
 
 ## What this fork adds
 
-The official version moves fast, and this fork follows it. Compared with the official version of December 30, 2026 (`9be9c1b`):
+The official version moves fast, and this fork follows it. Compared with the official version of December 31, 2026 (`78bab21`):
 
 | | Official version on Windows | This fork |
 |---|---|---|
-| **RTX ray tracing cores** | Still scenes with ordinary materials | Also moving parts, motion blur, mist, volumes, glass panes, woven cloth, skin and fur |
-| **Woven cloth, fuzz masks, worn surfaces** | Processor | Graphics card |
-| **One picture per lamp** (light groups) | Processor | Graphics card |
+| **RTX ray tracing cores** | Still scenes, without volumes, woven cloth, worn surfaces or fur | Also moving parts, motion blur, volumes, woven cloth, worn surfaces and fur |
 | **AI cleanup** (Open Image Denoise) | macOS only | Windows and Linux |
 | **Transparent 3D pictures with a real shadow** | No | `film_transparent`, `shadow_catcher` |
 | **8K pictures with motion blur** | Refused | Yes, if the card's memory allows |
@@ -32,8 +30,9 @@ The official version moves fast, and this fork follows it. Compared with the off
 | **Run a film on another PC** | | `bloodshot package my_film` |
 | **Shader preparation** | Left to the driver | Kept on disk, or done ahead of time with `--warm` |
 
-Volumes (`Medium3D`), light beams, cut-out leaves and cleanup on the graphics card were on this list before. The official
-version now has its own.
+Volumes (`Medium3D`), woven cloth, worn surfaces, one picture per lamp, light beams, cut-out leaves and cleanup on the
+graphics card were on this list before. The official version now has its own, and this fork uses it for cloth, worn
+surfaces and light groups.
 
 **How much faster?** On an RTX A4000, in full HD:
 

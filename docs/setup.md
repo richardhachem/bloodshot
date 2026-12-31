@@ -370,13 +370,11 @@ submissions can be in flight. The tracer reads back the completed frame and
 its guides together. These bounds reduce watchdog risk on Windows; the
 execution time of a batch still depends on the GPU and scene.
 
-Direct Vulkan refuses some scenes, and `auto` then gives them to wgpu. These include shutter motion and
-deformation, temporal history, reservoir reuse, probe grids, photons,
-participating air, mist, plumes, grooms, stars, terrain, regolith, pane and
-shell optics, scattering transmission, subsurface
-scattering, fibers, fuzz, procedural detail, weathering, wetness, print and
-parallax, and also light groups, `film_transparent`, `min_inner_reflection`,
-`BLOODSHOT_DENOISE=oidn` and frames whose pixels need more than one 4 GiB buffer.
+Direct Vulkan refuses some scenes, and `auto` then gives them to wgpu. These include moving
+or deforming objects, temporal history, reservoir reuse, probe grids, photons, plumes, grooms,
+`SphereCloud3D`, `Medium3D`, woven cloth, sheer and weathering, and also `film_transparent`,
+`min_inner_reflection`, `BLOODSHOT_DENOISE=oidn` and frames whose pixels need more than one
+4 GiB buffer.
 Auxiliary coat and occlusion maps require ordinary instances.
 Alpha maps and holdouts run on all three tracers. Ordinary instances use linear
 red coverage: a positive cutoff keeps values at or above the cutoff; zero
