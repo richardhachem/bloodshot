@@ -41,6 +41,7 @@ version now has its own.
 |---|---|---|
 | [Celadon](src/examples/flagship/celadon.blood), an example film with motion blur | 3.7 s a picture | **0.52 s**, the same picture (79 dB) |
 | A glass ball and a glass pane on a table | 3.7 s | **0.71 s** |
+| Smoke in a ball, in the open air | 7.8 s | **1.0 s** |
 | Room with plain walls | 0.59 s | **0.27 s** |
 | Many lamps | 0.61 s | **0.41 s** |
 | Fast motion | 0.57 s | **0.38 s** |
@@ -48,7 +49,8 @@ version now has its own.
 | Fog and mist | 0.74 s | **0.56 s** |
 | Thin wires | 0.14 s | 0.13 s |
 
-Celadon is the time of 11 pictures minus the time of one, divided by ten; fur the same with four. The others are scenes of the project's own
+Celadon is the time of 11 pictures minus the time of one, divided by ten; fur
+is the same with four, smoke with two and 64 samples. The others are scenes of the project's own
 [trace_benchmark](src/cli/trace_benchmark.blood) with 64 samples, each version on its default settings.
 
 A card without ray tracing cores still works: Bloodshot then traces with ordinary shaders, and falls back to the
