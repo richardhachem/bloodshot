@@ -17,7 +17,7 @@ the people who make it: test results, clear bug reports, and code under the same
 
 ## What this fork adds
 
-The official version moves fast, and this fork follows it. Compared with the official version of December 31, 2026 (`78bab21`):
+The official version moves fast, and this fork follows it. Compared with the official version of December 31, 2026 (`a4ad832`):
 
 | | Official version on Windows | This fork |
 |---|---|---|
@@ -34,7 +34,7 @@ Volumes (`Medium3D`), woven cloth, worn surfaces, one picture per lamp, light be
 graphics card were on this list before. The official version now has its own, and this fork uses it for cloth, worn
 surfaces and light groups.
 
-**How much faster?** On an RTX A4000, in full HD:
+**How much faster?** On an RTX A4000, in full HD, timed just before the last merge (official version `78bab21`):
 
 | | Official version | This fork |
 |---|---|---|
@@ -62,14 +62,17 @@ processor for what a card cannot do.
 - The first picture of a new kind of scene can take up to 40 seconds, while the driver prepares its shaders.
 - Fur that bends while the shutter is open is slow: only hair at rest uses the ray tracing cores. Snow is still drawn by
   the processor.
+- On Windows 11, titles in the default font now use Segoe UI Variable, because Blood 0.0.30 does. They look slightly
+  different from films rendered before.
 - Lamps mirrored in moving glass can wobble slightly after AI cleanup.
-- 12 of the project's tests fail on Windows with this fork. The 5 that are new since the last merge fail the same way on the
-  official version.
+- 12 of the project's tests fail on Windows with this fork. The one that is new since the last merge fails the same way on
+  the official version.
 
 ### Install this fork
 
 There are no ready-made downloads yet, and the installers below give you the official version. Follow
-[Windows setup](docs/setup.md#windows-x64-headless), and add the ray tracing cores and AI cleanup:
+[Windows setup](docs/setup.md#windows-x64-headless), and add the ray tracing cores and AI cleanup. This version needs
+Blood 0.0.30: if you already have an older copy, run setup once more with `-Force`.
 
 ```powershell
 git clone https://github.com/richardhachem/bloodshot
