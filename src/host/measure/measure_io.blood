@@ -78,6 +78,9 @@ pub fn load_rgb_image(path: str) -> bloodshot.measure.RgbImage needs { Host } fa
 /// Encodes `img` as a lossless RGB8 PNG and writes it to `path`.
 pub fn save_rgb_png(path: str, img: bloodshot.measure.RgbImage) needs { std.sys.Fs } fails { Error } {
     let bytes = bloodshot.measure.encode_png_rgb(img.width, img.height, img.rgb.view_of())
+    if bytes.is_empty() {
+        fail err(ErrorKind.Io, "cannot encode RGB8 PNG '$path' (${img.width}x${img.height})")
+    }
     try { std.sys.Fs.write(path, bytes)? } catch {
         std.sys.IoError { .. } => fail err(ErrorKind.Io, "cannot write PNG '$path'")
     }
@@ -86,6 +89,9 @@ pub fn save_rgb_png(path: str, img: bloodshot.measure.RgbImage) needs { std.sys.
 /// Encodes tightly packed RGBA8 pixels as a lossless PNG and writes it to `path`.
 pub fn save_rgba_png(path: str, w: u32, h: u32, rgba: Vec<u8>) needs { std.sys.Fs } fails { Error } {
     let bytes = bloodshot.measure.encode_png_rgba(w, h, rgba.view_of())
+    if bytes.is_empty() {
+        fail err(ErrorKind.Io, "cannot encode RGBA8 PNG '$path' (${w}x${h})")
+    }
     try { std.sys.Fs.write(path, bytes)? } catch {
         std.sys.IoError { .. } => fail err(ErrorKind.Io, "cannot write PNG '$path'")
     }
@@ -639,4 +645,30 @@ test "measure.io: parse_baseline_json round-trips reports and handles escapes, d
 
     for bad in ["", "[]", "{\"mae\": \"1\"}", "{\"mae\": 1e999}", "{\"patches\": null}",
         "{\"patches\": [{\"name\": \"x\", \"pass\": 1}]}"] { assert base_cli_err(bad) is .Some(_) }
+}
+
+test "measure_io: save_rgb_png and save_rgba_png reject failed encodes without creating or truncating" {
+    provide { std.sys.SystemFs } {
+        let (pid, nonce) = std.sys.Fs.temp_seed("measure-io-png-bounds")
+        let root = "target/measure-io-png-bounds-${pid}-${nonce}"
+        std.sys.Fs.make_dir_all(root)?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let flavor = std.path.host_flavor()
+        let missing = std.path.join_in(flavor, root, "missing.png")
+        let existing = std.path.join_in(flavor, root, "existing.png")
+        let sentinel = "keep-existing-png"
+        write_text_file(existing, sentinel)?
+
+        let bad_rgb = bloodshot.measure.RgbImage { width: 0x8000_0000u32, height: 1u32, rgb: [] }
+        assert (try { save_rgb_png(missing, bad_rgb)? }).is_err()
+        assert !(std.sys.Fs.exists(missing)?)
+        assert (try { save_rgb_png(existing, bad_rgb)? }).is_err()
+        assert std.sys.Fs.read_text(existing)? == sentinel
+
+        let empty_rgba: Vec<u8> = []
+        assert (try { save_rgba_png(missing, 0x7FFF_FFFFu32, 0x7FFF_FFFFu32, empty_rgba)? }).is_err()
+        assert !(std.sys.Fs.exists(missing)?)
+        assert (try { save_rgba_png(existing, 0x8000_0000u32, 1u32, empty_rgba)? }).is_err()
+        assert std.sys.Fs.read_text(existing)? == sentinel
+    }
 }

@@ -64,7 +64,7 @@ pub fn draw_pill(mut v: ui.View<PreviewMsg>, key: str, r: ui.Rect, spec: PillSpe
 }
 
 /// Right-edge allowance in points added to a measured single-line advance in `draw_text`
-/// (matching `FaceTable.draw_text`), covering 1/16 pt `size_milli` rounding and trailing glyph
+/// (matching `FaceTable.draw_text`), covering 1/64 pt `size_milli` rounding and trailing glyph
 /// overhang.
 priv const TEXT_BOX_PAD_PT: f32 = 4.0
 
@@ -83,7 +83,7 @@ priv const TEXT_BOX_VPAD_PT: f32 = 2.0
 
 /// Upper bound on an auto-fitted single-line `TextRun` box height in ems, matching
 /// `src/project/text/typography_layout.blood` so every backend stays strictly below
-/// `ui.engine.RUN_WRAP_HEIGHT_RATIO` (`2.2`) after 1/16 pt `size_milli` rounding.
+/// `ui.engine.RUN_WRAP_HEIGHT_RATIO` (`2.2`) after 1/64 pt `size_milli` rounding.
 priv const TEXT_BOX_MAX_EM: f32 = 2.0
 
 /// One `draw_text` (or `FaceTable.draw_text`) node whose box is fitted after `eval_place` to
@@ -297,7 +297,7 @@ priv fn fit_auto_text_targets(
 /// Unlike `ui.Sizing.Hug`, this never clamps a line to its parent stack's width or triggers a
 /// second wrapping probe (so lines in a `bleed_begin` scope or off-screen under a `CameraRig` keep
 /// their full width instead of picking up an ellipsis), and preserves the 4 pt allowance against
-/// 1/16 pt size rounding and trailing glyph overhang. Explicit `View.text_box` callers and
+/// 1/64 pt size rounding and trailing glyph overhang. Explicit `View.text_box` callers and
 /// caller-supplied masks are untouched.
 @budget(max_heap_allocs: 0)
 priv fn stage_apply_auto_text(st: Stage, decl: ui.engine.Decl, mut laid: ui.engine.Laid) {

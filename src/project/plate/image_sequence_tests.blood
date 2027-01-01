@@ -210,7 +210,7 @@ test "image_sequence: init discovers %04d, ####, negative origin, source-rate an
 
         // inspect --at --pictures matches 25 -> 60 fps held-picture mapping.
         for pair in [("0", 0i64), ("2", 0i64), ("3", 1i64), ("11", 4i64)] {
-            let (rci, outi, _) = proj_test_capture(["inspect", cut.clone(), "--at", pair.0, "--pictures"])
+            let (rci, outi, _) = proj_test_capture(["inspect", cut.clone(), "--at", pair.0.clone(), "--pictures"])
             assert rci == 0u8
             let ji = proj_parse_json(outi)?
             let active = pjson_arr_items(pjson_get(ji, "active") ?? PJson.Null)

@@ -34,7 +34,7 @@ let preview = Trace3D {
 
 One bounce loses indirect fill and skips the [thin-glass reflection split](materials.md#clear-thin-glass-on-wgpu). `Air3D {}` removes air extinction and shafts. Restore depth and atmosphere before judging interiors. Time adjacent frames and cuts separately: a new shader variant can still pause for compilation.
 
-**Dark shadows shimmer at low spp?** Compare consecutive frames without temporal history. At the same sample cap, try `adaptive_error: 0.0` to prevent [early stopping](../../../src/linux/trace/gpu/trace.wgsl.inc) near `min_spp` (default 8); this can cost more samples. Compare two spatial passes with one (`denoise_passes: 1u32`) or zero for raw 8 spp blocking. Fewer passes can leave finer grain in place of moving blotches.
+**Dark shadows shimmer at low spp?** Compare consecutive frames without temporal history. At the same sample cap, try `adaptive_error: 0.0` to prevent [early stopping](../../../src/linux/trace/gpu/pixel.wgsl.inc) near `min_spp` (default 8); this can cost more samples. Compare two spatial passes with one (`denoise_passes: 1u32`) or zero for raw 8 spp blocking. Fewer passes can leave finer grain in place of moving blotches.
 
 For glossy floors, test `Trace3D.filter_glossy: 1.8` on a multi-bounce render (softens indirect highlights). For fine normal-map sparkle, try `Material3D.specular_aa: 0.8` (`0..1`); check for lost highlight detail. Raise spp if the shadow still crawls.
 

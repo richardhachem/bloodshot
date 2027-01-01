@@ -505,7 +505,7 @@ priv fn viewer_print_help() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln(keys)
 }
 
-priv struct ViewerCliOpts {
+priv struct ViewerCliOptions {
     control_dir: str = "target/viewer"
     width: u32 = 1280u32
     height: u32 = 800u32
@@ -520,8 +520,8 @@ priv struct ViewerCliOpts {
     show_help: bool = false
 }
 
-priv fn parse_viewer_args(args: Vec<str>, env_dir: str) -> ViewerCliOpts fails { Error } {
-    let o = ViewerCliOpts { control_dir: if env_dir.len > 0 { env_dir.clone() } else { "target/viewer" } }
+priv fn parse_viewer_args(args: Vec<str>, env_dir: str) -> ViewerCliOptions fails { Error } {
+    let o = ViewerCliOptions { control_dir: if env_dir.len > 0 { env_dir.clone() } else { "target/viewer" } }
     let watch_override: Option<bool> = .None
     let i: u64 = 0
     while i < args.len() {

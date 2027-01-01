@@ -25,21 +25,21 @@ lock the dependency.
 ## What setup installs
 
 `setup` runs [install-toolchain.sh](../scripts/install-toolchain.sh). It downloads the official
-[Blood 0.0.23 release](https://github.com/anomalyco/blood/releases/tag/v0.0.23)
+[Blood 0.0.30 release](https://github.com/anomalyco/blood/releases/tag/v0.0.30)
 for `macos-arm64`, `linux-x86_64`, `linux-arm64` or `windows-x86_64` (plus the pinned `pkg/` source archive at
 [scripts/BLOOD_SHA](../scripts/BLOOD_SHA)), checks both archives' SHA-256 before extraction
-and caches them under `.toolchain/blood-0.0.23-<sha9>/`, where `<sha9>` is `$(cut -c1-9 scripts/BLOOD_SHA)`. The launcher finds `bin/blood` and `bin/std-store` there (on Windows, `bin/blood.exe` and `share/blood/std-store`, and `setup` then runs [windows-setup.ps1](../scripts/windows-setup.ps1) to stage native dependencies in `target\win`).
+and caches them under `.toolchain/blood-0.0.30-<sha9>/`, where `<sha9>` is `$(cut -c1-9 scripts/BLOOD_SHA)`. The launcher finds `bin/blood` and `bin/std-store` there (on Windows, `bin/blood.exe` and `share/blood/std-store`, and `setup` then runs [windows-setup.ps1](../scripts/windows-setup.ps1) to stage native dependencies in `target\win`).
 The installer uses `curl` over HTTPS and falls back to `gh` if needed. Private mirrors
 can set `BLOODSHOT_TOOLCHAIN_REPO=owner/repo` and authenticate with `gh auth login` or `GH_TOKEN`.
 
-- **Packages.** If `pkg/` is absent, setup copies the 15 workspace packages
+- **Packages.** If `pkg/` is absent, setup copies the 19 workspace packages
   from the bundle. Native sources also include
   headers from `pkg/ui/`. Treat the copy as read-only. Setup checks existing packages
   for manifests and native headers, leaves them in place and rejects symlinks to package
   directories. If your copy is incomplete or from a different revision, move it aside
   and rerun setup. `setup --no-pkg` installs only the toolchain.
 - **Open Image Denoise (macOS arm64).** After installing the toolchain, `setup` runs
-  [install-oidn.sh](../scripts/install-oidn.sh) to download and SHA-256-verify the official
+  [install_oidn.blood](../tools/install_oidn.blood) to download and SHA-256-verify the official
   Metal-enabled [OIDN 2.5.1 release](https://github.com/RenderKit/oidn/releases/tag/v2.5.1)
   into `~/.local/opt/oidn-2.5.1` (symlinked at `~/.local/opt/oidn`), because Homebrew's
   `open-image-denoise` formula omits `libOpenImageDenoise_device_metal`. Skip it with
@@ -50,7 +50,7 @@ can set `BLOODSHOT_TOOLCHAIN_REPO=owner/repo` and authenticate with `gh auth log
   [linked worktrees](../AGENTS.md#worktrees-builds-and-renders) to reuse a local installation.
 - **Upstream development.** `./scripts/bloodshot sync` replaces the packages and resets the
   stores from a matching Blood checkout (`../blood` or `BLOOD_REPO`) at the revision in
-  [scripts/BLOOD_SHA](../scripts/BLOOD_SHA) (`v0.0.23`).
+  [scripts/BLOOD_SHA](../scripts/BLOOD_SHA) (`v0.0.30`).
 
 Compiled films, project tools, performance tools, and `./scripts/bloodshot check`
 all run natively in Blood (plus minimal POSIX/bash glue).
@@ -171,14 +171,8 @@ blood run tools/linux_proof.blood
   let the headless `wgpu-native` compute tracer see non-conformant Vulkan
   adapters such as Mesa Dozen instead of only `llvmpipe`. It is off by default,
   and non-conformant drivers may have missing or broken features.
-* For `Scene3D`, `BLOODSHOT_TRACE=auto` (default, or unset) automatically falls
-  back from `wgpu` to the CPU path tracer (all `60/60` `BsMatExt` words,
-  `Medium3D`/`Vol3D` and analytic `SphereCloud3D`) whenever a scene uses
-  `SphereCloud3D`, `matte_group`, `Material3D.masks` other than fuzz, or
-  `Medium3D` beside a plume. Explicit
-  `BLOODSHOT_TRACE=wgpu` fails with an error instead of dropping them.
-  Light shafts (`Air3D` with lamps) follow on the GPU that traced the frame; a
-  render of only a part of the frame computes them on the CPU.
+* For `Scene3D`, see [wgpu media and fallback](#wgpu-media-and-fallback)
+  for Linux and Windows.
 * `project preview` serves BGRA, PNG and JPEG over JSONL, and with
   `--engine metal` (macOS only) short silent pieces of video:
   `{"at":120,"frames":30,"out":"piece.mp4"}` writes fragmented 10-bit HEVC that
@@ -227,10 +221,10 @@ Bash), which installs `.toolchain/` via `install-toolchain.sh` and then chains
 `windows-setup.ps1`. Setup never changes global tools, the registry or your user
 `PATH`. It downloads and SHA-256-verifies:
 
-- Official `blood-0.0.23-windows-x86_64.zip` (`bin\blood.exe` and
+- Official `blood-0.0.30-windows-x86_64.zip` (`bin\blood.exe` and
   `share\blood\std-store`),
-- The pinned `pkg/` snapshot at [scripts/BLOOD_SHA](../scripts/BLOOD_SHA) (all 9
-  top-level directories and 15 `package.blood` members, copied as real files
+- The pinned `pkg/` snapshot at [scripts/BLOOD_SHA](../scripts/BLOOD_SHA) (all 13
+  top-level directories and 19 `package.blood` members, copied as real files
   with no junctions or symlinks),
 - `wgpu-native` `v29.0.1.1` (MSVC x64 release),
 - `FFmpeg-Builds` `8.1.3` shared development build, regenerating short-format
@@ -281,9 +275,8 @@ source target/win/env.sh
   and D3D12 offers a higher-tier adapter. When D3D12 falls back to FXC as the
   only available backend, `Scene3D` falls back to CPU tracing under
   `BLOODSHOT_TRACE=auto` (and fails with a DXC diagnostic under
-  `BLOODSHOT_TRACE=wgpu`). Scenes using the features listed above likewise fall
-  back to the CPU tracer under `BLOODSHOT_TRACE=auto` (and fail with an error
-  under `BLOODSHOT_TRACE=wgpu`).
+  `BLOODSHOT_TRACE=wgpu`). The same [wgpu media and fallback](#wgpu-media-and-fallback)
+  rules apply on Windows and Linux.
   Set `BLOODSHOT_GPU_INFO=1` (any set value) to log the selected
   adapter and GPU diagnostics to stderr, and one `frame:` line for each
   `Scene3D` frame with the time in each stage. Hardware ray queries need Vulkan and
@@ -372,7 +365,7 @@ execution time of a batch still depends on the GPU and scene.
 
 Direct Vulkan refuses some scenes, and `auto` then gives them to wgpu. These include moving
 or deforming objects, temporal history, reservoir reuse, probe grids, photons, plumes, grooms,
-`SphereCloud3D`, `Medium3D`, woven cloth, sheer and weathering, and also `film_transparent`,
+`SphereCloud3D`, `Medium3D`, material masks, `Material3D.weather`, `Material3D.weave`, and also `film_transparent`,
 `min_inner_reflection`, `BLOODSHOT_DENOISE=oidn` and frames whose pixels need more than one
 4 GiB buffer.
 Auxiliary coat and occlusion maps require ordinary instances.
@@ -400,6 +393,23 @@ To exercise the driver from a POSIX shell:
 ```sh
 BLOODSHOT_TRACE=vulkan BLOOD_NO_VERDICT_CACHE=1 ./scripts/bloodshot test --only src/host/tests/pathtrace_vulkan_tests.blood
 ```
+
+### wgpu media and fallback
+
+On Linux and Windows, wgpu supports `Weave` sheer porosity, active mesh
+`Medium3D` volumes and analytic `SphereCloud3D` surfaces. Check these
+diagnostics when a visible object carries `medium_id`:
+
+* `Scene3D SphereCloud3D medium_id is unsupported on wgpu`: the CPU tracer
+  also ignores the sphere's medium. Use a mesh for volumetric effects.
+* `Scene3D MatExt is unsupported on wgpu`: check for a mesh carrying
+  `medium_id` when no medium table is attached. This can
+  happen with clear refractive glass whose only volume has zero density.
+  Omit the inactive medium to keep the glass on wgpu.
+
+A `Medium3D` beside a plume also runs on the CPU only. In all these cases `BLOODSHOT_TRACE=auto` (the default) falls back to CPU.
+Forcing `BLOODSHOT_TRACE=wgpu` reports an error. Set `BLOODSHOT_GPU_INFO=1`
+to check which backend ran.
 
 ## Standalone CLI (macOS arm64 and Linux x86_64)
 

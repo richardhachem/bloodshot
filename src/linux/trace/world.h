@@ -126,7 +126,7 @@ typedef struct {
   uint32_t count,*lights,light_count,mists;
   float contact_range,contact_loss;
   float inner_reflection; // Trace3D.min_inner_reflection
-  V4 fog0,fog1,fog3,fog4,air0,air1;
+  V4 fog0,fog1,fog3,fog4,air0,air1,env_cam;
   float fog_sun_inscatter,fog_anisotropy;
   Tree tree;
   Tree mist_tree;

@@ -81,6 +81,21 @@ static unsigned bind_pages(const TraceBuffers *b,Extras *extra) {
   }
   return 0x3c;
 }
+// Inspect only validated strips already on the host. Walk lobes together so
+// the first reported pixel is in frame order even for split exposures.
+static bool report_nonfinite_strip(const Pixel *out,size_t size,unsigned width,unsigned y,bool split) {
+  for (size_t j=0;j<size;j++) {
+    for (unsigned plane=0;plane<(split ? 2u : 1u);plane++) {
+      V4 v=out[plane*size+j].total;
+      if (finite3(v.xyz) && isfinite(v.w)) continue;
+      fprintf(stderr,"trace: non-finite wgpu raw %s x=%zu y=%zu r=%g g=%g b=%g w=%g samples=%u\n",
+              plane ? "glossy" : (split ? "diffuse" : "total"),j%width,y+j/width,
+              v.x,v.y,v.z,v.w,out[j].samples);
+      return true;
+    }
+  }
+  return false;
+}
 static const char *trace(Compute *g,TraceBuffers *b,uint64_t key,Exposure *e,const Layout *layout,const Moments *moments) {
   const float *c=e->world->c;
   unsigned passes=(unsigned)c[BS_CAM_PROBE_ITERS];
@@ -130,6 +145,8 @@ static const char *trace(Compute *g,TraceBuffers *b,uint64_t key,Exposure *e,con
   size_t caught_plane=media_plane+(media ? 1 : 0);
   size_t lamp_plane=caught_plane+(e->caught ? 1 : 0);
   size_t planes=lamp_plane+(e->groups ? LampPlanes : 0);
+  bool info=getenv("BLOODSHOT_GPU_INFO")!=NULL;
+  bool inspect_raw=info;
   size_t n=(size_t)max_rows*e->width*planes*sizeof(Pixel);
   if (!bs_reserve(g,&b->result,n,WGPUBufferUsage_Storage|WGPUBufferUsage_CopySrc|WGPUBufferUsage_CopyDst) ||
       !bs_reserve(g,&b->read,n,WGPUBufferUsage_MapRead|WGPUBufferUsage_CopyDst))
@@ -253,6 +270,7 @@ static const char *trace(Compute *g,TraceBuffers *b,uint64_t key,Exposure *e,con
     bs_rows(packet.rows,unpack,&strip);
     size_t bad=atomic_load_explicit(&strip.bad,memory_order_relaxed);
     uint32_t samples=bad<size ? in[bad].samples : 0;
+    if (inspect_raw && bad>=size && report_nonfinite_strip(in,size,e->width,y,split)) inspect_raw=false;
     bs_unmap(b->read);
     if (bad<size) {
       // Drain pending callbacks so device loss or a late driver error is not
@@ -277,7 +295,7 @@ static const char *trace(Compute *g,TraceBuffers *b,uint64_t key,Exposure *e,con
   if (!err && split && e->glossy) e->has_glossy=true;
   if (!err && e->groups) e->has_groups=true;
   if (!err && e->matte) e->has_matte=true;
-  if (!err && getenv("BLOODSHOT_GPU_INFO")) {
+  if (!err && info) {
     size_t table=b->nodes.capacity+b->indices.capacity+b->vertices.capacity+b->atlas.capacity;
     size_t allocated=sc->tables.size+b->batch.size+b->objects.size+b->result.size+b->read.size+b->aux.size;
     const Volume *v=&b->volume;

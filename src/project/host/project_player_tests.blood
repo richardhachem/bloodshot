@@ -329,7 +329,7 @@ priv fn linux_bidi_second_x(text: str, size_pt: u32, face: u32) -> (u64, f32, bo
         let xy = std.slice.new<f32>(len * 2 + 1, 0.0)
         let out = std.slice.new<u8>(len * 4 + 8192, 0u8)
         if std.os.target() is .Linux {
-            count = Host.text_bidi_runs(text, size_pt * 16u32, face, 0u32, 1.0, mut spans, mut xy, mut out)
+            count = Host.text_bidi_runs(text, size_pt * 64u32, face, 0u32, 1.0, mut spans, mut xy, mut out)
         }
         if count >= 2 { x1 = xy[2] }
         for k in 0..count {

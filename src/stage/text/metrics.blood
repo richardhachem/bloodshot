@@ -368,8 +368,8 @@ pub const FACE_BOLD_ITALIC: u8 = 8u8
 pub const FACE_ROUNDED: u8 = 9u8
 pub const FACE_SERIF: u8 = 10u8
 
-/// Exact CoreText vertical font metrics in points at the exact quantized 1/16 pt size
-/// (`floor(size_pt * 16 + 0.5)`, clamped to 1..65535).
+/// Exact CoreText vertical font metrics in points at the exact quantized 1/64 pt size
+/// (`floor(size_pt * 64 + 0.5)`, clamped to 1..65535).
 /// `descent` is positive downward from the baseline (matching `CTFontGetDescent`).
 /// `leading` is the font's line gap (`CTFontGetLeading` on macOS, `hhea.Line_Gap` on Linux).
 @derive(Copy)

@@ -293,7 +293,7 @@ priv fn format_layout_frame_json<Rig: Painter, T: ui.engine.TextSystem>(
         let txt_q = std.json.encode(decode_run_text(bytes, tr.byte_off, tr.byte_len))
         let clip_s = if has_clip { fmt_rect_json(ca[0], ca[1], ca[2], ca[3]) } else { "null" }
         let alpha = finite_f32(a_u8.to_f32() / 255.0)
-        let size_pt = finite_f32(tr.size_milli.to_f32() / 16.0)
+        let size_pt = finite_f32(tr.size_milli.to_f32() / 64.0)
         let overlay_s = if (tr.align & 128u8) != 0u8 { "true" } else { "false" }
         let align_val = (tr.align & 3u8).to_u64()
         let src = if i < sources.runs.len() { sources.runs[i] } else { LayoutSource {} }

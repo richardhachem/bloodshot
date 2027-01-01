@@ -5,7 +5,7 @@ priv struct ProjOpsSel { name: str, path: str, tree: str }
 priv struct ProjOpsTimeRow { at: str, index: i64 }
 priv struct ProjOpsTimes { channel: str, rows: Vec<ProjOpsTimeRow> }
 priv struct ProjOpsGenField { path: str, owner: u8, key: str }
-priv struct ProjOpsCtrl { key: str, index: i64, field: str, kind: str }
+priv struct ProjOpsControl { key: str, index: i64, field: str, kind: str }
 priv fn proj_opsp_is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
 priv fn proj_opsp_is_letter(b: u8) -> bool { (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') }
 priv fn proj_opsp_is_name(s: str) -> bool {

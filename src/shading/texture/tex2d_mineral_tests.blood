@@ -229,7 +229,7 @@ test "bloodshot.mineral: ranges, mean albedo bands, zero-mean height, peak depth
 }
 
 test "bloodshot.mineral: px=16, px=0, age extremes, and degenerate inputs stay finite" {
-    provide { std.tasks.Tasks.Deterministic } {
+    provide { std.tasks.PoolTasks } {
         let kinds = mineral_test_all_kinds()
         for k in 0u64..6u64 {
             let small = mineral_tile(kinds[k], MineralSpec { px: 16u32, seed: 3u32 })
@@ -317,7 +317,7 @@ test "bloodshot.mineral: cracks follow every border between cells" {
 }
 
 test "bloodshot.mineral: pores and gas bubbles end in their own outline, not in a straight cut" {
-    let c = MineralCtx {
+    let c = MineralContext {
         kind: .Limestone, px: 2048u32, inv_px: 1.0f32 / 2048.0f32, size_m: 0.9f32, texel_m: 0.9f32 / 2048.0f32, nyq: 983.0f32
         age: 0.35f32, seed: 1u32, tint_r: 1.0f32, tint_g: 1.0f32, tint_b: 1.0f32
     }
@@ -329,8 +329,8 @@ test "bloodshot.mineral: pores and gas bubbles end in their own outline, not in 
         for i in 0u32..60_000u32 {
             // Six micrometres apart, with the outline as ragged as it gets.
             let u = i.to_f32() * (6.0e-6f32 / 0.9f32)
-            let (open, fill, _) = mineral_limestone_pores(c, u, v, 0.026f32, 0.0085f32, 0.0025f32, 0.011f32, 0.5f32, 0.5f32, -1.0f32, 510u32, 503u32)
-            let pit = mineral_vesicle_tier(c, u, v, 0.012f32, 0.0020f32, 0.0080f32, 0.64f32, 0.64f32, 0.3f32, -1.0f32, 407u32, 415u32)
+            let (open, fill, _) = mineral_limestone_pores(c, u, v, LimestonePoreTier { cx_t: 0.026f32, cy_t: 0.0085f32, rx_lo: 0.0025f32, rx_hi: 0.011f32, p_lo: 0.5f32, p_hi: 0.5f32, seed: 510u32, bed_seed: 503u32 }, -1.0f32)
+            let pit = mineral_vesicle_tier(c, u, v, MineralVesicleTier { cell_m: 0.012f32, d_min: 0.0020f32, d_max: 0.0080f32, p_lo: 0.64f32, p_hi: 0.64f32, seed: 407u32, cl_seed: 415u32 }, 0.3f32, -1.0f32)
             if i > 0u32 {
                 pore = std.f32.max(pore, std.f32.max(std.f32.abs(open - was_open), std.f32.abs(fill - was_fill)))
                 bubble = std.f32.max(bubble, std.f32.abs(pit.cavity - was_cavity))

@@ -2,7 +2,7 @@
 namespace bloodshot
 
 /// Resolved line geometry, style, and evaluation time shared across `rv_*` painters.
-priv struct RevealCtx {
+priv struct RevealContext {
     x: f32
     y: f32
     w: f32
@@ -41,7 +41,7 @@ priv struct RevealRun {
 }
 
 @inline @budget(max_heap_allocs: 0)
-priv fn rv_full_run(ctx: RevealCtx, y: f32, ink: ui.Color, mask: u64, mask_node: u32 = ui.NO_NODE) -> RevealRun {
+priv fn rv_full_run(ctx: RevealContext, y: f32, ink: ui.Color, mask: u64, mask_node: u32 = ui.NO_NODE) -> RevealRun {
     RevealRun { x: ctx.x, y, w: ctx.full_w, tb: ctx.tb, ink, mask, mask_node }
 }
 
@@ -53,12 +53,12 @@ priv struct RvSpan { b0: u64, b1: u64, face: u8, opt: f32 }
 @derive(Copy)
 priv struct RvCursor { milli: f32, cp: u64 }
 
-priv struct RvRollUp { ctx: RevealCtx, at_ns: u64, sp: ui.motion.Spring, lift_em: f32 }
-priv struct RvInkSweep { ctx: RevealCtx, at_ns: u64, dur_ns: u64, hot: ui.Color }
-priv struct RvLetterRise { ctx: RevealCtx, at_ns: u64, lag_ms: u64, sp: ui.motion.Spring }
-priv struct RvKerningSnap { ctx: RevealCtx, at_ns: u64, dur_ns: u64, spread_em: f32, hot: ui.Color }
-priv struct RvSpringPop { ctx: RevealCtx, at_ns: u64, sp: ui.motion.Spring, lift_pt: f32, hot: ui.Color }
-priv struct RvOdometer { ctx: RevealCtx, at_ns: u64, dur_ns: u64, stagger_ms: u64 }
+priv struct RvRollUp { ctx: RevealContext, at_ns: u64, sp: motion.Spring, lift_em: f32 }
+priv struct RvInkSweep { ctx: RevealContext, at_ns: u64, dur_ns: u64, hot: ui.Color }
+priv struct RvLetterRise { ctx: RevealContext, at_ns: u64, lag_ms: u64, sp: motion.Spring }
+priv struct RvKerningSnap { ctx: RevealContext, at_ns: u64, dur_ns: u64, spread_em: f32, hot: ui.Color }
+priv struct RvSpringPop { ctx: RevealContext, at_ns: u64, sp: motion.Spring, lift_pt: f32, hot: ui.Color }
+priv struct RvOdometer { ctx: RevealContext, at_ns: u64, dur_ns: u64, stagger_ms: u64 }
 
 // ── Shared run + mask primitives ───────────────────────────────────────────────────────────────
 

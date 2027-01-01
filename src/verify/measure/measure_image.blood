@@ -214,9 +214,9 @@ priv fn resample_row_linear(rgb: [u8], sw: u64, sy: u64, xf: AxisFilter, mut dst
         for k in k0..k1 {
             let w = xf.weights[k]
             let si = row.wrapping_add(s0 + (k - k0)).wrapping_mul(3)
-            r += ui.srgb_u8_to_linear(rgb[si]) * w
-            g += ui.srgb_u8_to_linear(rgb[si + 1]) * w
-            b += ui.srgb_u8_to_linear(rgb[si + 2]) * w
+            r += color.from_srgb_u8(rgb[si]) * w
+            g += color.from_srgb_u8(rgb[si + 1]) * w
+            b += color.from_srgb_u8(rgb[si + 2]) * w
         }
         let o = dx.wrapping_mul(3)
         dst[o] = r

@@ -6,7 +6,7 @@ namespace bloodshot
 priv const DF_CLI_MAX_RADIUS: u32 = 120u32
 
 /// Parsed options for `image deflicker`.
-priv struct ImgDeflickerOpts {
+priv struct ImgDeflickerOptions {
     in_dir: str
     out_dir: str
     rect: Option<ImgRect>
@@ -73,7 +73,7 @@ priv fn img_deflicker_parse_cuts(raw: str) -> Vec<u64> fails { Error } {
     out
 }
 
-priv fn img_deflicker_parse_args(args: Vec<str>, start: u64) -> Option<ImgDeflickerOpts> fails { Error } {
+priv fn img_deflicker_parse_args(args: Vec<str>, start: u64) -> Option<ImgDeflickerOptions> fails { Error } {
     let in_dir: str = ""
     let out_dir: str = ""
     let rect: Option<ImgRect> = .None
@@ -150,7 +150,7 @@ priv fn img_deflicker_parse_args(args: Vec<str>, start: u64) -> Option<ImgDeflic
         max_gain_ratio: max_gain.to_f32(),
         motion_guard: motion_guard.to_f32(),
     }
-    .Some(ImgDeflickerOpts {
+    .Some(ImgDeflickerOptions {
         in_dir: move in_dir,
         out_dir: move out_dir,
         rect,

@@ -30,7 +30,7 @@ struct VolumePath {
     r:Ray, weight:vec3f, sum:vec3f, veil:vec3f,
     width:f32, spread:f32, minAlpha:f32, pdf:f32, fogOp:f32,
     mask:u32, scatters:u32, maxDepth:u32, event:u32,
-    gone:f32, // from the eye to `r`, through sheer cloth
+    gone:f32, prior:f32, // the way behind `r` without fog yet, and the way before that with it
 }
 fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
     var n=n0;
@@ -130,7 +130,7 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
         let within=hasVolume && inside!=none && mediumId(inside)!=0u;
         if(hasVolume && ((within && hit.id!=none) || (!hasHulls && inside==none && cam.clusters!=0u))) {
             if(within && branch==0u && depth==gaps+1u) {sample.second=hit.t;}
-            var v=VolumePath(r,weight,sample.light,sample.vol,width,spread,minAlpha,pdf,fogOp,mask,scatters,maxDepth,0u,gapped);
+            var v=VolumePath(r,weight,sample.light,sample.vol,width,spread,minAlpha,pdf,fogOp,mask,scatters,maxDepth,0u,max(0.,gapped-fogDist),fogDist);
             walkVolume(&v,inside,hit.t,time,n,key,first,terminal);
             weight=v.weight;sample.light=v.sum;fogOp=v.fogOp;
             if(hasMedia) {sample.vol=v.veil;}
@@ -170,7 +170,7 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
                 if(first && cam.backdrop!=none) {
                     back=cam.backdrop+(p.y-cam.origin)*cam.size.x+p.x;
                 }
-                esc=weight*escape(r.d,pdf,back,weight);
+                esc=weight*escape(r.d,pdf,back,first && mask==1u,weight);
             }
             sample.light+=esc;
             if(hasMedia && first && mask==1u) {sample.sky=esc;}
@@ -282,8 +282,8 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
             continue;
         }
         if(hazy || (hasLocal && !terminal && fogPath && inside==none && cam.fog0.x>0.)) {
-            var from0=r.o;var reach=hit.t;var prior=fogDist;
-            if(first) {from0-=gapped*r.d;reach+=gapped;prior=0.;}
+            var from0=r.o;var reach=hit.t;let prior=fogDist;
+            if(first) {let unfogged=max(0.,gapped-fogDist);from0-=unfogged*r.d;reach+=unfogged;}
             let fog=analyticFog(from0,r.d,reach,prior,fogOp);
             if(fog.w>0.) {
                 let add=weight*(fog.w*fog.xyz);
@@ -579,6 +579,7 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
                                 clamp(l.ps+l.pc+l.pf,.25,.9),fuzzRefl);
                 if(random01(salt^0x77ee963fu)<spec) {
                     l.kd=vec3f(0);
+                    l.through=0.;
                     if(fuzzRefl) {
                         let gsum=l.ps+l.pc+l.pf;
                         l.ps/=gsum;l.pc/=gsum;l.pf=max(0.,1.-l.ps-l.pc);
@@ -588,7 +589,16 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
                         else {l.ps=1.;l.pc=0.;}
                     }
                     weight/=spec;
+                } else if(l.through>0. && random01(salt^0x6b3e19c5u)<l.through) {
+                    var dtGain=1.;
+                    if(hasFuzz && l.fuzzWeight>0.) {
+                        dtGain*=1.-l.fuzzWeight*l.fuzzLtc.z;
+                        l.fuzzWeight=0.;l.pf=0.;
+                    }
+                    weight*=dtGain/(1.-spec);
+                    l.through=1.;l.ps=0.;l.pc=0.;
                 } else {
+                    l.through=0.;
                     let event=diffusePatch(hit.id,s,time,width,draw(n,key+10u),salt);
                     var gain=event.gain;
                     let rw=m.lamp.z<=-1.;

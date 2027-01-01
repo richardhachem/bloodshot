@@ -390,7 +390,7 @@ test "tools.review: lab rejects HDR color_transfer inputs instead of writing unt
             let out = join_path(dir, "out_${trc}.mp4")
             for pair in [(hdr.clone(), sdr.clone()), (sdr.clone(), hdr.clone()), (hdr.clone(), hdr.clone())] {
                 assert try {
-                    let _ = run(["lab", pair.0, pair.1, out.clone()])?; false
+                    let _ = run(["lab", pair.0.clone(), pair.1.clone(), out.clone()])?; false
                 } catch {
                     Fail { code, msg, .. } => code == 1 && msg.contains("unsupported color_transfer") && msg.contains(trc)
                     std.sys.IoError { .. } => false

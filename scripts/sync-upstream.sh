@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Syncs upstream blood pkg/{abi,ui,audio,color,timeline,noise,math,materials,motion} (15 workspace packages incl. nested ui/* and audio/sfx)
+# Syncs upstream blood pkg/{abi,gpu,ui,audio,color,image,timeline,noise,math,materials,motion,text,xml} (19 workspace packages incl. nested ui/*, audio/sfx, and text/font)
 # into gitignored ./pkg (never forked or committed) and installs/builds a matching sealed
 # .blood/std-store from blood's std/. Only a blood checkout is needed.
 set -euo pipefail
@@ -78,8 +78,8 @@ else
   echo "sync-upstream: $BLOOD_DIR has no .git (unpacked archive); skipping pin check" >&2
 fi
 
-TOP_DIRS=(abi ui audio color timeline noise math materials motion)
-PACKAGES=(abi ui ui/authority ui/doc ui/handoff ui/render_plan ui/tokens audio audio/sfx color timeline noise math materials motion)
+TOP_DIRS=(abi gpu ui audio color image timeline noise math materials motion text xml)
+PACKAGES=(abi gpu ui ui/authority ui/doc ui/handoff ui/render_plan ui/tokens audio audio/sfx color image timeline noise math materials motion text/font xml)
 
 mkdir -p "$ROOT/pkg" "$ROOT/.blood"
 chmod -R u+w "$ROOT/pkg" 2>/dev/null || true
@@ -94,8 +94,8 @@ for d in "${TOP_DIRS[@]}"; do
   find "$ROOT/pkg/$d" -type d -name tests -prune -exec rm -rf {} +
   find "$ROOT/pkg/$d" -type f -name '*_tests.blood' -exec rm -f {} +
 done
-# Drop unused nested packages so only the 15 workspace members remain.
-rm -rf "$ROOT/pkg/abi/export_tests" "$ROOT/pkg/math/tex" \
+# Drop unused nested packages so only the 19 workspace members remain.
+rm -rf "$ROOT/pkg/abi/export_tests" "$ROOT/pkg/image/cabi" "$ROOT/pkg/math/tex" \
   "$ROOT/pkg/ui/android" "$ROOT/pkg/ui/app" "$ROOT/pkg/ui/desktop" "$ROOT/pkg/ui/examples" \
   "$ROOT/pkg/ui/inbox" "$ROOT/pkg/ui/ios" "$ROOT/pkg/ui/terminal" "$ROOT/pkg/ui/web"
 # Drop the tests batch and test_deps from each package manifest, and strip `*_tests.blood`
@@ -141,4 +141,4 @@ if [[ "$UPDATE_PIN" -eq 1 ]]; then
   printf '%s\n' "$ACTUAL_SHA" > "$PIN_FILE"
   echo "sync-upstream: pinned scripts/BLOOD_SHA to $ACTUAL_SHA"
 fi
-echo "sync-upstream: synced read-only 15 consolidated pkg/* members and sealed .blood/std-store from $BLOOD_DIR"
+echo "sync-upstream: synced read-only 19 consolidated pkg/* members and sealed .blood/std-store from $BLOOD_DIR"

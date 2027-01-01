@@ -9,7 +9,7 @@ priv const PROJ_OCL_MIN_PIXELS: u64 = 48u64
 priv const PROJ_OCL_OPAQUE: u8 = 236u8
 priv const PROJ_OCL_ANCHOR: u8 = 166u8
 
-priv struct ProjOclErr {
+priv struct ProjOclError {
     message: str
 }
 
@@ -47,8 +47,8 @@ priv struct ProjOclWorst {
     where: PJson
 }
 
-priv fn proj_ocl_err(message: str) -> ProjOclErr {
-    ProjOclErr { message: message.clone() }
+priv fn proj_ocl_err(message: str) -> ProjOclError {
+    ProjOclError { message: message.clone() }
 }
 
 priv fn proj_ocl_blank() -> ProjOclProtection {
@@ -111,7 +111,7 @@ priv fn proj_ocl_values_any(v: PJson) -> bool {
 }
 
 priv fn proj_ocl_planes(clusters: [ProjOclCluster], gaps: (f64, f64), clearance: f64)
-    -> Vec<Vec<u64>> fails { ProjOclErr } {
+    -> Vec<Vec<u64>> fails { ProjOclError } {
     let n = clusters.len()
     let l0 = Vec.filled<f64>(n, 0.0)
     let r0 = Vec.filled<f64>(n, 0.0)
@@ -161,7 +161,7 @@ priv fn proj_ocl_planes(clusters: [ProjOclCluster], gaps: (f64, f64), clearance:
 /// Validate opt-in ink protection for one target and prepare its ownership passes.
 priv fn proj_ocl_protection(target: PJson, source: PJson, doc_w: i64, doc_h: i64,
     frames: [i64], sample_w: i64, min_keep: f64, mut report: PJson)
-    -> ProjOclProtection needs { Host, TextHost } fails { ProjOclErr, ProjError } {
+    -> ProjOclProtection needs { Host, TextHost } fails { ProjOclError, ProjError } {
     let info_entries: Vec<PJsonEntry> = []
     pjson_obj_push(mut info_entries, "min_keep", PJson.Float(min_keep))
     pjson_obj_push(mut info_entries, "min_edge_keep", PJson.Float(PROJ_OCL_MIN_EDGE))
@@ -307,7 +307,7 @@ priv fn proj_ocl_owner(raw: [u8], pixel: u32, palette: [Option<u64>]) -> Option<
 }
 
 priv fn proj_ocl_nearby(raw: [u8], pixel: u32, palette: [Option<u64>], width: i64)
-    -> u64 fails { ProjOclErr } {
+    -> u64 fails { ProjOclError } {
     for rad in 1..4u64 {
         let r = rad.to_i64()
         let owners: Vec<u64> = []
@@ -356,7 +356,7 @@ priv fn proj_ocl_edge_region(side: [u32], name: str, where_v: PJson,
 /// `_regions`: pack one group's ink offsets into the per-pixel loss vector.
 priv fn proj_ocl_regions(width: i64, alpha: [u8], indices: [u32], raw: [u8],
     group: [u64], labels: [str], frame: i64, has_cov: bool, mut coverage: Vec<u8>,
-    mut out: Vec<ProjOclRegion>) fails { ProjOclErr } {
+    mut out: Vec<ProjOclRegion>) fails { ProjOclError } {
     let palette: Vec<Option<u64>> = Vec.filled<Option<u64>>(64u64, .None)
     let oidx: Vec<u64> = []
     let obody: Vec<Vec<u32>> = []

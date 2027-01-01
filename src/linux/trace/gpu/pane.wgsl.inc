@@ -264,7 +264,7 @@ fn dust(p:vec3f,n:vec3f,thick:f32,time:f32,u:vec2f)->vec3f {
 fn terminal(r:Ray,hit:Hit,time:f32,sky:bool,width:f32,scale:vec3f)->vec4f {
     if(hit.id==none) {
         if(!sky) {return vec4f(0);}
-        return vec4f(escape(r.d,0.,none,scale),1);
+        return vec4f(escape(r.d,0.,none,false,scale),1);
     }
     let m=objects[hit.id];
     if(hasMaps && m.finish.w==-3. && m.pbr.y!=0.) {

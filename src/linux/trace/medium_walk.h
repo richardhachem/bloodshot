@@ -555,7 +555,7 @@ int pt_eval_hetero_segment(const World *w, uint32_t med_inst, const BsMedium3D *
   if (hazy && st.heft > 0.f) {
     // Dark smoke hides the haze behind it, never the haze in front.
     float front = 0.f;
-    const V fog_in = pt_fog(w, eye_org, mp->r->d, gone + t0 + st.mid / st.heft, 0.f, 0.f, &front);
+    const V fog_in = pt_fog(w, eye_org, mp->r->d, gone + t0 + st.mid / st.heft, mp->prior, *mp->fog_op, &front);
     const V add = st.lost * (front * fog_in);
     const V glow = st.glow * (1.f - front);
     *mp->sum += add + glow;
@@ -566,7 +566,7 @@ int pt_eval_hetero_segment(const World *w, uint32_t med_inst, const BsMedium3D *
   const bool md_gather = st.sum > 0.f;
   const bool md_scatter = st.stop >= 0.f && lit && !gather;
   if (st.stop >= 0.f && !gather && hazy)
-    pt_fog_veil(w, *mp->r, gone, t0 + st.stop, 0.f, *mp->mask == Primary,
+    pt_fog_veil(w, *mp->r, gone, t0 + st.stop, mp->prior, *mp->mask == Primary,
                 mp->weight, mp->sum, mp->fog_op, mp->eye, mp->lg);
   const uint32_t next_scatters = *mp->scatters < hm->max_scatters ? *mp->scatters + 1u : *mp->scatters;
   if (md_gather || md_scatter) {
@@ -577,7 +577,7 @@ int pt_eval_hetero_segment(const World *w, uint32_t med_inst, const BsMedium3D *
     V md_scale = *mp->weight;
     if (md_gather) {
       float front = 0.f;
-      if (hazy) (void)pt_fog(w, eye_org, mp->r->d, gone + t0 + st.at, 0.f, 0.f, &front);
+      if (hazy) (void)pt_fog(w, eye_org, mp->r->d, gone + t0 + st.at, mp->prior, *mp->fog_op, &front);
       md_scale = (1.f - front) * st.sum * st.part;
     }
     const V md_pos = seg_org + (md_gather ? st.at : st.stop) * mp->r->d;
@@ -593,7 +593,7 @@ int pt_eval_hetero_segment(const World *w, uint32_t med_inst, const BsMedium3D *
   if (st.stop < 0.f) return 0;
   const float t_stop = t0 + st.stop;
   if (gather && hazy)
-    pt_fog_veil(w, *mp->r, gone, t_stop, 0.f, *mp->mask == Primary,
+    pt_fog_veil(w, *mp->r, gone, t_stop, mp->prior, *mp->mask == Primary,
                 mp->weight, mp->sum, mp->fog_op, mp->eye, mp->lg);
   *mp->width += t_stop * (*mp->spread);
   *mp->spread = hi(*mp->spread, 0.35f);

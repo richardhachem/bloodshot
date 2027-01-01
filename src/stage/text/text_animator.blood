@@ -302,6 +302,10 @@ test "bloodshot.textanim: reject invalid dimensions, short buffers and malformed
         let huge = std.f32.from_bits(0x7f7fffffu32)
         assert try { let _ = m.animator_layout("a", TypeStyle { size_pt: nan })?; false }
             catch { TextAnimatorError.InvalidMetrics => true, _ => ? }
+        let at_max = m.animator_layout("", TypeStyle { size_pt: 1023.984375 })?
+        assert at_max.style.size_pt == 1023.984375
+        assert try { let _ = m.animator_layout("", TypeStyle { size_pt: 1024.0 })?; false }
+            catch { TextAnimatorError.InvalidMetrics => true, _ => ? }
         assert try { let _ = m.animator_layout("a", TypeStyle { size_pt: 14.0, face: ui.FACE_USER })?; false }
             catch { TextAnimatorError.InvalidMetrics => true, _ => ? }
         let l = m.animator_layout("a", TypeStyle { size_pt: 14.0 })?

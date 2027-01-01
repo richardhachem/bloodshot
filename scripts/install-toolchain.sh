@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Install the pinned Blood 0.0.23 compiler, standard library, and consolidated workspace
+# Install the pinned Blood 0.0.30 compiler, standard library, and consolidated workspace
 # packages directly from anomalyco/blood GitHub Releases (no custom bundle required).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VER="0.0.23"
+VER="0.0.30"
 BLOOD_SHA="$(tr -d '[:space:]' < "$ROOT/scripts/BLOOD_SHA")"
 # Keep in sync with bloodPkg.source.sha256 in thorn.js and $BloodSrcSha256 in scripts/windows-setup.ps1.
-EXPECTED_SRC_SHA256="c60354962c04f70e8a442c07977edf244d5383e2d626469df023f9e4fc55b4f9"
+EXPECTED_SRC_SHA256="39f95ef60700209a4df1aeeafbdec9ff245df5aa92a552646ff920bee9222ed2"
 REV="${VER}-${BLOOD_SHA:0:9}"
 TAG="v${VER}"
 REPO="${BLOODSHOT_TOOLCHAIN_REPO:-anomalyco/blood}"
@@ -32,15 +32,15 @@ STD_REL="bin/std-store"
 case "$(uname -sm)" in
   "Darwin arm64")
     HOST=macos-arm64
-    EXPECTED_SHA256="f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355"
+    EXPECTED_SHA256="302e8fa1c7cdf15822870f8c4577eb7fd1f4796f06beedba6f545f2ac55007ed"
     ;;
   "Linux x86_64")
     HOST=linux-x86_64
-    EXPECTED_SHA256="22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a"
+    EXPECTED_SHA256="634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab"
     ;;
   "Linux aarch64")
     HOST=linux-arm64
-    EXPECTED_SHA256="d91624e00ac7560d213b17b6e0e44bd147710971a15a4fbd6985bf6efb506d7e"
+    EXPECTED_SHA256="db755c912a1de54152ba1cb7bebcc0cf7266356416df4f29e650df3bae96a387"
     ;;
   MINGW*\ x86_64|MSYS*\ x86_64|CYGWIN*\ x86_64)
     HOST=windows-x86_64
@@ -48,7 +48,7 @@ case "$(uname -sm)" in
     ARCHIVE_EXT="zip"
     BIN_NAME="blood.exe"
     STD_REL="share/blood/std-store"
-    EXPECTED_SHA256="5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc"
+    EXPECTED_SHA256="cd2afe5aeeb4a63d72cf7800b27bb349a99b069ddbae7592852778dbf9fddbec"
     ;;
   *)
     printf 'install-toolchain.sh: no bundle for %s; see docs/setup.md for supported platforms\n' "$(uname -sm)" >&2
@@ -69,7 +69,7 @@ is_link_or_junction() {
   return 1
 }
 
-TOP_DIRS=(abi ui audio color timeline noise math materials motion)
+TOP_DIRS=(abi gpu ui audio color image timeline noise math materials motion text xml)
 MEMBERS="$(grep -Eo '"pkg/[a-z0-9_/]+"' "$ROOT/workspace.blood" | tr -d '"')"
 has_packages() {
   local member header
@@ -92,7 +92,7 @@ stage_packages_from_src() {
     find "$dst_pkg/$d" -type d -name tests -prune -exec rm -rf {} +
     find "$dst_pkg/$d" -type f -name '*_tests.blood' -exec rm -f {} +
   done
-  rm -rf "$dst_pkg/abi/export_tests" "$dst_pkg/math/tex" \
+  rm -rf "$dst_pkg/abi/export_tests" "$dst_pkg/image/cabi" "$dst_pkg/math/tex" \
     "$dst_pkg/ui/android" "$dst_pkg/ui/app" "$dst_pkg/ui/desktop" "$dst_pkg/ui/examples" \
     "$dst_pkg/ui/inbox" "$dst_pkg/ui/ios" "$dst_pkg/ui/terminal" "$dst_pkg/ui/web"
   while IFS= read -r member; do
@@ -155,6 +155,7 @@ download() {
     "$win_tar" -xf "$(cygpath -w "$archive")" -C "$(cygpath -w "$STAGE/toolchain")"
   else
     mkdir -p "$STAGE/toolchain/bin"
+    chmod go-w "$STAGE/toolchain" "$STAGE/toolchain/bin"
     tar -xzf "$archive" -C "$STAGE/toolchain/bin"
     chmod +x "$STAGE/toolchain/bin/blood"
   fi
@@ -188,6 +189,7 @@ download() {
 
 # One installer at a time. Publish complete directories on the same filesystem.
 mkdir -p "$ROOT/.toolchain"
+chmod go-w "$ROOT/.toolchain"
 STAGE="$ROOT/.toolchain/.install-${REV}"
 if ! mkdir -m 700 "$STAGE"; then
   echo "install-toolchain.sh: check for another setup before removing $STAGE" >&2

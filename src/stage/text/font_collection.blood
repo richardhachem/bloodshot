@@ -8,8 +8,8 @@
 /// `FaceTable.measure`, and `SfText.animator_layout` (shaped glyph outline triangles).
 namespace bloodshot
 
-priv const TTC_MAX_FACES: u64 = 4096
-priv const TTC_MAX_EXTRACT_BYTES: u64 = 268435456 // 256 MiB
+priv const TTC_MAX_FACES: u32 = 4096u32
+priv const TTC_MAX_EXTRACT_BYTES: u64 = text.font.MAX_FONT_BYTES
 priv const SFNT_CHECKSUM_MAGIC: u64 = 0xB1B0AFBA
 
 @derive(Copy)
@@ -21,28 +21,22 @@ priv struct SfntTableRec {
 
 @inline
 priv fn sfnt_be_u16(data: [u8], at: u64) -> u16 {
-    ((data[at].to_u16() << 8) | data[at + 1].to_u16())
+    std.bytes.load_u16_be(data, at)
 }
 
 @inline
 priv fn sfnt_be_u32(data: [u8], at: u64) -> u32 {
-    (data[at].to_u32() << 24)
-        | (data[at + 1].to_u32() << 16)
-        | (data[at + 2].to_u32() << 8)
-        | data[at + 3].to_u32()
+    std.bytes.load_u32_be(data, at)
 }
 
 @inline
 priv fn sfnt_tag_eq(data: [u8], at: u64, tag: str) -> bool {
-    data[at] == tag.byte(0)
-        && data[at + 1] == tag.byte(1)
-        && data[at + 2] == tag.byte(2)
-        && data[at + 3] == tag.byte(3)
+    std.bytes.eq(data[at..at + 4], tag)
 }
 
 @inline
 priv fn sfnt_tag_u32(a: u8, b: u8, c: u8, d: u8) -> u32 {
-    (a.to_u32() << 24) | (b.to_u32() << 16) | (c.to_u32() << 8) | d.to_u32()
+    text.font.Tag.from_bytes([a, b, c, d]).to_u32()
 }
 
 @inline
@@ -69,41 +63,47 @@ priv fn sfnt_valid_psname(s: str) -> bool {
     true
 }
 
-/// Returns the byte offset of each face's sfnt offset table inside `data` (one entry `[0]` for a
-/// standalone `.ttf`/`.otf`, or `numFonts` entries for a `ttcf` v1/v2 `.ttc`/`.otc`).
-priv fn sfnt_face_offsets(data: [u8]) -> Vec<u64> fails { Error } {
-    if data.len() < 12 {
-        fail err(ErrorKind.Io, "font data is shorter than a 12-byte sfnt header")
-    }
-    if sfnt_tag_eq(data, 0, "ttcf") {
-        let major = sfnt_be_u16(data, 4)
-        let minor = sfnt_be_u16(data, 6)
-        if (major != 1u16 && major != 2u16) || minor != 0u16 {
-            fail err(ErrorKind.Io, "unsupported ttcf collection version $major.$minor")
-        }
-        let count = sfnt_be_u32(data, 8).to_u64()
-        if count < 1 || count > TTC_MAX_FACES {
-            fail err(ErrorKind.Io, "invalid ttcf face count $count")
-        }
-        let dir_end = 12 + 4 * count
-        let header = dir_end + (if major == 2u16 { 12u64 } else { 0u64 })
-        if header > data.len() {
-            fail err(ErrorKind.Io, "truncated ttcf collection header")
-        }
-        let offs = Vec.with_capacity<u64>(count)
-        for i in 0..count {
-            let off = sfnt_be_u32(data, 12 + 4 * i).to_u64()
-            if off < header || off + 12 > data.len() {
-                fail err(ErrorKind.Io, "invalid ttcf face offset at index $i")
+/// Validates an SFNT or `ttcf` v1/v2 container via `text.font.collection_count`, extending the
+/// accepted `ttcf` face count from `text.font.MAX_COLLECTION_FACES` (256) up to `TTC_MAX_FACES`
+/// (4096) to preserve prior compatibility.
+priv fn sfnt_collection_count(data: [u8]) -> u32 fails { text.font.Error } {
+    try { text.font.collection_count(data)? } catch {
+        e => {
+            if e.kind is .LimitExceeded && e.at == 8u64 && data.len() >= 12u64 && sfnt_tag_eq(data, 0, "ttcf") {
+                let count = sfnt_be_u32(data, 8)
+                if count <= TTC_MAX_FACES {
+                    let major = sfnt_be_u16(data, 4)
+                    let header = 12u64 + 4u64 * count.to_u64() + (if major == 2u16 { 12u64 } else { 0u64 })
+                    if header > data.len() {
+                        fail text.font.Error { kind: .Truncated, at: 12u64 }
+                    }
+                    return count
+                }
             }
-            offs.push(off)
+            fail e
+        },
+    }
+}
+
+/// Returns the byte offset of each face's sfnt offset table inside `data` (one entry `[0]` for a
+/// standalone `.ttf`/`.otf`, or `numFonts` entries up to `TTC_MAX_FACES` (4096) for a
+/// `ttcf` v1/v2 `.ttc`/`.otc`), validated via `sfnt_collection_count`.
+priv fn sfnt_face_offsets(data: [u8]) -> Vec<u64> fails { Error } {
+    let count = try { sfnt_collection_count(data)?.to_u64() } catch {
+        e => fail err(ErrorKind.Io, e.message()),
+    }
+    if !sfnt_tag_eq(data, 0, "ttcf") { return [0u64] }
+    let major = sfnt_be_u16(data, 4)
+    let header = 12u64 + 4u64 * count + (if major == 2u16 { 12u64 } else { 0u64 })
+    let offs = Vec.with_capacity<u64>(count)
+    for i in 0..count {
+        let off = sfnt_be_u32(data, 12 + 4 * i).to_u64()
+        if off < header || off + 12 > data.len() {
+            fail err(ErrorKind.Io, "invalid ttcf face offset at index $i")
         }
-        return offs
+        offs.push(off)
     }
-    if !sfnt_is_face_magic(data, 0) {
-        fail err(ErrorKind.Io, "unrecognized font header (expected ttcf, 0x00010000, true, or OTTO)")
-    }
-    [0u64]
+    offs
 }
 
 /// Parses and bounds-checks the sfnt table directory starting at `start`.

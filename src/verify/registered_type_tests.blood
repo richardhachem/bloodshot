@@ -264,7 +264,7 @@ test "bloodshot.verify: draw_text fits all bundled registered fonts without fals
             }
         }
 
-        // Multiple sizes, including a non-1/16 pt fractional size on uncovered UTF-8.
+        // Multiple sizes, including a non-1/64 pt fractional size on uncovered UTF-8.
         let plex = "assets/fonts/ibm-plex-mono-400.ttf"
         let slot = 240u8
         for pt in [12.0f32, 14.3, 18.0, 36.0, 48.0] {

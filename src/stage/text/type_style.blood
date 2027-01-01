@@ -251,12 +251,12 @@ pub fn FaceTable.measure(face: u8) -> Option<FaceTable> needs { TextHost } {
     if ok { .Some(FaceTable { face, adv_em, kern_key, kern_em, caret_em }) } else { .None }
 }
 
-/// The size CoreText sets `size_pt` at: exact sixteenths of a point
-/// (`floor(size_pt * 16 + 0.5)`, clamped to 1..65535), and never under 6 pt.
+/// The size CoreText sets `size_pt` at: exact sixty-fourths of a point
+/// (`floor(size_pt * 64 + 0.5)`, clamped to 1..65535), and never under 6 pt.
 pub fn face_set_pt(size_pt: f32) -> f32 {
-    let scaled = size_pt * 16.0
+    let scaled = size_pt * 64.0
     let milli: u16 = if !(scaled > 1.0) { 1u16 } else if scaled >= 65535.0 { 65535u16 } else { (scaled + 0.5).to_u16() }
-    let pt = milli.to_f32() / 16.0
+    let pt = milli.to_f32() / 64.0
     if pt < 6.0 { 6.0 } else { pt }
 }
 

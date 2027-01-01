@@ -295,7 +295,7 @@ pub fn SharedSheet.set_at(sh: SharedSheet, mut seq: Seq, at_ns: u64, pose: Sheet
 }
 
 /// Springs all `SharedSheet` channels toward `pose` at absolute `at_ns` (velocity-preserving).
-pub fn SharedSheet.morph_at(sh: SharedSheet, mut seq: Seq, at_ns: u64, pose: SheetPose, sp: ui.motion.Spring) {
+pub fn SharedSheet.morph_at(sh: SharedSheet, mut seq: Seq, at_ns: u64, pose: SheetPose, sp: motion.Spring) {
     sh.frame.spring_at(mut seq, at_ns, pose.frame, sp)
     sh.fill.spring_at(mut seq, at_ns, pose.fill, sp)
     sh.rim.spring_at(mut seq, at_ns, pose.rim, sp)

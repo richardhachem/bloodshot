@@ -101,7 +101,7 @@ test "bloodshot.sand_slope: open edges drain sand and conserve total plus exited
     let poured = 0.0
     let exited = 0.0
     let saw_flow = false
-    provide { std.tasks.Tasks.Deterministic } {
+    provide { std.tasks.PoolTasks } {
         for k in 0u32..180u32 {
             if k < 40u32 {
                 let dv = 0.0005f32

@@ -127,6 +127,21 @@ test "text_raster: multi-line left/center/right alignment, descenders, and draw_
     }
 }
 
+test "text_raster: size_px enforces the 1/64 pt native ceiling" {
+    provide { TextHost } {
+        let at_max = measure_raster_text("", TextRasterOptions { size_px: 1023.984375 })?
+        assert at_max.lines == 0 && at_max.ascent_px > 0.0
+        let over_max = try {
+            let _ = measure_raster_text("", TextRasterOptions { size_px: 1024.0 })?
+            false
+        } catch {
+            Error { kind: ErrorKind.Verify, .. } => true
+            other => fail other
+        }
+        assert over_max
+    }
+}
+
 priv fn test_bake_label(mut g: Geometry3D) -> Map3D needs { TextHost } fails { Error } {
     let img = Color2D.fill(64u32, 32u32, Rgba2D { r: 0.9, g: 0.9, b: 0.9, a: 1.0 })
     img.draw_text("BAR", TextRasterOptions { size_px: 18.0, x_px: 8.0, y_px: 6.0 })?

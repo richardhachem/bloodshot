@@ -165,7 +165,7 @@ test "bloodshot.sand_slope: closed-edge volume conservation over 500 steps" {
     let s = SandSlope.new(cfg, [])?
     let poured = 0.0
     let dt = 1.0f32 / 60.0f32
-    provide { std.tasks.Tasks.Deterministic } {
+    provide { std.tasks.PoolTasks } {
         for step_i in 0u32..500u32 {
             if step_i < 120u32 {
                 let dv = 0.00025f32

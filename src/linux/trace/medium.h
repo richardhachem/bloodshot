@@ -36,7 +36,7 @@ typedef struct {
   float *fog_op;
   PtMedia *eye;
   PtLightGroups *lg;
-  float gone;
+  float gone,prior; // the way behind `r` without fog yet, and the way before that with it
   bool hazy;
 } PtMedPath;
 

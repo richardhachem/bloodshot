@@ -15,7 +15,7 @@ priv const LABEL_MAE_MAX: f64 = 10.0
 priv struct Fail { msg: str }
 priv fn err(msg: str) -> Fail { Fail { msg: msg.clone() } }
 
-priv struct Ctx {
+priv struct Context {
     cli: str,
     binary: str,
     font: str,
@@ -226,7 +226,7 @@ priv fn json_eq(a: view std.json.Value, b: view std.json.Value, skip_key: str, p
     }
 }
 
-priv fn run_frames(ctx: Ctx, movie: str, out: str, extra: [str]) -> std.json.Value
+priv fn run_frames(ctx: Context, movie: str, out: str, extra: [str]) -> std.json.Value
     needs { std.sys.Process, std.sys.Env } fails { Fail, std.sys.IoError } {
     // The built command must finish with no ffmpeg, magick or Python on PATH.
     let args: Vec<str> = [movie.clone()]
@@ -251,7 +251,7 @@ priv fn run_cli(cli: str, args: [str]) -> Vec<u8>
     run_ok(cli, args, "", .None)?
 }
 
-priv fn compare(ctx: Ctx, movie: str, extra: [str], picture_height: u64) -> std.json.Value
+priv fn compare(ctx: Context, movie: str, extra: [str], picture_height: u64) -> std.json.Value
     needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Fail, std.sys.IoError } {
     let native = join_path(ctx.dir, "native.png")
     let reference = join_path(ctx.dir, "reference.png")
@@ -320,7 +320,7 @@ priv fn same_file(a: str, b: str) -> bool needs { std.sys.Fs } {
     sa.file_id() is .Some(fa) && sb.file_id() is .Some(fb) && fa == fb
 }
 
-priv fn test_center_step_and_boundaries(ctx: Ctx)
+priv fn test_center_step_and_boundaries(ctx: Context)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Fail, std.sys.IoError } {
     for center in [0u64, 12u64, 35u64] {
         let got = compare(ctx, ctx.clip, ["--around", "f$center", "--span", "6", "--step", "2"], 288)?
@@ -336,7 +336,7 @@ priv fn test_center_step_and_boundaries(ctx: Ctx)
     }
 }
 
-priv fn test_portrait_no_audio(ctx: Ctx)
+priv fn test_portrait_no_audio(ctx: Context)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Fail, std.sys.IoError } {
     let got = compare(ctx, ctx.silent, ["--around", "f5"], 768)?
     let fs = frames_list(got)?
@@ -346,7 +346,7 @@ priv fn test_portrait_no_audio(ctx: Ctx)
     }
 }
 
-priv fn test_downscale_with_explicit_chroma_location(ctx: Ctx)
+priv fn test_downscale_with_explicit_chroma_location(ctx: Context)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Fail, std.sys.IoError } {
     // The scale filter's use of H.264 chroma siting changed in FFmpeg 9.1.
     // Compare to the installed filter, including when it honors the metadata.
@@ -356,7 +356,7 @@ priv fn test_downscale_with_explicit_chroma_location(ctx: Ctx)
     let _ = compare(ctx, movie, ["--around", "f2", "--span", "1"], 288)?
 }
 
-priv fn test_full_range_with_nearby_keyframes(ctx: Ctx)
+priv fn test_full_range_with_nearby_keyframes(ctx: Context)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Fail, std.sys.IoError } {
     let movie = join_path(ctx.dir, "full-range.mp4")
     let _ = ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=480x200:r=24:d=1",
@@ -369,7 +369,7 @@ priv fn test_full_range_with_nearby_keyframes(ctx: Ctx)
         MAC_PIC_MAE_MAX, "full-range f12 pixels differ")?
 }
 
-priv fn test_delayed_audio_and_caption_rounding(ctx: Ctx)
+priv fn test_delayed_audio_and_caption_rounding(ctx: Context)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Fail, std.sys.IoError } {
     let movie = join_path(ctx.dir, "delayed.mov")
     let _ = ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=480x278:r=32:d=1",
@@ -387,7 +387,7 @@ priv fn test_delayed_audio_and_caption_rounding(ctx: Ctx)
     check(pl > 0.1, "expected last frame peak > 0.1, got $pl")?
 }
 
-priv fn test_full_size_still(ctx: Ctx)
+priv fn test_full_size_still(ctx: Context)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Fail, std.sys.IoError } {
     let out = join_path(join_path(ctx.dir, "nested"), "still.png")
     let fs = frames_list(run_frames(ctx, ctx.clip, out, ["--at", "f11"])?)?
@@ -400,7 +400,7 @@ priv fn test_full_size_still(ctx: Ctx)
         MAC_PIC_MAE_MAX, "full-size still f11 pixels differ")?
 }
 
-priv fn test_sparse_order_and_duplicates(ctx: Ctx)
+priv fn test_sparse_order_and_duplicates(ctx: Context)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Fail, std.sys.IoError } {
     let out = join_path(ctx.dir, "picks.png")
     let fs = frames_list(run_frames(ctx, ctx.clip, out, ["--at", "35,f0,11,35", "--no-audio"])?)?
@@ -458,7 +458,7 @@ priv fn check_label_bar(rgb: [u8], stride: u64, rect: CropSpec, label: str) fail
 
 priv struct GuardFiles { previous: str, link: Option<str>, alias: str, uncreated: str }
 
-priv fn check_rejected(ctx: Ctx, g: GuardFiles, src: str, out: str, extra: [str])
+priv fn check_rejected(ctx: Context, g: GuardFiles, src: str, out: str, extra: [str])
     needs { std.sys.Fs, std.sys.Process } fails { Fail, std.sys.IoError } {
     let args: Vec<str> = [src.clone()]
     for a in extra { args.push(a.clone()) }
@@ -476,7 +476,7 @@ priv fn check_rejected(ctx: Ctx, g: GuardFiles, src: str, out: str, extra: [str]
     check(!std.sys.Fs.exists(g.uncreated)?, "uncreated directory was created")?
 }
 
-priv fn test_rejections_leave_files_intact(ctx: Ctx)
+priv fn test_rejections_leave_files_intact(ctx: Context)
     needs { std.sys.Fs, std.sys.Process } fails { Fail, std.sys.IoError } {
     let vfr = join_path(ctx.dir, "vfr.mp4")
     let _ = ffmpeg(["-i", ctx.clip.clone(), "-an", "-vf", "select=not(eq(n\\,5))",
@@ -510,7 +510,7 @@ priv fn test_rejections_leave_files_intact(ctx: Ctx)
     check_rejected(ctx, g, ctx.clip, "${g.uncreated}/out.png/", ["--at", "0"])?
 }
 
-priv fn test_rounded_movie_timescale_edits(ctx: Ctx)
+priv fn test_rounded_movie_timescale_edits(ctx: Context)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Fail, std.sys.IoError } {
     // FFmpeg's MP4 muxer rounds elst durations onto mvhd's 1000 Hz clock when
     // requested (or by default on FFmpeg 8), e.g. 36036/30000 s -> 1202/1000 s.
@@ -574,7 +574,7 @@ priv fn run_all() needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdi
     let silent = join_path(dir, "silent.mp4")
     let _ = ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=144x256:r=24:d=0.5", "-c:v", "libx264", silent.clone()])?
 
-    let ctx = Ctx { cli, binary, font, dir: dir.clone(), clip, silent, has_magick: has_on_path("magick") }
+    let ctx = Context { cli, binary, font, dir: dir.clone(), clip, silent, has_magick: has_on_path("magick") }
     test_center_step_and_boundaries(ctx)?
     test_portrait_no_audio(ctx)?
     test_downscale_with_explicit_chroma_location(ctx)?

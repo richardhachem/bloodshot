@@ -52,7 +52,7 @@ priv fn CaptionEvalOut.audit(out: CaptionEvalOut) -> Vec<ui.AuditWarning> {
     let advs: Vec<f32> = []
     for i in 0..out.fb.runs.len() {
         let tr = out.fb.runs[i]
-        let pt = tr.size_milli.to_f32() / 16.0
+        let pt = tr.size_milli.to_f32() / 64.0
         let font = ui.Font.sized(pt, tr.face)
         let gm = text.line(font, out.text_bytes, tr.byte_off, tr.byte_len)
         advs.push(gm.w)

@@ -198,7 +198,7 @@ priv fn animator_line(
 
 /// Split at explicit line breaks (CRLF is one). Empty lines consume a line rank and a line
 /// height, not a character. Words are runs separated by Unicode whitespace. A failed measure
-/// never substitutes guessed glyph widths. The native size bucket tops out at 65535/16 pt.
+/// never substitutes guessed glyph widths. The native size bucket tops out at 65535/64 pt.
 pub fn SfText.animator_layout(m: SfText, text: str, style: TypeStyle) -> TextAnimatorLayout
     needs { TextHost } fails { TextAnimatorError } {
     m.animator_layout_bounded(text, style, bloodshot.gpu.GPU_MAX_TRIS)?
@@ -210,7 +210,7 @@ pub const TEXT_MESH_MAX_TRIS: u64 = 32768
 pub fn SfText.animator_layout_bounded(m: SfText, text: str, style: TypeStyle, cap: u64) -> TextAnimatorLayout
     needs { TextHost } fails { TextAnimatorError } {
     if cap > TEXT_MESH_MAX_TRIS { fail TextAnimatorError.TriangleBudget }
-    if !(style.size_pt > 0.0 && style.size_pt <= 4095.9375 && m.line > 0.0 && m.line <= 1024.0
+    if !(style.size_pt > 0.0 && style.size_pt <= 1023.984375 && m.line > 0.0 && m.line <= 1024.0
         && m.ascent >= 0.0 && m.ascent <= 1024.0 && style.tracking_em.abs() <= 1024.0) {
         fail TextAnimatorError.InvalidMetrics
     }

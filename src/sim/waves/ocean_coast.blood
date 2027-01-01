@@ -97,7 +97,7 @@ pub struct OceanMistSpec {
 pub struct OceanMistPuff { pub pose: Transform3D, pub mist: Mist3D }
 
 @derive(Copy)
-priv struct OceanCoastCtx {
+priv struct OceanCoastContext {
     priv active: bool = false, priv cos_p: f32 = 1.0, priv sin_p: f32 = 0.0, priv phase: f32 = 0.0
     priv wind_x: f32 = 1.0, priv wind_z: f32 = 0.0, priv k_surge: f32 = 1.0, priv hs_m: f32 = 1.0
 }
@@ -405,12 +405,12 @@ pub fn OceanCoast.sample(c: OceanCoast, x: f32, z: f32) -> OceanCoastSample {
     (t, want, 1.0 / want)
 }
 
-priv fn ocean_coast_ctx(o: Ocean, coast: OceanCoast, t: f64, hs_m: f32) -> OceanCoastCtx {
+priv fn ocean_coast_ctx(o: Ocean, coast: OceanCoast, t: f64, hs_m: f32) -> OceanCoastContext {
     let (tw, _eff, inv_p) = ocean_coast_loop_clock(t, coast.spec.surf_period_s, o.loop_period_s)
     let u = tw * inv_p
     let ph = (u - std.f64.floor(u)) * std.f64.TAU
     let wd = if std.f32.is_finite(o.wind_dir_rad) { o.wind_dir_rad.to_f64() } else { 0.0 }
-    OceanCoastCtx {
+    OceanCoastContext {
         active: true,
         cos_p: std.f64.cos(ph).to_f32(), sin_p: std.f64.sin(ph).to_f32(), phase: ph.to_f32(),
         wind_x: std.f64.cos(wd).to_f32(), wind_z: std.f64.sin(wd).to_f32(),
@@ -421,7 +421,7 @@ priv fn ocean_coast_ctx(o: Ocean, coast: OceanCoast, t: f64, hs_m: f32) -> Ocean
 
 /// Apply shoaling, shoreline chop damping, and incoming surging run-up to one LEAN sample.
 @inline priv fn ocean_coast_modulate(
-    c: OceanCoast, ctx: OceanCoastCtx, x: f64, z: f64, ls: OceanLeanSample,
+    c: OceanCoast, ctx: OceanCoastContext, x: f64, z: f64, ls: OceanLeanSample,
 ) -> OceanLeanSample {
     let (xf, zf) = (x.to_f32(), z.to_f32())
     let cs = c.sample(xf, zf)
@@ -462,7 +462,7 @@ priv fn ocean_coast_ctx(o: Ocean, coast: OceanCoast, t: f64, hs_m: f32) -> Ocean
 /// Evaluate live-waterline contact foam, warped surging/receding surf rings,
 /// shore-normal drainage streaks, depth-limited reef breaking, and submerged aeration.
 @inline priv fn ocean_coast_eval_surf(
-    c: OceanCoast, ctx: OceanCoastCtx, wx: f32, wy: f32, wz: f32,
+    c: OceanCoast, ctx: OceanCoastContext, wx: f32, wy: f32, wz: f32,
 ) -> OceanCoastSurf {
     if c.spec.surf_strength <= 0.0 { return OceanCoastSurf {} }
     let cs = c.sample(wx, wz)

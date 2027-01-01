@@ -183,7 +183,7 @@ CTFontRef bs_tm_get_font_locked(uint16_t size_milli, uint8_t face) {
             return g_fonts[i].font;
         }
     }
-    CGFloat pt = (CGFloat)size_milli / 16.0;
+    CGFloat pt = (CGFloat)size_milli / 64.0;
     if (pt < 6.0) pt = 6.0;
     CTFontRef base = NULL;
     if (g_user_faces[face]) {

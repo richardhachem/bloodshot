@@ -99,7 +99,7 @@ The rest of this page is the official introduction.
 
 > [!WARNING]
 > **Bloodshot is early (`0.1.0`) and will change a lot, with no backward compatibility before `1.0`.**
-> It targets Blood `0.0.23`.
+> It targets Blood `0.0.30`.
 
 Write a film in code instead of clicking through five different apps. Bloodshot
 combines 3D modeling, path tracing, simulation, 2D motion graphics, compositing,

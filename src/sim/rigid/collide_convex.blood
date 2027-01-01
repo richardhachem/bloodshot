@@ -158,8 +158,7 @@ priv fn convex_sat_hull_faces(
 }
 
 priv fn convex_emit_pair_manifold(
-    has_a: bool,
-    has_b: bool,
+    has_both_faces: bool,
     normal_b_to_a: V3,
     depth: f32,
     fallback_pt: V3,
@@ -167,7 +166,7 @@ priv fn convex_emit_pair_manifold(
     mut sc: RigidScratch,
     mut out: Vec<RawContact>,
 ) {
-    if has_a && has_b {
+    if has_both_faces {
         let align_a = -sc.face_a.normal.dot(normal_b_to_a)
         let align_b = sc.face_b.normal.dot(normal_b_to_a)
         if align_a > 0.70f32 || align_b > 0.70f32 {
@@ -222,7 +221,7 @@ priv fn collide_convex_convex(
     }
     let has_a = convex_best_face(hulls[ha_idx.to_u64()], pa, qa, n.mul(-1.0f32), mut sc.face_a)
     let has_b = convex_best_face(hulls[hb_idx.to_u64()], pb, qb, n, mut sc.face_b)
-    convex_emit_pair_manifold(has_a, has_b, n, depth, pt, surface_b, mut sc, mut out)
+    convex_emit_pair_manifold(has_a && has_b, n, depth, pt, surface_b, mut sc, mut out)
 }
 
 priv fn collide_convex_obb(
@@ -268,7 +267,7 @@ priv fn collide_convex_obb(
     }
     let has_a = convex_best_face(hulls[ha_idx.to_u64()], pa, qa, n.mul(-1.0f32), mut sc.face_a)
     obb_best_face(ob, n, mut sc.face_b)
-    convex_emit_pair_manifold(has_a, true, n, depth, pt, surface_b, mut sc, mut out)
+    convex_emit_pair_manifold(has_a, n, depth, pt, surface_b, mut sc, mut out)
 }
 
 priv fn collide_convex_sphere(
@@ -315,6 +314,12 @@ priv fn collide_convex_capsule(
     }
 }
 
+@derive(Copy)
+priv struct ConvexTriTarget {
+    priv a: V3, priv b: V3, priv c: V3, priv normal: V3
+    priv active_mask: u8, priv id: u32
+}
+
 /// Append contacts for one `ConvexHull` (A) against one CCW `StaticTriMesh`
 /// triangle `(a, b, c)` with unit normal `tri_n` (B) into `sc.manifold_raw`.
 /// Clips the hull's best opposing face against the triangle when aligned with
@@ -322,10 +327,11 @@ priv fn collide_convex_capsule(
 priv fn collide_convex_triangle(
     hulls: Vec<ConvexHull>,
     ha_idx: u32, pos: V3, rot: RigidQuat,
-    a: V3, b: V3, c: V3, tri_n: V3, active_mask: u8, tri_id: u32,
+    tri: ConvexTriTarget,
     surface_b: SurfaceKind,
     mut sc: RigidScratch,
 ) {
+    let (a, b, c, tri_n, active_mask, tri_id) = (tri.a, tri.b, tri.c, tri.normal, tri.active_mask, tri.id)
     let sa = SupportShape.Hull { hull_idx: ha_idx, pos, rot }
     let st = SupportShape.Triangle { a, b, c }
     let (ov, hit_opt) = gjk_epa_query(sa, st, hulls, mut sc)

@@ -37,13 +37,13 @@ extern pthread_mutex_t     g_tm_mu;
 extern CTFontDescriptorRef g_user_faces[BS_FACE_SLOTS];
 extern BsFaceTable        *g_tables[BS_FACE_SLOTS];
 
-// Exact replica of `txb_size_milli` in `pkg/ui/mac/metal_mac.m:706-712`
-// and `ui.size_pt_to_milli` in `pkg/ui/gpu_abi.blood`: floor(size_pt * 16 + 0.5),
+// Exact replica of `txb_size_milli` in `pkg/ui/mac/metal_mac.m`
+// and `size_pt_to_milli` in `pkg/ui/gpu/abi.blood`: floor(size_pt * 64 + 0.5),
 // clamped to 1..65535. Invalid sizes return 0.
 static inline uint16_t size_milli_bucket_c(float size_pt) {
     if (!(size_pt > 0.0f) || !isfinite(size_pt)) return 0u;
-    if (size_pt >= 4095.9375f) return 65535u;
-    long long sm = llround((double)size_pt * 16.0);
+    if (size_pt >= 1023.984375f) return 65535u;
+    long long sm = llround((double)size_pt * 64.0);
     if (sm < 1) sm = 1;
     return (uint16_t)sm;
 }

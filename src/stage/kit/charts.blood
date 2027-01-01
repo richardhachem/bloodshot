@@ -234,7 +234,7 @@ pub struct BarChartSpec {
     pub t_ns: u64 = 0u64
     pub start_ns: u64 = 0u64
     pub stagger_ms: u64 = 40u64
-    pub spring: ui.motion.Spring = ui.motion.Spring { duration: 0.45, bounce: 0.08 }
+    pub spring: motion.Spring = motion.Spring { duration: 0.45, bounce: 0.08 }
     pub style: BarChartStyle = BarChartStyle.document()
     pub alpha: f32 = 1.0
 }

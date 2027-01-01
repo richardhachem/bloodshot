@@ -401,7 +401,7 @@ pub fn Stage.at(st: Stage, id: TrackId, s: Sample) -> f32 {
     st.tl.at(id, s.t_ns)
 }
 
-pub fn Stage.pose(st: Stage, id: TrackId, s: Sample) -> ui.motion.Pose {
+pub fn Stage.pose(st: Stage, id: TrackId, s: Sample) -> motion.Pose {
     st.tl.pose(id, s.t_ns)
 }
 

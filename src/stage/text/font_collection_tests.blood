@@ -209,6 +209,35 @@ test "bloodshot.text.ttc: malformed and truncated buffers fail without trapping"
     let head_tag = sfnt_tag_u32('h', 'e', 'a', 'd')
     sfnt_put_be_u32(mut dup_tag, 20 + 12 + 16, head_tag)
     assert (try { ttc_list_faces(dup_tag.view_of())? }).is_err()
+
+    // Collections with 257..=4096 faces remain accepted (above text.font.MAX_COLLECTION_FACES = 256),
+    // while 4097 faces and truncated 257-face headers fail closed.
+    let head = test_make_head_table()
+    let nt = test_make_name_table("Shared-Regular", false)
+    let nfaces: u64 = 257u64
+    let hdr = 12u64 + 4u64 * nfaces
+    let dir_off = hdr
+    let head_off = dir_off + 12u64 + 32u64
+    let nt_off = head_off + ((head.len() + 3u64) & 0xFFFFFFFFFFFFFFFCu64)
+    let big = std.bytes.Bytes.new()
+    big.push_str("ttcf")
+    big.push_u16_be(1u16)
+    big.push_u16_be(0u16)
+    big.push_u32_be(nfaces.to_u32())
+    for _ in 0..nfaces { big.push_u32_be(dir_off.to_u32()) }
+    big.push_u32_be(0x00010000u32)
+    big.push_u16_be(2u16); big.push_u16_be(32u16); big.push_u16_be(1u16); big.push_u16_be(0u16)
+    big.push_u32_be(head_tag); big.push_u32_be(0u32); big.push_u32_be(head_off.to_u32()); big.push_u32_be(head.len().to_u32())
+    big.push_u32_be(sfnt_tag_u32('n', 'a', 'm', 'e')); big.push_u32_be(0u32); big.push_u32_be(nt_off.to_u32()); big.push_u32_be(nt.len().to_u32())
+    big.push_bytes(head.view_of()); test_pad4(mut big)
+    big.push_bytes(nt.view_of()); test_pad4(mut big)
+    let big_bytes = std.bytes.Bytes.into_vec(move big)
+    let big_names = ttc_list_faces(big_bytes.view_of())?
+    assert big_names.len() == 257u64 && big_names[256] == "Shared-Regular"
+    assert (try { ttc_list_faces(big_bytes.view_of()[0..hdr - 4u64])? }).is_err()
+    let too_many = big_bytes.clone()
+    sfnt_put_be_u32(mut too_many, 8, 4097u32)
+    assert (try { ttc_list_faces(too_many.view_of())? }).is_err()
 }
 
 test "bloodshot.text.ttc: real bundled fonts pack, list, extract, and register by PostScript name" {

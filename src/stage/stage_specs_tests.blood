@@ -579,7 +579,7 @@ test "bloodshot.stage_specs: draw_text grows line box symmetrically for tall fac
     stage_apply_auto_text(h.stage, h.slab.v.decl, mut h.slab.laid)
     for i in 0..ex_snap.len() { assert h.slab.laid.target[i] == ex_snap[i] }
 
-    // 4. Scalar guards and 6 pt 1/16 pt downward-rounding headroom.
+    // 4. Scalar guards and 6 pt 1/64 pt downward-rounding headroom (6.03124 covers up to 1/32 pt).
     assert auto_text_want_h(lh64, std.f32.NAN, DESC_PT) == lh64
     assert auto_text_want_h(lh64, 100.0, 0.0) == lh64
     assert auto_text_want_h(line_height(6.03124), 20.0, 6.03124) < 6.0 * ui.engine.RUN_WRAP_HEIGHT_RATIO

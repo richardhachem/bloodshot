@@ -179,46 +179,34 @@ priv fn glbe_append_flipped_normal(maps: [u32], rec: GlbeMapRec, mut out: std.by
     if rec.kind == GLBE_MAP_ENCODED || rec.kind == GLBE_MAP_HDR16 || rec.kind == GLBE_MAP_R16 || rec.kind == GLBE_MAP_VOL3D {
         fail err(ErrorKind.Io, "glb: flip_normal_y requires raw RGBA8, RGBA16, or RG16 normal map")
     }
-    let w = rec.width.to_u64(); let h = rec.height.to_u64()
+    let n = rec.width.to_u64() * rec.height.to_u64()
     let stride = if rec.kind == GLBE_MAP_NORM16 { 2u64 } else { 1u64 }
-    let filtered: Vec<u8> = Vec.with_capacity(h * (1 + w * 4))
+    let pixels: Vec<u8> = Vec.with_capacity(n * 4)
     let scale = 2.0f32 / 65535.0f32
-    for y in 0..h {
-        filtered.push(1u8)
-        let pr = 0u8
-        let pg = 0u8
-        let pb = 0u8
-        let pa = 0u8
-        let row = rec.word_off + y * w * stride
-        for x in 0..w {
-            let r = 0u8
-            let g = 0u8
-            let b = 0u8
-            let a = 255u8
-            let lo = maps[row + x * stride]
-            if rec.kind == GLBE_MAP_RGBA8 {
-                r = (lo & 0xFFu32).to_u8(); g = 255u8 - ((lo >> 8) & 0xFFu32).to_u8()
-                b = ((lo >> 16) & 0xFFu32).to_u8(); a = ((lo >> 24) & 0xFFu32).to_u8()
-            } else if rec.kind == GLBE_MAP_NORM16 {
-                let hi = maps[row + x * 2 + 1]
-                r = ((lo >> 8) & 0xFFu32).to_u8(); g = 255u8 - ((lo >> 24) & 0xFFu32).to_u8()
-                b = ((hi >> 8) & 0xFFu32).to_u8(); a = ((hi >> 24) & 0xFFu32).to_u8()
-            } else {
-                let sx = (lo & 0xFFFFu32).to_f32() * scale - 1.0f32
-                let sy = -((lo >> 16).to_f32() * scale - 1.0f32)
-                let inv = 1.0f32 / std.f32.sqrt(sx * sx + sy * sy + 1.0f32)
-                r = glbe_u8_unit(sx * inv * 0.5f32 + 0.5f32)
-                g = glbe_u8_unit(sy * inv * 0.5f32 + 0.5f32)
-                b = glbe_u8_unit(inv * 0.5f32 + 0.5f32)
-            }
-            glbe_push_sub_rgba(mut filtered, [r, g, b, a], [pr, pg, pb, pa])
-            pr = r
-            pg = g
-            pb = b
-            pa = a
+    for i in 0..n {
+        let r = 0u8
+        let g = 0u8
+        let b = 0u8
+        let a = 255u8
+        let lo = maps[rec.word_off + i * stride]
+        if rec.kind == GLBE_MAP_RGBA8 {
+            r = (lo & 0xFFu32).to_u8(); g = 255u8 - ((lo >> 8) & 0xFFu32).to_u8()
+            b = ((lo >> 16) & 0xFFu32).to_u8(); a = ((lo >> 24) & 0xFFu32).to_u8()
+        } else if rec.kind == GLBE_MAP_NORM16 {
+            let hi = maps[rec.word_off + i * 2 + 1]
+            r = ((lo >> 8) & 0xFFu32).to_u8(); g = 255u8 - ((lo >> 24) & 0xFFu32).to_u8()
+            b = ((hi >> 8) & 0xFFu32).to_u8(); a = ((hi >> 24) & 0xFFu32).to_u8()
+        } else {
+            let sx = (lo & 0xFFFFu32).to_f32() * scale - 1.0f32
+            let sy = -((lo >> 16).to_f32() * scale - 1.0f32)
+            let inv = 1.0f32 / std.f32.sqrt(sx * sx + sy * sy + 1.0f32)
+            r = glbe_u8_unit(sx * inv * 0.5f32 + 0.5f32)
+            g = glbe_u8_unit(sy * inv * 0.5f32 + 0.5f32)
+            b = glbe_u8_unit(inv * 0.5f32 + 0.5f32)
         }
+        glbe_push_rgba(mut pixels, r, g, b, a)
     }
-    glbe_append_png_filtered(mut out, rec.width, rec.height, filtered.view_of())
+    glbe_append_png_rgba(mut out, rec.width, rec.height, move pixels)?
     "image/png"
 }
 

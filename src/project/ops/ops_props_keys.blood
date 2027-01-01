@@ -441,16 +441,16 @@ priv fn proj_opsp_retime(
         fail proj_ops_err("${kind}: no keys selected on ${target} in the ${clock} range")
     }
 }
-priv fn proj_opsp_controls(record: PJson) -> Vec<ProjOpsCtrl> fails { ProjError } {
+priv fn proj_opsp_controls(record: PJson) -> Vec<ProjOpsControl> fails { ProjError } {
     let refs = proj_ops_effect_curves(record)?
     let eff_v = pjson_get(record, "effects") ?? PJson.Arr([])
     let .Arr(effs) = eff_v else { return [] }
-    let out: Vec<ProjOpsCtrl> = []
+    let out: Vec<ProjOpsControl> = []
     for r in 0..refs.len() {
         let idx = refs[r].0.to_i64()
         let field = refs[r].1.clone()
         let kind = pjson_get_str(effs[refs[r].0], "type") ?? ""
-        out.push(ProjOpsCtrl { key: "effects[${idx}].${field}", index: idx, field: field, kind: kind })
+        out.push(ProjOpsControl { key: "effects[${idx}].${field}", index: idx, field: field, kind: kind })
     }
     out
 }
@@ -466,7 +466,7 @@ priv fn proj_opsp_retime_keys_result(record: PJson, op: PJson) -> PJson fails { 
     let curves = pjson_get(record, "transform") ?? PJson.Obj([])
     if !pjson_is_obj(curves) { fail proj_ops_err("transform must be an object") }
     let props = proj_opsp_key_props(pjson_clone(op), pjson_clone(curves))?
-    let controls: Vec<ProjOpsCtrl> = []
+    let controls: Vec<ProjOpsControl> = []
     let any_effects = false
     for pi in 0..props.len() {
         if props[pi] is .Str(s) && s.starts_with("effects") { any_effects = true }

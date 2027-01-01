@@ -143,10 +143,10 @@ test "bloodshot.billow: fresh rim is crisper and heavier than aged rim" {
     let spec = BillowSpec { seed: 9u32 }
     let lo = v3(-0.9, -0.9, -0.9)
     let hi = v3(0.9, 0.9, 0.9)
-    let fresh = provide { std.tasks.Tasks.Deterministic } {
+    let fresh = provide { std.tasks.PoolTasks } {
         bake_billows([Puff { center: v3(0.0, 0.0, 0.0), radius: 0.55, age: 0.0, seed: 5u32 }], lo, hi, 0.03, spec)?
     }
-    let aged = provide { std.tasks.Tasks.Deterministic } {
+    let aged = provide { std.tasks.PoolTasks } {
         bake_billows([Puff { center: v3(0.0, 0.0, 0.0), radius: 0.55, age: 1.0, seed: 5u32 }], lo, hi, 0.03, spec)?
     }
     let (m_fresh, g_fresh, n_fresh) = billow_test_rim_stats(fresh)

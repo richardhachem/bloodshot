@@ -31,7 +31,7 @@ static const uint32_t PaneImage=UINT32_MAX-2;
 static inline __attribute__((always_inline)) V path(
     bool simple,const Exposure *e,unsigned pixel,Ray r,Lens lens,float time,
     Net n,const float *bg,Guide *g,unsigned count,float *meter,V *diff_out,
-    PtMedia *eye,PtLightGroups *lg,PtFilm *film,PtCatch *caught) {
+    PtMedia *eye,PtLightGroups *lg,PtFilm *film,PtCatch *caught,bool *sheer_primary) {
   const World *w=e->world;
   const float *c=w->c;
   bool split=diff_out!=NULL;
@@ -59,7 +59,7 @@ static inline __attribute__((always_inline)) V path(
   }
   PtMedPath mp={&r,&mask,&weight,&sum,&width,&spread,&min_alpha,&last_gloss,&pdf,&last_dist,
                 &fire_share,&last_lt_pos,&last_lt_n,&receiver,&caustic,&fog_path,&guide_chain,
-                &med_scatters,&limit,&fog_op,eye,lg,0.f,false};
+                &med_scatters,&limit,&fog_op,eye,lg,0.f,0.f,false};
   PtGlassSplit gsplit={0};
   for (unsigned branch=0;branch<2;branch++) {
   if (branch) {
@@ -100,7 +100,7 @@ static inline __attribute__((always_inline)) V path(
     if (!simple && w->med_tlas_nulls && found(h)) pt_resolve_null_medium_hit(w,r,mask,time,&h);
     if (first_surf && mask==Indirect) { g->id=PaneImage; last_gloss=rgb(1); }
     if (mask!=Primary) guide_chain=false;
-    mp.gone=sheer_z; mp.hazy=hazy;
+    mp.gone=hi(0.f,sheer_z-fog_dist); mp.prior=fog_dist; mp.hazy=hazy;
     if (!simple && w->med_analytic && !inside) {
       int act=pt_walk_analytic_media(w,found(h) ? h.t : INFINITY,time,n,key,fg,first_surf,terminal,&mp);
       if (act==1) continue;
@@ -117,7 +117,7 @@ static inline __attribute__((always_inline)) V path(
         break;
       }
       V esc=weight*(terminal ? pt_escaped_direct(w,r.d,pdf,lg,weight)
-                             : pt_escaped(w,r.d,pdf,first_surf ? bg : NULL,lg,weight));
+                             : pt_escaped(w,r.d,pdf,first_surf ? bg : NULL,first_surf && mask==Primary,lg,weight));
       sum+=esc;
       if (eye && first_surf && mask==Primary) eye->sky=esc;
       break;
@@ -162,7 +162,7 @@ static inline __attribute__((always_inline)) V path(
       continue;
     }
     if (hazy) {
-      pt_fog_veil(w,r,sheer_z,h.t,0.f,mask==Primary,&weight,&sum,&fog_op,eye,lg);
+      pt_fog_veil(w,r,hi(0.f,sheer_z-fog_dist),h.t,fog_dist,mask==Primary,&weight,&sum,&fog_op,eye,lg);
       fog_dist=sheer_z+h.t;
     } else if (!terminal && fog_path && !inside && w->fog0.x>0.f) {
       pt_fog_veil(w,r,0.f,h.t,fog_dist,false,&weight,&sum,&fog_op,NULL,lg);
@@ -173,6 +173,10 @@ static inline __attribute__((always_inline)) V path(
         o->ext && (o->ext->sheer&BS_MAT_EXT_SHEER_COVER_MASK)!=0u && thin_cross<16u) {
       V sg_raw,hp;
       float td=pt_sheer_hit_tau(w,h,o->ext->sheer,r.d,time,&sg_raw,&hp);
+      // A blocked quartet can have zero variance even with light behind the
+      // weave. Keep this pixel's budget from the first possible camera gap,
+      // regardless of which side of the random draw the sample lands on.
+      if (first_surf && td>0.f) *sheer_primary=true;
       if (td>0.f && uniform((n.seed+key+0x9e3779b9u*n.sample)^0x6d2b79f5u)<td) {
         if (first_surf) {
           if (g->id!=PaneImage) g->id=UINT32_MAX;
@@ -470,7 +474,7 @@ static inline __attribute__((always_inline)) void pixels(Exposure *e,unsigned y,
     V worst=rgb(0),next=rgb(0),worst_d=rgb(0),next_d=rgb(0);
     Guide guide={.id=PaneImage};
     unsigned guide_n=0,second_n=0;
-    bool mixed=false;
+    bool mixed=false,sheer_primary=false;
     for (;n.sample<count;n.sample++) {
       float t=draw(n,c[BS_CAM_LENS_RADIUS] || c[BS_CAM_CLOSE_LENS_RADIUS] ? 4 : 2);
       Lens l=c[BS_CAM_CLOSE_TAN_HALF_FOV] ? pt_lens(c,t) : e->lens;
@@ -485,7 +489,8 @@ static inline __attribute__((always_inline)) void pixels(Exposure *e,unsigned y,
       PtLightGroups slg;
       if (want_groups) memset(&slg,0,sizeof slg);
       V value=path(simple,e,pixel,r,l,t,n,bg,&g,count,&meter,split ? &dval : NULL,
-                   want_media ? &eye : NULL,want_groups ? &slg : NULL,cut ? &film : NULL,e->caught ? &caught : NULL);
+                   want_media ? &eye : NULL,want_groups ? &slg : NULL,cut ? &film : NULL,e->caught ? &caught : NULL,
+                   &sheer_primary);
       if (cut) { fsum.hit+=film.hit; fsum.clear+=film.clear; }
       csum.share+=caught.share; csum.open+=caught.open; csum.lost+=caught.lost; csum.power+=caught.power;
       if (want_groups)
@@ -534,7 +539,7 @@ static inline __attribute__((always_inline)) void pixels(Exposure *e,unsigned y,
       }
       if (split) { total+=moment(dval); gtotal+=moment(value-dval); }
       else total+=moment(value);
-      if (c[BS_CAM_ADAPTIVE_ERROR]>0 && guide.rough>=0 &&
+      if (c[BS_CAM_ADAPTIVE_ERROR]>0 && !sheer_primary && guide.rough>=0 &&
           (!c[BS_CAM_HISTORY_COUNT] || !c[BS_CAM_EDGE_BUDGET] || count<c[BS_CAM_EDGE_BUDGET])) {
         float a=n.sample+1,light=lum(value)+film.clear,delta=light-mean;
         mean+=delta/a;

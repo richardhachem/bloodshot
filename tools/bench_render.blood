@@ -11,7 +11,7 @@ usage: bench_render [--save-baseline] [--check-parity] [--full-4x] [--only-parit
 """
 
 priv struct Stopped { code: u8, message: str }
-priv struct Ctx { root: str, bin: str, perf_dir: str, tmp_dir: str }
+priv struct Context { root: str, bin: str, perf_dir: str, tmp_dir: str }
 priv struct Stats { median: f64, mad: f64, min: f64, max: f64, runs: Vec<f64> }
 @derive(Copy) priv struct BaselineRefs { lines: u64, av_1x_bytes: u64, av_4x_bytes: u64 }
 @derive(Copy) priv struct AvParity { psnr_db: f64, max_delta_f15: i64 }
@@ -302,7 +302,7 @@ priv fn render_args(out_path: str, extra: [str]) -> Vec<str> {
     args
 }
 
-priv fn bench_render(ctx: Ctx, spec: BenchSpec, extra: [str]) -> Metric
+priv fn bench_render(ctx: Context, spec: BenchSpec, extra: [str]) -> Metric
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Stopped, std.sys.IoError } {
     let out_path = join_path(ctx.tmp_dir, spec.out_name)
     let args = render_args(out_path, extra)
@@ -328,7 +328,7 @@ priv fn bench_render(ctx: Ctx, spec: BenchSpec, extra: [str]) -> Metric
     }
 }
 
-priv fn bench_lint(ctx: Ctx, warmup: u64, runs: i64) -> Metric
+priv fn bench_lint(ctx: Context, warmup: u64, runs: i64) -> Metric
     needs { std.sys.Process, std.sys.Clock } fails { Stopped, std.sys.IoError } {
     for _ in 0..warmup { let _ = run_cmd(ctx.bin, ["--lint", "--json"], ctx.root)? }
     let count: u64 = if runs > 0 { runs.to_u64() } else { 0 }
@@ -357,7 +357,7 @@ priv fn compute_framemd5(root: str, mp4: str) -> str needs { std.sys.Process, st
     "${std.text.join(lines, "\n")}\n"
 }
 
-priv fn check_av(ctx: Ctx, ref_name: str, tmp_name: str, extra: [str]) -> Option<AvParity>
+priv fn check_av(ctx: Context, ref_name: str, tmp_name: str, extra: [str]) -> Option<AvParity>
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Stopped, std.sys.IoError } {
     let ref_mp4 = join_path(ctx.perf_dir, ref_name)
     if !exists_follow(ref_mp4) { return .None }
@@ -379,7 +379,7 @@ priv fn check_av(ctx: Ctx, ref_name: str, tmp_name: str, extra: [str]) -> Option
     .Some(AvParity { psnr_db: psnr, max_delta_f15: max_byte_diff(a, b) })
 }
 
-priv fn save_baseline(ctx: Ctx) -> BaselineRefs needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Stopped, std.sys.IoError } {
+priv fn save_baseline(ctx: Context) -> BaselineRefs needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Stopped, std.sys.IoError } {
     std.sys.Fs.make_dir_all(ctx.perf_dir)?
     let ff_mp4 = join_path(ctx.tmp_dir, "base_ff.mp4")
     let _ = run_cmd(ctx.bin, render_args(ff_mp4, FF_PARITY), ctx.root)?
@@ -397,7 +397,7 @@ priv fn save_baseline(ctx: Ctx) -> BaselineRefs needs { std.sys.Fs, std.sys.Proc
     }
 }
 
-priv fn check_parity(ctx: Ctx) -> Parity needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Stopped, std.sys.IoError } {
+priv fn check_parity(ctx: Context) -> Parity needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Stopped, std.sys.IoError } {
     let ff_ref = join_path(ctx.perf_dir, "baseline.framemd5")
     let ff_exact: Option<bool> = if exists_follow(ff_ref) {
         let ff_mp4 = join_path(ctx.tmp_dir, "chk_ff.mp4")
@@ -486,7 +486,7 @@ priv fn run(args: [str]) -> u8
     let tmp_dir = if tmp_env.len() > 0 {
         if cwd != root && !std.path.is_abs_in(std.path.host_flavor(), tmp_env) { std.sys.Fs.resolve(tmp_env)? } else { tmp_env }
     } else { join_path(std.sys.temp_dir(), "bloodshot-perf-tmp") }
-    let ctx = Ctx {
+    let ctx = Context {
         root: root.clone(), bin: join_path(join_path(root, "target"), "hex_spotlight${std.os.os_names(std.os.target()).exe_suffix}"), perf_dir: join_path(root, "perf"),
         tmp_dir: tmp_dir.clone()
     }
@@ -637,14 +637,14 @@ test "tools.bench_render: benchmarks a stub binary and rejects bad lint JSON" {
         let perf_dir = join_path(abs, "perf")
         std.sys.Fs.make_dir_all(tmp)?
         provide { FakeBench(stub.clone(), bad.clone()) } {
-            let ctx = Ctx { root: abs.clone(), bin: stub, perf_dir: perf_dir.clone(), tmp_dir: tmp.clone() }
+            let ctx = Context { root: abs.clone(), bin: stub, perf_dir: perf_dir.clone(), tmp_dir: tmp.clone() }
             let m = bench_render(ctx, BenchSpec { key: "k", name: "n", out_name: "out.mp4", warmup: 1, runs: 3, expected: 100 }, ["--fps", "60"])?
             assert m.frames == 100 && m.internal_ms.median == 200.0 && m.fps == .Some(500.0)
             let want_out = join_path(tmp, "out.mp4")
             assert m.sample_line == .Some("rendered: $want_out (100 frames [0..100) in 200 ms)")
             let l = bench_lint(ctx, 1, 2)?
             assert l.internal_ms.median == 33.0 && l.fps == .None && l.sample_line == .None
-            let bad_ctx = Ctx { root: abs.clone(), bin: bad, perf_dir, tmp_dir: tmp }
+            let bad_ctx = Context { root: abs.clone(), bin: bad, perf_dir, tmp_dir: tmp }
             assert try {
                 let _ = bench_lint(bad_ctx, 0, 1)?; false
             } catch {

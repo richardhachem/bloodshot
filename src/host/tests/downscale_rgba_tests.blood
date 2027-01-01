@@ -97,7 +97,7 @@ priv fn make_synth_rgba(side: u64) -> Vec<u8> {
 /// `dw x dw`, composited in linear light over `bg` at `alpha`, encoded as opaque sRGB RGBA8.
 priv fn ref_composite_rgba(src: [u8], sw: u64, dw: u64, alpha: f32, bg: ui.Color) -> (Vec<u8>, Vec<f32>) {
     let lut: Vec<f32> = Vec.filled<f32>(256, 0.0)
-    for i in 0..256u64 { lut[i] = ui.srgb_u8_to_linear(i.to_u8()) }
+    for i in 0..256u64 { lut[i] = color.from_srgb_u8(i.to_u8()) }
     let out: Vec<u8> = Vec.filled<u8>(dw * dw * 4, 255u8)
     let out_a: Vec<f32> = Vec.filled<f32>(dw * dw, 0.0)
     let scale = sw.to_f32() / dw.to_f32()

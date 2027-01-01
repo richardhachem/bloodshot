@@ -1,6 +1,7 @@
 /// Pure-Blood lossless 16-bit RGB/RGBA PNG encoder and atomic writer (`bit_depth = 16`,
 /// `color_type = 2` or `6`, big-endian `u16` samples, adaptive None/Sub/Up/Paeth scanline
 /// filtering at 6- or 8-byte pixel stride, RFC 1950/1951 DEFLATE, exact IEEE CRC-32).
+/// Kept over `pkg/image.png_encode_16` until upstream gains SIMD Paeth and an in-place/slice path.
 namespace bloodshot
 
 priv const PNG16_DEFLATE_LEVEL: u8 = 6u8

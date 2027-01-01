@@ -516,7 +516,7 @@ test "bloodshot.ocean_coast: bake_coastal_view matches bake_view in deep water p
             foam: OceanFoam { steps: 2u32 },
             optics: OceanOptics {},
         }
-        let (b_open, b_coast) = provide { std.tasks.Tasks.Deterministic } {
+        let (b_open, b_coast) = provide { std.tasks.PoolTasks } {
             (ocean.bake_view(0.5, view_open, OceanFoam { steps: 2u32 }, OceanOptics {})?, ocean.bake_coastal_view(0.5, coast, opts)?)
         }
         let (open_foam, open_rms) = patch_foam_and_rms(b_open)

@@ -60,7 +60,7 @@ test "bloodshot.type: tracked_glyph_x clamps past end and face_set_pt guards NaN
     assert face_set_pt(-10.0) == 6.0
     assert face_set_pt(0.0) == 6.0
     assert face_set_pt(24.0) == 24.0
-    assert face_set_pt(99999.0) == 65535.0 / 16.0
+    assert face_set_pt(99999.0) == 65535.0 / 64.0
 }
 
 @derive(Copy)

@@ -199,12 +199,12 @@ fn volumeLight(p:vec3f,m:Phase,u:vec3f,time:f32,murk:Murk,scale:vec3f)->vec3f {
     tally(light.lamp,scale*power);
     return power;
 }
-fn eyeFog(v:ptr<function,VolumePath>,dist:f32,op:f32)->vec4f {
+fn eyeFog(v:ptr<function,VolumePath>,dist:f32)->vec4f {
     let r=(*v).r;
-    return analyticFog(r.o-(*v).gone*r.d,r.d,(*v).gone+dist,0.,op);
+    return analyticFog(r.o-(*v).gone*r.d,r.d,(*v).gone+dist,(*v).prior,(*v).fogOp);
 }
 fn volumeVeil(v:ptr<function,VolumePath>,dist:f32) {
-    let fog=eyeFog(v,dist,(*v).fogOp);
+    let fog=eyeFog(v,dist);
     if(fog.w<=0.) {return;}
     let add=(*v).weight*(fog.w*fog.xyz);
     (*v).sum+=add;
@@ -303,7 +303,7 @@ fn walkVolume(v:ptr<function,VolumePath>,owner:u32,reach:f32,time:f32,n:Net,key:
 
         if(hazy && heft>0.) {
             // Dark smoke hides the haze behind it, never the haze in front.
-            let fog=eyeFog(v,part.near+middle/heft,0.);
+            let fog=eyeFog(v,part.near+middle/heft);
             let add=lost*(fog.w*fog.xyz);
             (*v).sum+=add+glow*(1.-fog.w);
             tally(0u,add);
@@ -321,7 +321,7 @@ fn walkVolume(v:ptr<function,VolumePath>,owner:u32,reach:f32,time:f32,n:Net,key:
             var murk=Murk(part.id,1.,2.,hash32(wkey^0x7f4a7c15u));
             if(chosen) {
                 power=total*picked;
-                if(hazy) {power*=1.-eyeFog(v,part.near+spot,0.).w;}
+                if(hazy) {power*=1.-eyeFog(v,part.near+spot).w;}
                 where0=spot;
                 murk.rate=8.;
             } else if(similarity) {murk.scale=similar(base,next);}

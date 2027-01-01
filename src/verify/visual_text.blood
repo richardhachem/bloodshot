@@ -48,11 +48,11 @@ pub fn FaceTables.slot(t: FaceTables, face: u8) -> Option<u64> {
 }
 
 /// Returns the cached whole-line `exact_advance` (pt) for an uncovered registered-face string at
-/// quantized `size_milli` (1/16 pt), measuring and caching it on first sight.
+/// quantized `size_milli` (1/64 pt), measuring and caching it on first sight.
 priv fn FaceTables.exact_uncovered(mut t: FaceTables, face: u8, size_milli: u16, s: str) -> f32 needs { TextHost } {
     let key = exact_run_key(face, size_milli, s)
     if t.exact.lookup(key) is .Some(cached) { return cached }
-    let w = exact_advance(s, size_milli.to_f32() / 16.0, face)
+    let w = exact_advance(s, size_milli.to_f32() / 64.0, face)
     if std.f32.is_finite(w) && w >= 0.0 {
         t.exact.insert(move key, w)
     }
@@ -81,11 +81,11 @@ priv fn measure_uncovered_runs(
     }
 }
 
-/// Quantizes `size_pt` to 1/16 pt the same way `ui.engine.text_run` encodes `TextRun.size_milli`.
+/// Quantizes `size_pt` to 1/64 pt the same way `ui.engine.text_run` encodes `TextRun.size_milli`.
 priv fn run_size_milli(size_pt: f32) -> u16 {
     if !(size_pt > 0.0) { return 0u16 }
-    if size_pt >= 4095.9375 { return 65535u16 }
-    let q = std.f32.floor(size_pt * 16.0 + 0.5)
+    if size_pt >= 1023.984375 { return 65535u16 }
+    let q = std.f32.floor(size_pt * 64.0 + 0.5)
     if q < 1.0 { 1u16 } else if q >= 65535.0 { 65535u16 } else { q.to_u16() }
 }
 
@@ -262,7 +262,9 @@ priv fn record_word_collision(p: WordPair, text_bytes: [u8], mut hits: Vec<WordC
         if same_ab || same_ba {
             let next_span = if h.last_frame == f { h.span_frames } else { h.span_frames + 1 }
             let next_min = if gap < h.min_gap_pt { gap } else { h.min_gap_pt }
-            hits[hi] = WordCollisionHit { last_frame: f, span_frames: next_span, min_gap_pt: next_min, ..h }
+            hits[hi].last_frame = f
+            hits[hi].span_frames = next_span
+            hits[hi].min_gap_pt = next_min
             return
         }
     }
@@ -454,7 +456,7 @@ pub fn frame_min_font_pt(fb: ui.engine.FrameBuffers, cur_min: f32) -> f32 {
     for i in 0..fb.runs.len() {
         let r = fb.runs[i]
         if r.rgba[3] < 128u8 || r.byte_len == 0u32 { continue }
-        let pt = r.size_milli.to_f32() / 16.0
+        let pt = r.size_milli.to_f32() / 64.0
         if pt > 0.0 && (best <= 0.0 || pt < best) { best = pt }
     }
     best
@@ -516,7 +518,7 @@ test "bloodshot.verify: a measured FaceTables judges a registered face at CoreTe
             clip: std.simd.f32x4.from_array([0.0, 0.0, 0.0, 0.0])
             byte_off: 0u32
             byte_len: s.len.to_u32()
-            size_milli: (pt * 16.0).to_u16()
+            size_milli: (pt * 64.0).to_u16()
             face: 206u8
             align: 0u8
             rgba: [245u8, 245u8, 247u8, 255u8]

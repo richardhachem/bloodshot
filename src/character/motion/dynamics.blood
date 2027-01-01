@@ -299,7 +299,7 @@ priv fn perf_dyn_effort(demand: [f64], fps: f64, initial: f64) -> (Vec<f64>, Vec
     (activation, fatigue, effort)
 }
 
-priv struct PerfDynArmCtx {
+priv struct PerfDynArmContext {
     at: Vec<PerfVec3>
     acc: Vec<PerfVec3>
     share: Vec<f64>
@@ -315,7 +315,7 @@ priv struct PerfDynArmSpec {
     left_side: bool
 }
 priv fn perf_dyn_arm(
-    p: [PerfVec3], g: [PerfMat3], ctx: PerfDynArmCtx, spec: PerfDynArmSpec,
+    p: [PerfVec3], g: [PerfMat3], ctx: PerfDynArmContext, spec: PerfDynArmSpec,
 ) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
     let n_frames = spec.n_frames
     let body = spec.body
@@ -395,7 +395,7 @@ priv fn perf_dyn_analyze(
         com.push(pv3((cb.x * body + b.x * l) / total, (cb.y * body + b.y * l) / total, (cb.z * body + b.z * l) / total))
     }
     let margin_m = perf_dyn_margin(p, g, com.view_of(), left, right, scale)
-    let arm_ctx = PerfDynArmCtx {
+    let arm_ctx = PerfDynArmContext {
         at: move at, acc: move acc, share: move share, shares: move shares, box_force: move box_force,
     }
     let (ml, rl, sl) = perf_dyn_arm(p, g, arm_ctx, PerfDynArmSpec { n_frames, body, scale, fps, left_side: true })

@@ -77,7 +77,7 @@ priv struct ImageMipCache {
 
 priv fn build_srgb_lut() -> Vec<f32> {
     let lut: Vec<f32> = Vec.filled<f32>(256, 0.0)
-    for i in 0..256u64 { lut[i] = ui.srgb_u8_to_linear(i.to_u8()) }
+    for i in 0..256u64 { lut[i] = color.from_srgb_u8(i.to_u8()) }
     lut
 }
 

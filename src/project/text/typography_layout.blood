@@ -13,7 +13,7 @@ priv fn proj_typo_overflow_value(v: PJson, filtered: bool) -> PJson {
 }
 /// Single-line native `TextRun` box height in ems. Matches `pkg/ui`'s
 /// `single_line_field_text_band` (`2.0`) so every backend stays strictly below
-/// `ui.engine.RUN_WRAP_HEIGHT_RATIO` (`2.2`) after 1/16 pt `size_milli` rounding
+/// `ui.engine.RUN_WRAP_HEIGHT_RATIO` (`2.2`) after 1/64 pt `size_milli` rounding
 /// and `f32` scale unscaling, while giving tall-metric faces (such as Segoe UI at
 /// `2724/2048 = 1.3301` em) headroom for descenders, ascenders, and raster rounding.
 priv const TEXT_RUN_BOX_EM: f64 = 2.0

@@ -351,7 +351,7 @@ uint64_t bloodshot_text_bidi_runs(const uint8_t *s, uint64_t n,
   if (!has_bidi && (!has_non_ascii || face >= 16u))
     return 0;
 
-  float pt = (float)size_milli / 16.0f;
+  float pt = (float)size_milli / 64.0f;
   if (pt < 6.0f)
     pt = 6.0f;
   uint32_t ui_slot = face == 6u ? 4u : (face > 6u && face < 16u) ? 0u : face;

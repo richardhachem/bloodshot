@@ -35,7 +35,19 @@
             if (vars.w<spec) {
                 tissue_keep_surface(m);
                 weight/=spec;
+            } else if (has_diffuse_transmission && m.through>0.f && uniform01(randomKey^0x6b3e19c5u)<m.through) {
+                float dtGain=1.f;
+                if (has_fuzz && m.fuzzWeight>0.f) {
+                    dtGain*=1.f-m.fuzzWeight*m.fuzzLtc.z;
+                    m.fuzzWeight=0.f;
+                    m.pf=0.f;
+                }
+                weight*=dtGain/(1-spec);
+                m.through=1.f;
+                m.ps=0;
+                m.pc=0;
             } else {
+                m.through=0.f;
                 float3 gain;
                 float3 u=float3(bs.z,uniform01(randomKey^0xa14159e3u),uniform01(randomKey^0x4da7bdbbu));
                 SkinPoint at=tissue_sample(scene,o,vertices+o.span.x,indices+o.span.z,bank,
@@ -119,7 +131,8 @@
             Response a=studio_mis ? studio_light(scene,order,objects,vertices,indices,bank,cam,origin,v,m,
                                         vars.xyz,max(spread,.32f*rough),time,surfDepth,last,directGroup) :
                 direct_light(scene,objects,bank,cam,env,cdf,origin,v,m,vars.xyz,last,time,
-                             pixel,hash32(salt+s*2039u),airKey+3,reuse ? (aired+hit.distance) : 0.f,samples,guides,directGroup
+                             pixel,hash32(salt+s*2039u),airKey+3,reuse ? (aired+hit.distance) : 0.f,samples,guides,directGroup,
+                             (!last && depth<limit) ? (limit-1u-depth) : 0u,16u-min(thinCrossings,16u),&media
 #if !BS_SURFACE_ONLY
                              ,hot,cold,aether.excl,uint(aether.gndRad.w),aether.sunRad.w>0.5f,aether.ext.look1.w
 #endif

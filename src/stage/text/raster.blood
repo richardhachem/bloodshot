@@ -31,7 +31,7 @@ pub struct TextMeasure {
 /// or a user font slot (`16..=255`) registered with `register_font_file` / `register_font_face`.
 @derive(Copy)
 pub struct TextRasterOptions {
-    /// Font size in pixels (`> 0`, up to `4095.9375`).
+    /// Font size in pixels (`> 0`, up to `1023.984375`).
     pub size_px: f32 = 32.0
     /// Font face slot (`ui.FACE_*` or registered user slot `>= 16`).
     pub face: u8 = ui.FACE_REGULAR
@@ -62,7 +62,7 @@ priv struct ShapedTextBlock {
 
 priv fn ShapedTextBlock.build(text: str, options: TextRasterOptions) -> ShapedTextBlock
     needs { TextHost } fails { TextAnimatorError } {
-    if !(options.size_px > 0.0 && options.size_px <= 4095.9375
+    if !(options.size_px > 0.0 && options.size_px <= 1023.984375
         && options.line_height_em > 0.0 && options.line_height_em <= 1024.0
         && options.tracking_em.abs() <= 1024.0) {
         fail TextAnimatorError.InvalidMetrics

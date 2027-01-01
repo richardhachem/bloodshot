@@ -49,7 +49,7 @@ test "bloodshot.runner: stateless adaptive probe and pure CPU dump_layout_json" 
 
 priv fn pv_test_send(mut st: PreviewKeyState, e: ui.engine.HostEvent) -> PreviewKeyAction {
     let beats: Vec<Beat> = []
-    let ctx = PreviewKeyCtx { fps: CanvasSpec.hd1080p60().fps, total_frames: 120, has_3d: true, now_ev: 100u64 }
+    let ctx = PreviewKeyContext { fps: CanvasSpec.hd1080p60().fps, total_frames: 120, has_3d: true, now_ev: 100u64 }
     pv_handle_key(e, beats.view_of(), ctx, mut st)
 }
 

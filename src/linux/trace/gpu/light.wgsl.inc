@@ -65,12 +65,14 @@ fn escapeDirect(d:vec3f,pdf:f32,scale:vec3f)->vec3f {
     tally(0u,scale*sky);
     return sky+distantDisks(d,pdf,scale);
 }
-fn escape(d:vec3f,pdf:f32,back:u32,scale:vec3f)->vec3f {
+fn escape(d:vec3f,pdf:f32,back:u32,primary:bool,scale:vec3f)->vec3f {
     var sky=cam.sky.xyz+cam.dome.xyz*pow(saturate(d.y),cam.dome.w);
     if(back!=none) {sky=aux[back].xyz;}
     else if(cam.envP>0.) {
         let light=skyEval(d);
-        sky+=light.power*select(1.,balance(pdf,light.pdf),pdf>0.);
+        var e=light.power;
+        if(hasFogAirExt && primary) {e*=envCamGain();}
+        sky+=e*select(1.,balance(pdf,light.pdf),pdf>0.);
     }
     tally(0u,scale*sky);
     return sky+distantDisks(d,pdf,scale);
@@ -91,6 +93,7 @@ fn lampHiddenField(m:Object)->bool {
 }
 fn lampIgnore(m:Object)->u32 {
     let k=m.finish.w;
+    if(k==5.) {return (u32(m.offset.w)>>1u)&255u;}
     if(k==1. || k==2. || k==3. || k==7. || k==8.) {return u32(m.cone.w);}
     return 0u;
 }

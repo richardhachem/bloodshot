@@ -65,13 +65,13 @@ priv fn run_contrast(fb: ui.engine.FrameBuffers, av: AuditView, theme: ui.tokens
     let cx = rr.x + rr.w * 0.5
     let cy = rr.y + rr.h * 0.5
     let .Some(bg) = sample_bg_linear(fb, av, theme, cx, cy, av.seg_of_run(ri)) else { return .None }
-    let fg_r = ui.srgb_u8_to_linear(tr.rgba[0])
-    let fg_g = ui.srgb_u8_to_linear(tr.rgba[1])
-    let fg_b = ui.srgb_u8_to_linear(tr.rgba[2])
+    let fg_r = color.from_srgb_u8(tr.rgba[0])
+    let fg_g = color.from_srgb_u8(tr.rgba[1])
+    let fg_b = color.from_srgb_u8(tr.rgba[2])
     let raw_fg = (fg_r * a_f + bg.0 * (1.0 - a_f), fg_g * a_f + bg.1 * (1.0 - a_f), fg_b * a_f + bg.2 * (1.0 - a_f))
     let eff = av.apply_cinema_ambient(cx, cy, (tr.align & 128u8) != 0u8, raw_fg)
     let ratio = wcag_contrast(wcag_luminance(eff.0, eff.1, eff.2), wcag_luminance(bg.0, bg.1, bg.2))
-    let pt = tr.size_milli.to_f32() / 16.0
+    let pt = tr.size_milli.to_f32() / 64.0
     let req = if pt >= 24.0 { cfg.min_contrast_large } else { cfg.min_contrast_body }
     .Some((ratio, req))
 }
@@ -98,7 +98,7 @@ pub fn check_frame_contrast(
 /// Formats one low-contrast run for the defect log without recomputing `run_contrast`.
 priv fn format_low_contrast(tr: ui.engine.TextRun, clips: [ui.engine.ClipRect], ratio: f32, req: f32) -> str {
     let r = visible_run_rect(tr, clips)
-    "run at (${r.x}, ${r.y}) ${r.w}x${r.h}, ${tr.size_milli / 16} pt: contrast ${ratio} < ${req}"
+    "run at (${r.x}, ${r.y}) ${r.w}x${r.h}, ${tr.size_milli / 64} pt: contrast ${ratio} < ${req}"
 }
 
 /// What the per-frame visual audit has found so far across a scene.
@@ -201,7 +201,7 @@ priv fn audit_frame_buffers<T: ui.engine.TextSystem>(
     run_advs.clear()
     for ri in 0..fb.runs.len() {
         let tr = fb.runs[ri]
-        let pt = tr.size_milli.to_f32() / 16.0
+        let pt = tr.size_milli.to_f32() / 64.0
         let w = measured_run_w(text, tr, text_bytes, pt, tables)
         let sc = av.scale_of_run(ri)
         if av.run_is_rotated(ri) && ri < av.run_local.len() {

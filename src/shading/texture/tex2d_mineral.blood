@@ -80,7 +80,7 @@ pub fn mineral_tile(kind: MineralKind, spec: MineralSpec) -> MineralTile needs {
         }
     }
     let pxf = px.to_f32()
-    let ctx = MineralCtx {
+    let ctx = MineralContext {
         kind, px, inv_px: 1.0f32 / pxf, size_m, texel_m: size_m / pxf, nyq: 0.48f32 * pxf,
         age: ui.clamp01(tex2d_finite_or(spec.age, 0.35f32)), seed: spec.seed,
         tint_r: std.f32.max(0.0f32, tex2d_finite_or(spec.tint.x, 1.0f32)),
@@ -202,7 +202,7 @@ priv struct MineralTexel {
 }
 
 @derive(Copy)
-priv struct MineralCtx {
+priv struct MineralContext {
     priv kind: MineralKind, priv px: u32, priv inv_px: f32, priv size_m: f32
     priv texel_m: f32, priv nyq: f32, priv age: f32, priv seed: u32
     priv tint_r: f32, priv tint_g: f32, priv tint_b: f32
@@ -265,7 +265,7 @@ priv fn mineral_diffuse_roughness(k: MineralKind) -> f32 {
     (m >> 22u32) ^ m
 }
 
-@inline priv fn mineral_subseed(c: MineralCtx, tag: u32) -> u32 {
+@inline priv fn mineral_subseed(c: MineralContext, tag: u32) -> u32 {
     mineral_mix(c.seed ^ tag.wrapping_mul(0x9e37_79b1u32))
 }
 
@@ -280,14 +280,14 @@ priv fn mineral_diffuse_roughness(k: MineralKind) -> f32 {
     mineral_clamp(r * std.f32.cos(std.f32.TAU * mineral_u01(h2)), -3.0f32, 3.0f32)
 }
 
-@inline priv fn mineral_period(c: MineralCtx, cell_m: f32, min_p: i32) -> i32 {
+@inline priv fn mineral_period(c: MineralContext, cell_m: f32, min_p: i32) -> i32 {
     let raw = c.size_m / cell_m
     if !std.f32.is_finite(raw) || raw >= 16384.0f32 { return 16384i32 }
     let p = std.f32.round(raw).to_i32()
     if p < min_p { min_p } else { p }
 }
 
-@inline priv fn mineral_grid(c: MineralCtx, u: f32, v: f32, cell_m: f32, min_p: i32) -> MineralGrid {
+@inline priv fn mineral_grid(c: MineralContext, u: f32, v: f32, cell_m: f32, min_p: i32) -> MineralGrid {
     let p = mineral_period(c, cell_m, min_p)
     let pf = p.to_f32()
     let x = mineral_wrap01(u) * pf
@@ -297,7 +297,7 @@ priv fn mineral_diffuse_roughness(k: MineralKind) -> f32 {
     MineralGrid { p, cell: c.size_m / pf, ix: ixf.to_i32(), iy: iyf.to_i32(), fx: x - ixf, fy: y - iyf }
 }
 
-@inline priv fn mineral_band(c: MineralCtx, feat_m: f32, lo_px: f32, hi_px: f32) -> f32 {
+@inline priv fn mineral_band(c: MineralContext, feat_m: f32, lo_px: f32, hi_px: f32) -> f32 {
     mineral_smooth(lo_px * c.texel_m, hi_px * c.texel_m, feat_m)
 }
 
@@ -365,7 +365,7 @@ priv fn mineral_diffuse_roughness(k: MineralKind) -> f32 {
 /// Band-limited rotated periodic fBm in `[-1, 1]` (or ridged in `[0, 1]` when `ridged` is true).
 /// Each octave multiplies `(a, b)` by `(2, 1)` (lacunarity `sqrt(5)`, rotation `+26.565 deg`).
 priv fn mineral_fractal(
-    c: MineralCtx, u: f32, v: f32, a0: i32, b0: i32, octaves: u32, gain: f32, seed: u32, ridged: bool,
+    c: MineralContext, u: f32, v: f32, a0: i32, b0: i32, octaves: u32, gain: f32, seed: u32, ridged: bool,
 ) -> f32 {
     let a = a0; let b = b0
     let amp = 1.0f32; let sum = 0.0f32; let norm = 0.0f32
@@ -394,18 +394,18 @@ priv fn mineral_fractal(
     if ridged { ui.clamp01(sum / norm) } else { mineral_clamp(sum / norm, -1.0f32, 1.0f32) }
 }
 
-@inline priv fn mineral_fbm(c: MineralCtx, u: f32, v: f32, a0: i32, b0: i32, oct: u32, gain: f32, seed: u32) -> f32 {
+@inline priv fn mineral_fbm(c: MineralContext, u: f32, v: f32, a0: i32, b0: i32, oct: u32, gain: f32, seed: u32) -> f32 {
     mineral_fractal(c, u, v, a0, b0, oct, gain, seed, false)
 }
 
-@inline priv fn mineral_ridged(c: MineralCtx, u: f32, v: f32, a0: i32, b0: i32, oct: u32, gain: f32, seed: u32) -> f32 {
+@inline priv fn mineral_ridged(c: MineralContext, u: f32, v: f32, a0: i32, b0: i32, oct: u32, gain: f32, seed: u32) -> f32 {
     mineral_fractal(c, u, v, a0, b0, oct, gain, seed, true)
 }
 
 /// Dense, metric, band-limited fine mineral grit spanning `coarse_m` down to
 /// `coarse_m / 16` via two interleaved `sqrt(5)` rotated ladders so crisp
 /// sub-centimetre-to-sub-millimetre tooth always reaches just below Nyquist.
-@inline priv fn mineral_grit(c: MineralCtx, u: f32, v: f32, coarse_m: f32, seed: u32) -> f32 {
+@inline priv fn mineral_grit(c: MineralContext, u: f32, v: f32, coarse_m: f32, seed: u32) -> f32 {
     let p1 = mineral_period(c, coarse_m, 4i32)
     let p2 = mineral_period(c, coarse_m * 0.67f32, 5i32)
     let a1 = (p1.to_f32() * 0.894f32).to_i32()
@@ -460,7 +460,7 @@ priv fn mineral_voronoi_edge(u: f32, v: f32, period: i32, seed: u32) -> (f32, u3
     (std.f32.max(0.0f32, min_edge), best_id)
 }
 /// Multi-scale jagged domain-warped Voronoi crack distance in metres + cell id.
-priv fn mineral_jagged_edge(c: MineralCtx, u: f32, v: f32, cell_m: f32, warp_m: f32, seed: u32) -> (f32, u32) {
+priv fn mineral_jagged_edge(c: MineralContext, u: f32, v: f32, cell_m: f32, warp_m: f32, seed: u32) -> (f32, u32) {
     let cp = mineral_period(c, cell_m, 3i32)
     let ws = warp_m / c.size_m
     let wp = mineral_period(c, cell_m * 0.45f32, 5i32)
@@ -472,7 +472,7 @@ priv fn mineral_jagged_edge(c: MineralCtx, u: f32, v: f32, cell_m: f32, warp_m: 
 }
 
 /// Anti-aliased hairline crack coverage in `[0, 1]`; sub-texel cracks preserve energy.
-@inline priv fn mineral_crack_cov(c: MineralCtx, dist_m: f32, width_m: f32) -> f32 {
+@inline priv fn mineral_crack_cov(c: MineralContext, dist_m: f32, width_m: f32) -> f32 {
     let aa = 0.65f32 * c.texel_m
     let eff_hw = std.f32.max(0.5f32 * width_m, 0.5f32 * c.texel_m)
     let prof = 1.0f32 - mineral_smooth(std.f32.max(0.0f32, eff_hw - aa), eff_hw + aa, dist_m)
@@ -480,7 +480,7 @@ priv fn mineral_jagged_edge(c: MineralCtx, u: f32, v: f32, cell_m: f32, warp_m: 
 }
 
 /// Clustered, log-normal, slightly organic round air-void scatter (shared by concrete and plaster).
-priv fn mineral_bughole_tier(c: MineralCtx, u: f32, v: f32, t: BugholeTier, rim_noise: f32) -> MineralPit {
+priv fn mineral_bughole_tier(c: MineralContext, u: f32, v: f32, t: BugholeTier, rim_noise: f32) -> MineralPit {
     if mineral_band(c, t.d_max, 0.9f32, 2.2f32) <= 0.0f32 { return MineralPit {} }
     let gr = mineral_grid(c, u, v, t.cell_m, 3i32)
     let inv_p = 1.0f32 / gr.p.to_f32()
@@ -537,7 +537,7 @@ priv fn mineral_bughole_tier(c: MineralCtx, u: f32, v: f32, t: BugholeTier, rim_
     out
 }
 
-@inline priv fn mineral_finish(c: MineralCtx, r: f32, g: f32, b: f32, h: f32, rough: f32) -> MineralTexel {
+@inline priv fn mineral_finish(c: MineralContext, r: f32, g: f32, b: f32, h: f32, rough: f32) -> MineralTexel {
     MineralTexel {
         r: mineral_clamp(r * c.tint_r, MINERAL_ALBEDO_MIN, MINERAL_ALBEDO_MAX),
         g: mineral_clamp(g * c.tint_g, MINERAL_ALBEDO_MIN, MINERAL_ALBEDO_MAX),
@@ -547,7 +547,7 @@ priv fn mineral_bughole_tier(c: MineralCtx, u: f32, v: f32, t: BugholeTier, rim_
     }
 }
 
-@inline priv fn mineral_eval_pixel(c: MineralCtx, x: u32, y: u32) -> MineralTexel {
+@inline priv fn mineral_eval_pixel(c: MineralContext, x: u32, y: u32) -> MineralTexel {
     let u = (x.to_f32() + 0.5f32) * c.inv_px
     let v = (y.to_f32() + 0.5f32) * c.inv_px
     match c.kind {
@@ -562,7 +562,7 @@ priv fn mineral_bughole_tier(c: MineralCtx, u: f32, v: f32, t: BugholeTier, rim_
 
 // ── 1. ConcreteCast (natural 1.2 m) ──────────────────────────────────────────
 
-priv fn mineral_concrete_cast(c: MineralCtx, u: f32, v: f32) -> MineralTexel {
+priv fn mineral_concrete_cast(c: MineralContext, u: f32, v: f32) -> MineralTexel {
     let s_warp = mineral_subseed(c, 101u32)
     let s_mot = mineral_subseed(c, 102u32)
     let s_sand = mineral_subseed(c, 105u32)

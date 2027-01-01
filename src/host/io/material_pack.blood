@@ -230,8 +230,7 @@ test "bloodshot.material_pack: loads synthetic pack, handles bm16 DX flip, rejec
         std.sys.Fs.make_dir_all(dir)?
 
         let png = std.bytes.Bytes.new()
-        let row: [u8; 5] = [0u8, 200u8, 120u8, 80u8, 255u8]
-        glbe_append_png_filtered(mut png, 1u32, 1u32, row)
+        glbe_append_png_rgba(mut png, 1u32, 1u32, [200u8, 120u8, 80u8, 255u8])?
         std.sys.Fs.write(
             "$dir/pack.toml",
             b"# scanned oak\ntile_m = 0.5\nheight_scale_m = 0.012 # metres\nnormal_convention = \"dx\"\nunknown_key = 42\n",

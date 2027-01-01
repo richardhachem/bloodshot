@@ -336,6 +336,14 @@ test "bloodshot.3d: required KHR_materials_* rejects unsupported texture fields"
     assert do_v.len() == 1
 }
 
+priv fn push_test_png_chunk(mut out: std.bytes.Bytes, tag: [u8; 4], payload: [u8]) {
+    out.push_u32_be(payload.len().to_u32())
+    out.push_bytes(tag)
+    out.push_bytes(payload)
+    let crc = std.hash.crc32_from(std.hash.crc32(tag), payload)
+    out.push_u32_be(crc)
+}
+
 priv fn make_raw_png(w: u32, h: u32, bit_depth: u8, color_type: u8, filtered: [u8]) -> Vec<u8> {
     let out = std.bytes.Bytes.new()
     out.push_bytes([137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8])
@@ -346,11 +354,11 @@ priv fn make_raw_png(w: u32, h: u32, bit_depth: u8, color_type: u8, filtered: [u
         ((h >> 8) & 255u32).to_u8(), (h & 255u32).to_u8(),
         bit_depth, color_type, 0u8, 0u8, 0u8,
     ]
-    glbe_push_png_chunk(mut out, [73u8, 72u8, 68u8, 82u8], ihdr)
+    push_test_png_chunk(mut out, [73u8, 72u8, 68u8, 82u8], ihdr)
     let z = std.compress.deflate.deflate_zlib(filtered)
-    glbe_push_png_chunk(mut out, [73u8, 68u8, 65u8, 84u8], z.view_of())
+    push_test_png_chunk(mut out, [73u8, 68u8, 65u8, 84u8], z.view_of())
     let empty: [u8; 0] = []
-    glbe_push_png_chunk(mut out, [73u8, 69u8, 78u8, 68u8], empty)
+    push_test_png_chunk(mut out, [73u8, 69u8, 78u8, 68u8], empty)
     std.bytes.Bytes.into_vec(move out)
 }
 

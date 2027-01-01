@@ -24,30 +24,12 @@ priv fn glbmat_pair_materials(g: Geometry3D, mesh: MeshId, a: Material3D, b: Mat
 }
 
 priv fn glbmat_decode_rgba8_png(data: [u8]) -> (u32, u32, Vec<u8>) fails { Error } {
-    let chunks = scan_png_chunks(data)?
-    let hdr = chunks.hdr
-    assert hdr.color_type == 6u8 && hdr.bit_depth == 8u8 && hdr.interlace == 0u8
-    let row_bytes = hdr.width.to_u64() * 4u64
-    let expected = hdr.height.to_u64() * (row_bytes + 1u64)
-    let opts = std.compress.deflate.Options { max_out: expected + 16u64, size_hint: expected }
-    let raw = try {
-        std.compress.deflate.inflate_zlib(chunks.idat.view_of(), opts)?
-    } catch {
-        _deflate_err => fail err(ErrorKind.Verify, "failed to inflate test PNG IDAT")
+    let (_hdr, bit_depth, color_type) = inspect_gltf_png(data)?
+    assert (color_type == 2u8 || color_type == 6u8) && bit_depth == 8u8 && data[28] == 0u8
+    let img = try { image.png_decode(data, image.Caps { max_pixels: MAP_MAX_TEXELS }, .Libpng)? } catch {
+        e => fail map_gltf_png_error(e),
     }
-    assert raw.len() == expected
-    let prev = Vec.filled<u8>(row_bytes, 0u8)
-    let curr = Vec.filled<u8>(row_bytes, 0u8)
-    let out: Vec<u8> = Vec.with_capacity(hdr.height.to_u64() * row_bytes)
-    for y in 0..hdr.height.to_u64() {
-        let at = y * (row_bytes + 1u64)
-        unfilter_scanline(raw[at], raw.view_of()[(at + 1)..(at + 1 + row_bytes)], prev.view_of(), 4u64, mut curr)?
-        for i in 0..row_bytes {
-            out.push(curr[i])
-            prev[i] = curr[i]
-        }
-    }
-    (hdr.width, hdr.height, out)
+    (img.w, img.h, img.pixels)
 }
 
 priv fn glbmat_image_bytes(glb: [u8], doc: GlbRoot, bin_off: u64, tex_idx: u64) -> Vec<u8> fails { Error } {

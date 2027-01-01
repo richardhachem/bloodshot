@@ -149,7 +149,7 @@ priv fn append_linux_sub_runs(
     count: u64, spans: [u32], xy: [f32], sub_faces: [u8], rewritten: [u8],
     mut out_runs: Vec<ui.engine.TextRun>, mut out_bytes: Vec<u8>,
 ) {
-    let size_pt = tr.size_milli.to_f32() / 16.0
+    let size_pt = tr.size_milli.to_f32() / 64.0
     let nat_x = r[0] / zoom_x
     let nat_y = r[1] / zoom_y
     let nat_w = r[2] / zoom_x
@@ -225,7 +225,7 @@ priv fn split_linux_text_runs(
             if std.f32.is_finite(c[2]) && c[2] > 0.0 { zoom_x = c[2] }
             zoom_y = if std.f32.is_finite(c[3]) && c[3] > 0.0 { c[3] } else { zoom_x }
         }
-        let size_pt = tr.size_milli.to_f32() / 16.0
+        let size_pt = tr.size_milli.to_f32() / 64.0
         let nat_h = r[3] / zoom_y
         let eligible = tr.size_milli != 0u16 && len > 0 && len <= 65536 && tr.rgba[3] != 0u8
             && off <= bytes.len && len <= bytes.len - off

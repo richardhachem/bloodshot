@@ -224,9 +224,12 @@ priv fn swatch_map_write(mut c: SwatchMapCursor, mut dst: [u32], norm16: bool) -
     (hdr + 2, Map3D { index: c.next_id })
 }
 
+@derive(Copy)
+priv enum SwatchMapFormat { Rgba8, Norm16 }
+
 @inline
-priv fn swatch_map_write_if(mut c: SwatchMapCursor, mut dst: [u32], present: bool, norm16: bool) -> (u64, Map3D) {
-    if present { swatch_map_write(mut c, mut dst, norm16) } else { (0u64, Map3D {}) }
+priv fn swatch_map_write_if(mut c: SwatchMapCursor, mut dst: [u32], present: bool, fmt: SwatchMapFormat) -> (u64, Map3D) {
+    if present { swatch_map_write(mut c, mut dst, fmt is .Norm16) } else { (0u64, Map3D {}) }
 }
 
 @derive(Copy)
@@ -391,7 +394,7 @@ test "bloodshot.swatch3d: normal_image16 validation and GLB round-trip" {
     let mime = glbe_append_map_image(g.maps.view_of(), recs[1], true, mut png)?
     let pb = png.view_of()
     assert mime == "image/png" && pb.len > 33 && std.bytes.load_u32_le(pb, 0) == 0x474E_5089u32
-    assert pb[19] == 2u8 && pb[23] == 2u8 && pb[24] == 8u8 && pb[25] == 6u8
+    assert pb[19] == 2u8 && pb[23] == 2u8 && pb[24] == 8u8 && (pb[25] == 2u8 || pb[25] == 6u8)
     let s = Scene3D {}
     let cam = Camera3D { eye: v3(0.0, 0.0, 2.0), target: v3(0.0, 0.0, 0.0), fov_y_deg: 30.0, focus_distance: 2.0 }
     s.begin(cam, Trace3D {})

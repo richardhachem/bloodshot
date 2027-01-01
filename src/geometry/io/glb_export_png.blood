@@ -1,6 +1,5 @@
-/// Pure-Blood PNG encoding and `Geometry3D.maps` decoding for `export_scene_glb`.
-/// Uses RFC 1950 zlib (`std.compress.deflate.deflate_zlib`) with PNG Sub scanline
-/// filtering and slicing-by-16 IEEE CRC-32 (`std.hash.crc32_from`). Zero FFI/GPU.
+/// Pure-Blood PNG encoding and `Geometry3D.maps` decoding for `export_scene_glb`,
+/// backed by `pkg/image`. Zero FFI/GPU.
 namespace bloodshot
 
 priv const GLBE_MAP_RGBA8: u8 = 0u8
@@ -133,38 +132,114 @@ priv fn glbe_unpack_bind(raw: f32, map_count: u64) -> GlbeBind fails { Error } {
     GlbeBind { index, wrap_u: (addr % 3u32).to_u8(), wrap_v: (addr / 3u32).to_u8() }
 }
 
-priv fn glbe_push_png_chunk(mut out: std.bytes.Bytes, tag: [u8; 4], payload: [u8]) {
+/// Matches `pkg/image/png/encode.blood`'s filtered-scanline ceiling (256 MiB).
+priv const PKG_IMAGE_PNG_MAX_RAW_BYTES: u64 = 268_435_456u64
+priv const PNG_FALLBACK_MAX_DIM: u32 = 0x7FFF_FFFFu32
+priv const PNG_FALLBACK_MAX_CHUNK: u64 = 0x7FFF_FFFFu64
+priv const PNG_FALLBACK_DEFLATE_LEVEL: u8 = 6u8
+
+priv fn push_png_fallback_chunk(mut out: Vec<u8>, tag: [u8; 4], payload: [u8]) {
     out.push_u32_be(payload.len().to_u32())
     out.push_bytes(tag)
     out.push_bytes(payload)
-    let crc = std.hash.crc32_from(std.hash.crc32(tag), payload)
+    let crc = std.hash.crc32_from(std.hash.crc32_from(0u32, tag), payload)
     out.push_u32_be(crc)
 }
 
-/// Appends an RGBA8 PNG (color type 6, bit depth 8) directly onto `out`.
-/// `filtered` holds `h` scanlines of `1 + w * 4` bytes (leading filter-type byte per row).
-priv fn glbe_append_png_filtered(mut out: std.bytes.Bytes, w: u32, h: u32, filtered: [u8]) {
-    let z = std.compress.deflate.deflate_zlib(filtered)
-    out.push_bytes([137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8])
-    let ihdr: [u8; 13] = [
-        ((w >> 24) & 0xFFu32).to_u8(), ((w >> 16) & 0xFFu32).to_u8(),
-        ((w >> 8) & 0xFFu32).to_u8(), (w & 0xFFu32).to_u8(),
-        ((h >> 24) & 0xFFu32).to_u8(), ((h >> 16) & 0xFFu32).to_u8(),
-        ((h >> 8) & 0xFFu32).to_u8(), (h & 0xFFu32).to_u8(),
-        8u8, 6u8, 0u8, 0u8, 0u8,
-    ]
-    glbe_push_png_chunk(mut out, [73u8, 72u8, 68u8, 82u8], ihdr)
-    glbe_push_png_chunk(mut out, [73u8, 68u8, 65u8, 84u8], z.view_of())
+/// Returns true when `w x h` at `bpp` bytes per pixel fits both `image.MAX_RASTER_PIXELS` and
+/// `pkg/image`'s 256 MiB filtered-scanline ceiling `(1 + w * bpp) * h <= 268_435_456`.
+/// Notably, `8192 x 8192` non-opaque RGBA8 fits `MAP_MAX_TEXELS` (`67_108_864`) yet needs
+/// `268_443_648` filtered bytes (`+8192` row-filter tags), so it returns `false`.
+pub fn fits_pkg_image_png(w: u32, h: u32, bpp: u64) -> bool {
+    if w == 0u32 || h == 0u32 { return false }
+    let wu = w.to_u64()
+    let hu = h.to_u64()
+    if hu > image.MAX_RASTER_PIXELS / wu { return false }
+    if bpp > (std.u64.MAX - 1u64) / wu { return false }
+    let stride = 1u64 + wu * bpp
+    hu <= PKG_IMAGE_PNG_MAX_RAW_BYTES / stride
+}
+
+/// Minimal Sub-filtered (type 1) 8-bit PNG encoder shared with `bloodshot.measure` for cases
+/// `pkg/image.png.encode` does not cover: forced RGBA8 (color type 6) on all-opaque frames,
+/// zero-sized dimensions, and filtered scanline streams above 256 MiB (e.g. 8192x8192 RGBA8).
+/// Fails with `ErrorKind.Io` when dimensions, stride, filtered buffer, or `IDAT` length exceed
+/// PNG's 31-bit bounds or overflow `u64`.
+pub fn encode_png_sub_fallback(w: u32, h: u32, pixels: [u8], bpp: u64, color_type: u8) -> Vec<u8> fails { Error } {
+    if w > PNG_FALLBACK_MAX_DIM || h > PNG_FALLBACK_MAX_DIM || bpp == 0u64 {
+        fail err(ErrorKind.Io, "PNG fallback dimensions or bpp out of range (${w}x${h}, bpp=$bpp)")
+    }
+    let wu = w.to_u64()
+    let rows = h.to_u64()
+    if wu > 0u64 && bpp > (PNG_FALLBACK_MAX_CHUNK - 1u64) / wu {
+        fail err(ErrorKind.Io, "PNG fallback scanline stride overflows (${w}x${h}, bpp=$bpp)")
+    }
+    let row_bytes = wu * bpp
+    let stride = row_bytes + 1u64
+    if rows > PNG_FALLBACK_MAX_CHUNK / stride {
+        fail err(ErrorKind.Io, "PNG fallback scanline buffer overflows (${w}x${h})")
+    }
+    let filtered: Vec<u8> = Vec.with_capacity(rows * stride)
+    let pix_len = pixels.len()
+    for y in 0..rows {
+        let start = y * row_bytes
+        filtered.push(if row_bytes == 0u64 { 0u8 } else { 1u8 })
+        for i in 0..row_bytes {
+            let p = start + i
+            let cur = if p < pix_len { pixels[p] } else { 0u8 }
+            let left = if i >= bpp && p - bpp < pix_len { pixels[p - bpp] } else { 0u8 }
+            filtered.push(cur.wrapping_sub(left))
+        }
+    }
+    let z = std.compress.deflate.deflate_zlib_level(filtered.view_of(), PNG_FALLBACK_DEFLATE_LEVEL)
+    if z.len() > PNG_FALLBACK_MAX_CHUNK {
+        fail err(ErrorKind.Io, "PNG fallback IDAT exceeds 31-bit chunk limit (${w}x${h})")
+    }
+    let out: Vec<u8> = Vec.with_capacity(8u64 + 25u64 + 12u64 + z.len() + 12u64)
+    out.push_bytes(b"\x89PNG\r\n\x1a\n")
+    let ihdr: [u8; 13] = [0u8; 13]
+    std.bytes.store_u32_be_slice(mut ihdr, 0, w)
+    std.bytes.store_u32_be_slice(mut ihdr, 4, h)
+    ihdr[8] = 8u8
+    ihdr[9] = color_type
+    push_png_fallback_chunk(mut out, b"IHDR", ihdr)
+    push_png_fallback_chunk(mut out, b"IDAT", z.view_of())
     let empty: [u8; 0] = []
-    glbe_push_png_chunk(mut out, [73u8, 69u8, 78u8, 68u8], empty)
+    push_png_fallback_chunk(mut out, b"IEND", empty)
+    out
+}
+
+/// Encodes tightly packed RGBA8 `pixels` (`w * h * 4` bytes) via `pkg/image` and appends the PNG
+/// onto `out` (RGB8 color type 2 when every alpha sample is `255`, otherwise RGBA8 color type 6).
+/// Maps whose filtered RGBA8 stream exceeds `pkg/image`'s 256 MiB ceiling (such as 8192x8192)
+/// fall back to `encode_png_sub_fallback` (color type 6).
+priv fn glbe_append_png_rgba(mut out: std.bytes.Bytes, w: u32, h: u32, move pixels: Vec<u8>) fails { Error } {
+    if w == 0u32 || h == 0u32 {
+        fail err(ErrorKind.Io, "glb: failed to encode PNG (${w}x${h})")
+    }
+    let texels = w.to_u64() * h.to_u64()
+    if texels > MAP_MAX_TEXELS || pixels.len() != texels * 4u64 {
+        fail err(ErrorKind.Io, "glb: PNG dimensions exceed raster limit (${w}x${h})")
+    }
+    if !fits_pkg_image_png(w, h, 4u64) {
+        let encoded = encode_png_sub_fallback(w, h, pixels.view_of(), 4u64, 6u8)?
+        out.push_bytes(encoded.view_of())
+        return
+    }
+    let src = image.Image { w, h, pixels: move pixels }
+    let encoded = try { image.png.encode(src)? } catch {
+        image.Error.PixelLimit { .. } => fail err(ErrorKind.Io, "glb: PNG dimensions exceed raster limit (${w}x${h})"),
+        image.Error.Malformed | image.Error.Unsupported => fail err(ErrorKind.Io, "glb: failed to encode PNG (${w}x${h})"),
+    }
+    out.push_bytes(encoded.view_of())
 }
 
 @inline
-priv fn glbe_push_sub_rgba(mut dst: Vec<u8>, cur: [u8; 4], prev: [u8; 4]) {
-    dst.push(cur[0].wrapping_sub(prev[0]))
-    dst.push(cur[1].wrapping_sub(prev[1]))
-    dst.push(cur[2].wrapping_sub(prev[2]))
-    dst.push(cur[3].wrapping_sub(prev[3]))
+priv fn glbe_push_rgba(mut dst: Vec<u8>, r: u8, g: u8, b: u8, a: u8) {
+    dst.push(r)
+    dst.push(g)
+    dst.push(b)
+    dst.push(a)
 }
 
 /// Encodes a single `Geometry3D.maps` record onto `out`, returning its MIME type (`"image/png"` or `"image/jpeg"`).
@@ -211,119 +286,73 @@ priv fn glbe_append_map_image(maps: [u32], rec: GlbeMapRec, allow_slope: bool, m
     }
     let w = rec.width.to_u64()
     let h = rec.height.to_u64()
-    let filtered: Vec<u8> = Vec.with_capacity(h * (1 + w * 4))
+    let n = w * h
+    let pixels: Vec<u8> = Vec.with_capacity(n * 4)
     if rec.kind == GLBE_MAP_RGBA8 {
-        for y in 0..h {
-            filtered.push(1u8)
-            let pr = 0u8
-            let pg = 0u8
-            let pb = 0u8
-            let pa = 0u8
-            let row = rec.word_off + y * w
-            for x in 0..w {
-                let px = maps[row + x]
-                let r = (px & 0xFFu32).to_u8()
-                let g = ((px >> 8) & 0xFFu32).to_u8()
-                let b = ((px >> 16) & 0xFFu32).to_u8()
-                let a = ((px >> 24) & 0xFFu32).to_u8()
-                glbe_push_sub_rgba(mut filtered, [r, g, b, a], [pr, pg, pb, pa])
-                pr = r
-                pg = g
-                pb = b
-                pa = a
-            }
+        for i in 0..n {
+            let px = maps[rec.word_off + i]
+            glbe_push_rgba(
+                mut pixels,
+                (px & 0xFFu32).to_u8(),
+                ((px >> 8) & 0xFFu32).to_u8(),
+                ((px >> 16) & 0xFFu32).to_u8(),
+                ((px >> 24) & 0xFFu32).to_u8(),
+            )
         }
     } else if rec.kind == GLBE_MAP_NORM16 {
         // RGBA16Unorm little-endian tangent-space normal -> RGBA8 PNG via top byte (u16 >> 8).
-        for y in 0..h {
-            filtered.push(1u8)
-            let pr = 0u8
-            let pg = 0u8
-            let pb = 0u8
-            let pa = 0u8
-            let row = rec.word_off + y * w * 2
-            for x in 0..w {
-                let lo = maps[row + x * 2]
-                let hi = maps[row + x * 2 + 1]
-                let r = ((lo >> 8) & 0xFFu32).to_u8()
-                let g = ((lo >> 24) & 0xFFu32).to_u8()
-                let b = ((hi >> 8) & 0xFFu32).to_u8()
-                let a = ((hi >> 24) & 0xFFu32).to_u8()
-                glbe_push_sub_rgba(mut filtered, [r, g, b, a], [pr, pg, pb, pa])
-                pr = r
-                pg = g
-                pb = b
-                pa = a
-            }
+        for i in 0..n {
+            let lo = maps[rec.word_off + i * 2]
+            let hi = maps[rec.word_off + i * 2 + 1]
+            glbe_push_rgba(
+                mut pixels,
+                ((lo >> 8) & 0xFFu32).to_u8(),
+                ((lo >> 24) & 0xFFu32).to_u8(),
+                ((hi >> 8) & 0xFFu32).to_u8(),
+                ((hi >> 24) & 0xFFu32).to_u8(),
+            )
         }
     } else if rec.kind == GLBE_MAP_HDR16 {
         // Linear RGBA16F -> Reinhard tone-mapped sRGB RGBA8 PNG (alpha clamped to [0, 1]).
-        for y in 0..h {
-            filtered.push(1u8)
-            let pr = 0u8
-            let pg = 0u8
-            let pb = 0u8
-            let pa = 0u8
-            let row = rec.word_off + y * w * 2
-            for x in 0..w {
-                let lo = maps[row + x * 2]
-                let hi = maps[row + x * 2 + 1]
-                let r = glbe_hdr_srgb_u8(lo & 0xFFFFu32)
-                let g = glbe_hdr_srgb_u8(lo >> 16)
-                let b = glbe_hdr_srgb_u8(hi & 0xFFFFu32)
-                let a = glbe_u8_unit(glbe_f16_to_f32(hi >> 16))
-                glbe_push_sub_rgba(mut filtered, [r, g, b, a], [pr, pg, pb, pa])
-                pr = r
-                pg = g
-                pb = b
-                pa = a
-            }
+        for i in 0..n {
+            let lo = maps[rec.word_off + i * 2]
+            let hi = maps[rec.word_off + i * 2 + 1]
+            glbe_push_rgba(
+                mut pixels,
+                glbe_hdr_srgb_u8(lo & 0xFFFFu32),
+                glbe_hdr_srgb_u8(lo >> 16),
+                glbe_hdr_srgb_u8(hi & 0xFFFFu32),
+                glbe_u8_unit(glbe_f16_to_f32(hi >> 16)),
+            )
         }
     } else if rec.kind == GLBE_MAP_VOL3D {
         fail err(ErrorKind.Io, "glb: 3D volume map cannot be exported as a 2D glTF image")
     } else if rec.kind == GLBE_MAP_R16 {
-        // Linear R16Unorm scalar -> grayscale RGBA8 PNG.
-        for y in 0..h {
-            filtered.push(1u8)
-            let pr = 0u8
-            let pa = 0u8
-            for x in 0..w {
-                let idx = y * w + x
-                let word = maps[rec.word_off + (idx >> 1)]
-                let q16 = if (idx & 1u64) == 0u64 { word & 0xFFFFu32 } else { word >> 16 }
-                let q8 = ((q16 * 255u32 + 32_767u32) / 65_535u32).to_u8()
-                glbe_push_sub_rgba(mut filtered, [q8, q8, q8, 255u8], [pr, pr, pr, pa])
-                pr = q8
-                pa = 255u8
-            }
+        // Linear R16Unorm scalar -> grayscale PNG.
+        for i in 0..n {
+            let word = maps[rec.word_off + (i >> 1)]
+            let q16 = if (i & 1u64) == 0u64 { word & 0xFFFFu32 } else { word >> 16 }
+            let q8 = ((q16 * 255u32 + 32_767u32) / 65_535u32).to_u8()
+            glbe_push_rgba(mut pixels, q8, q8, q8, 255u8)
         }
     } else {
-        // RG16Unorm tangent-space slope (2*R-1, 2*G-1, 1) -> normalized RGBA8 normal map.
+        // RG16Unorm tangent-space slope (2*R-1, 2*G-1, 1) -> normalized normal map PNG.
         let scale = 2.0f32 / 65535.0f32
-        for y in 0..h {
-            filtered.push(1u8)
-            let pr = 0u8
-            let pg = 0u8
-            let pb = 0u8
-            let pa = 0u8
-            let row = rec.word_off + y * w
-            for x in 0..w {
-                let px = maps[row + x]
-                let sx = (px & 0xFFFFu32).to_f32() * scale - 1.0f32
-                let sy = (px >> 16).to_f32() * scale - 1.0f32
-                let inv = 1.0f32 / std.f32.sqrt(sx * sx + sy * sy + 1.0f32)
-                let r = glbe_u8_unit(sx * inv * 0.5f32 + 0.5f32)
-                let g = glbe_u8_unit(sy * inv * 0.5f32 + 0.5f32)
-                let b = glbe_u8_unit(inv * 0.5f32 + 0.5f32)
-                glbe_push_sub_rgba(mut filtered, [r, g, b, 255u8], [pr, pg, pb, pa])
-                pr = r
-                pg = g
-                pb = b
-                pa = 255u8
-            }
+        for i in 0..n {
+            let px = maps[rec.word_off + i]
+            let sx = (px & 0xFFFFu32).to_f32() * scale - 1.0f32
+            let sy = (px >> 16).to_f32() * scale - 1.0f32
+            let inv = 1.0f32 / std.f32.sqrt(sx * sx + sy * sy + 1.0f32)
+            glbe_push_rgba(
+                mut pixels,
+                glbe_u8_unit(sx * inv * 0.5f32 + 0.5f32),
+                glbe_u8_unit(sy * inv * 0.5f32 + 0.5f32),
+                glbe_u8_unit(inv * 0.5f32 + 0.5f32),
+                255u8,
+            )
         }
     }
-    glbe_append_png_filtered(mut out, rec.width, rec.height, filtered.view_of())
+    glbe_append_png_rgba(mut out, rec.width, rec.height, move pixels)?
     "image/png"
 }
 
@@ -368,13 +397,8 @@ priv fn glbe_append_orm_png(
     let h_u32 = if has_r { rr.height } else if has_m { rm.height } else { rmr.height }
     let w = w_u32.to_u64()
     let h = h_u32.to_u64()
-    let filtered: Vec<u8> = Vec.with_capacity(h * (1 + w * 4))
+    let pixels: Vec<u8> = Vec.with_capacity(h * w * 4)
     for y in 0..h {
-        filtered.push(1u8)
-        let pr = 0u8
-        let pg = 0u8
-        let pb = 0u8
-        let pa = 0u8
         for x in 0..w {
             let sp = GlbeSampleSpec { x, y, dw: w, dh: h }
             let g = if has_r { (glbe_sample_word_nn(maps, rr, sp) & 0xFFu32).to_u8() } else { 255u8 }
@@ -384,14 +408,10 @@ priv fn glbe_append_orm_png(
                 g = glbe_mul_u8(g, ((p >> 8) & 0xFFu32).to_u8())
                 b = glbe_mul_u8(b, ((p >> 16) & 0xFFu32).to_u8())
             }
-            glbe_push_sub_rgba(mut filtered, [255u8, g, b, 255u8], [pr, pg, pb, pa])
-            pr = 255u8
-            pg = g
-            pb = b
-            pa = 255u8
+            glbe_push_rgba(mut pixels, 255u8, g, b, 255u8)
         }
     }
-    glbe_append_png_filtered(mut out, w_u32, h_u32, filtered.view_of())
+    glbe_append_png_rgba(mut out, w_u32, h_u32, move pixels)?
 }
 
 /// Replicates a raw `RGBA8` map's linear `.r` channel into a grayscale `RGBA8` PNG
@@ -401,22 +421,13 @@ priv fn append_red_gray_png(maps: [u32], rec: GlbeMapRec, mut out: std.bytes.Byt
     if rec.kind != GLBE_MAP_RGBA8 {
         fail err(ErrorKind.Io, "glb: coat_roughness_map requires a raw RGBA8, R16, or grayscale encoded map")
     }
-    let w = rec.width.to_u64()
-    let h = rec.height.to_u64()
-    let filtered: Vec<u8> = Vec.with_capacity(h * (1 + w * 4))
-    for y in 0..h {
-        filtered.push(1u8)
-        let pr = 0u8
-        let pa = 0u8
-        let row = rec.word_off + y * w
-        for x in 0..w {
-            let r = (maps[row + x] & 0xFFu32).to_u8()
-            glbe_push_sub_rgba(mut filtered, [r, r, r, 255u8], [pr, pr, pr, pa])
-            pr = r
-            pa = 255u8
-        }
+    let n = rec.width.to_u64() * rec.height.to_u64()
+    let pixels: Vec<u8> = Vec.with_capacity(n * 4)
+    for i in 0..n {
+        let r = (maps[rec.word_off + i] & 0xFFu32).to_u8()
+        glbe_push_rgba(mut pixels, r, r, r, 255u8)
     }
-    glbe_append_png_filtered(mut out, rec.width, rec.height, filtered.view_of())
+    glbe_append_png_rgba(mut out, rec.width, rec.height, move pixels)?
 }
 
 @inline
@@ -463,75 +474,42 @@ priv fn map_is_opaque(maps: [u32], rec: GlbeMapRec) -> bool fails { Error } {
     false
 }
 
-priv fn extract_png_rgb_u8(chunks: PngChunks, row: [u8], x: u64) -> [u8; 3] fails { Error } {
-    let ct = chunks.hdr.color_type
-    let bd = chunks.hdr.bit_depth
-    if ct == 3u8 {
-        let idx = (if bd == 8u8 { row[x].to_u32() } else { unpack_sub_byte(row, x, bd) }).to_u64()
-        if idx * 3 + 2 >= chunks.plte.len() { fail err(ErrorKind.Io, "glb: PNG palette index out of range") }
-        return [chunks.plte[idx * 3], chunks.plte[idx * 3 + 1], chunks.plte[idx * 3 + 2]]
-    }
-    let ch = chunks.hdr.channels
-    if ct == 0u8 || ct == 4u8 {
-        let v = if bd == 16u8 {
-            load_be16(row, x * ch * 2)
-        } else if bd == 8u8 {
-            row[x * ch].to_u32()
-        } else {
-            unpack_sub_byte(row, x, bd)
-        }
-        let g = quantize_u16_to_u8(scale_sample_u16(v, bd))
-        return [g, g, g]
-    }
-    if bd == 16u8 {
-        let off = x * ch * 2
-        return [
-            quantize_u16_to_u8(load_be16(row, off)),
-            quantize_u16_to_u8(load_be16(row, off + 2)),
-            quantize_u16_to_u8(load_be16(row, off + 4)),
-        ]
-    }
-    let off = x * ch
-    [row[off], row[off + 1], row[off + 2]]
-}
-
 priv fn decode_png_rgb8(data: [u8]) -> (u32, u32, Vec<u8>) fails { Error } {
-    let chunks = scan_png_chunks(data)?
-    let hdr = chunks.hdr
-    let expected = expected_png_bytes(hdr)
-    let opts = std.compress.deflate.Options { max_out: expected + 16u64, size_hint: expected }
-    let raw = try {
-        std.compress.deflate.inflate_zlib(chunks.idat.view_of(), opts)?
-    } catch {
-        _deflate_err => fail err(ErrorKind.Io, "glb: failed to inflate PNG IDAT")
-    }
-    if raw.len() != expected { fail err(ErrorKind.Io, "glb: PNG IDAT length mismatch") }
-    let w = hdr.width.to_u64()
-    let bits_per_px = hdr.channels * hdr.bit_depth.to_u64()
-    let bpp = std.num.max<u64>(1u64, (bits_per_px + 7u64) / 8u64)
-    let rgb = Vec.filled<u8>(w * hdr.height.to_u64() * 3u64, 0u8)
-    let passes = if hdr.interlace == 0u8 { 1u64 } else { 7u64 }
-    let cursor = 0u64
-    for p in 0..passes {
-        let pass = adam7_pass_dims(hdr, p)
-        if pass.pw == 0u64 || pass.ph == 0u64 { continue }
-        let row_bytes = (pass.pw * bits_per_px + 7u64) / 8u64
-        let prev = Vec.filled<u8>(row_bytes, 0u8)
-        let curr = Vec.filled<u8>(row_bytes, 0u8)
-        for py in 0..pass.ph {
-            let src = raw.view_of()[(cursor + 1)..(cursor + 1 + row_bytes)]
-            unfilter_scanline(raw[cursor], src, prev.view_of(), bpp, mut curr)?
-            cursor += row_bytes + 1u64
-            let dst_y = pass.y0 + py * pass.dy
-            for px in 0..pass.pw {
-                let c = extract_png_rgb_u8(chunks, curr.view_of(), px)?
-                let dst = (dst_y * w + pass.x0 + px * pass.dx) * 3u64
-                rgb[dst] = c[0]; rgb[dst + 1] = c[1]; rgb[dst + 2] = c[2]
+    let (hdr, bit_depth, _color_type) = inspect_gltf_png(data)?
+    let caps = image.Caps { max_pixels: MAP_MAX_TEXELS }
+    let count = hdr.w.to_u64() * hdr.h.to_u64()
+    let rgb = Vec.filled<u8>(count * 3u64, 0u8)
+    if bit_depth == 16u8 {
+        let img16 = try { image.png_decode_16(data, caps)? } catch {
+            e => fail map_gltf_png_error(e),
+        }
+        let ch = img16.color.channels().to_u64()
+        let is_gray = img16.color == .Gray || img16.color == .GrayAlpha
+        let s = img16.samples.view_of()
+        for i in 0..count {
+            let off = i * ch
+            let dst = i * 3u64
+            if is_gray {
+                let g = quantize_u16_to_u8(s[off].to_u32())
+                rgb[dst] = g; rgb[dst + 1] = g; rgb[dst + 2] = g
+            } else {
+                rgb[dst] = quantize_u16_to_u8(s[off].to_u32())
+                rgb[dst + 1] = quantize_u16_to_u8(s[off + 1].to_u32())
+                rgb[dst + 2] = quantize_u16_to_u8(s[off + 2].to_u32())
             }
-            for i in 0..row_bytes { prev[i] = curr[i] }
+        }
+    } else {
+        let img = try { image.png_decode(data, caps, .Libpng)? } catch {
+            e => fail map_gltf_png_error(e),
+        }
+        let px = img.pixels.view_of()
+        for i in 0..count {
+            let off = i * 4u64
+            let dst = i * 3u64
+            rgb[dst] = px[off]; rgb[dst + 1] = px[off + 1]; rgb[dst + 2] = px[off + 2]
         }
     }
-    (hdr.width, hdr.height, rgb)
+    (hdr.w, hdr.h, rgb)
 }
 
 priv fn prepare_alpha_pack_rec(maps: [u32], rec: GlbeMapRec, allow_hdr: bool) -> (GlbeMapRec, Vec<u8>) fails { Error } {
@@ -598,18 +576,14 @@ priv fn append_base_color_alpha_png(
     if w * h > MAP_MAX_TEXELS {
         fail err(ErrorKind.Io, "glb: repacked baseColorTexture exceeds maximum texel count")
     }
-    let filtered: Vec<u8> = Vec.with_capacity(h * (1 + w * 4))
+    let pixels: Vec<u8> = Vec.with_capacity(h * w * 4)
     for y in 0..h {
-        filtered.push(1u8)
-        let prev: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
         for x in 0..w {
             let sp = GlbeSampleSpec { x, y, dw: w, dh: h }
             let rgb = if has_alb { sample_map_rgb_nn(maps, ar, alb_dec.view_of(), sp) } else { [255u8, 255u8, 255u8] }
             let a = sample_map_rgb_nn(maps, mr, alp_dec.view_of(), sp)[0]
-            let cur: [u8; 4] = [rgb[0], rgb[1], rgb[2], a]
-            glbe_push_sub_rgba(mut filtered, cur, prev)
-            prev = cur
+            glbe_push_rgba(mut pixels, rgb[0], rgb[1], rgb[2], a)
         }
     }
-    glbe_append_png_filtered(mut out, w_u32, h_u32, filtered.view_of())
+    glbe_append_png_rgba(mut out, w_u32, h_u32, move pixels)?
 }

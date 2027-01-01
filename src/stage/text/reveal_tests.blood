@@ -113,7 +113,7 @@ test "bloodshot.reveal: AlignX / AlignY anchor the measured TypeBox" {
 }
 
 test "bloodshot.reveal: settled_ns orders every style after its onset" {
-    let sp = ui.motion.Spring { duration: 0.32, bounce: 0.12 }
+    let sp = motion.Spring { duration: 0.32, bounce: 0.12 }
     let hot = ui.Color.srgb(255u8, 143u8, 122u8, 1.0)
     let s = "Fast, safe"
     assert TextReveal.Instant.settled_ns(s) == 0
@@ -131,13 +131,13 @@ test "bloodshot.reveal: settled_ns orders every style after its onset" {
     }
     assert spring_rest_ns(sp) > ms(900) && spring_rest_ns(sp) < ms(920)
     // spring_rest_ns stays synced with spring01 across overdamped, high-bounce, tiny, and non-finite springs.
-    let edge_sps: [ui.motion.Spring; 6] = [
-        ui.motion.Spring { duration: 1.0, bounce: -0.8 },
-        ui.motion.Spring { duration: 0.3, bounce: -0.2 },
-        ui.motion.Spring { duration: 0.1, bounce: 0.95 },
-        ui.motion.Spring { duration: 0.005, bounce: 0.0 },
-        ui.motion.Spring { duration: 0.25, bounce: std.f32.NAN },
-        ui.motion.Spring { duration: 0.5, bounce: 1.0 },
+    let edge_sps: [motion.Spring; 6] = [
+        motion.Spring { duration: 1.0, bounce: -0.8 },
+        motion.Spring { duration: 0.3, bounce: -0.2 },
+        motion.Spring { duration: 0.1, bounce: 0.95 },
+        motion.Spring { duration: 0.005, bounce: 0.0 },
+        motion.Spring { duration: 0.25, bounce: std.f32.NAN },
+        motion.Spring { duration: 0.5, bounce: 1.0 },
     ]
     for es in edge_sps {
         let r = spring_rest_ns(es)
@@ -146,8 +146,8 @@ test "bloodshot.reveal: settled_ns orders every style after its onset" {
     }
     assert spring_rest_ns(edge_sps[1]) > ms(1490) && spring_rest_ns(edge_sps[1]) < ms(1510)
     assert spring_rest_ns(edge_sps[3]) >= ms(25) && spring_rest_ns(edge_sps[3]) <= ms(27)
-    assert spring_rest_ns(ui.motion.Spring { duration: std.f32.NAN, bounce: 0.0 }) == 0
-    assert spring_rest_ns(ui.motion.Spring { duration: std.f32.INFINITY, bounce: 0.0 }) == 0
+    assert spring_rest_ns(motion.Spring { duration: std.f32.NAN, bounce: 0.0 }) == 0
+    assert spring_rest_ns(motion.Spring { duration: std.f32.INFINITY, bounce: 0.0 }) == 0
 }
 
 test "bloodshot.reveal: grapheme clusters stay intact and incremental advances match sf_advance" {
@@ -158,7 +158,7 @@ test "bloodshot.reveal: grapheme clusters stay intact and incremental advances m
     let nbsp = "a\u{00A0}b"
     assert rv_grapheme_count(pre) == 4 && rv_grapheme_count(comb) == 4
     assert rv_grapheme_count(fam) == 1 && rv_grapheme_count(keycap) == 1 && rv_grapheme_count(nbsp) == 3
-    let sp = ui.motion.Spring { duration: 0.25, bounce: 0.1 }
+    let sp = motion.Spring { duration: 0.25, bounce: 0.1 }
     let lr = TextReveal.LetterRise { at_ns: 0, lag_ms: 20, sp, bg: ui.Color.srgb(10u8, 10u8, 12u8, 1.0) }
     let od = TextReveal.Odometer { at_ns: 0, dur_ns: ms(400), stagger_ms: 30 }
     assert lr.settled_ns(pre) == lr.settled_ns(comb) && od.settled_ns(pre) == od.settled_ns(comb)
@@ -220,7 +220,7 @@ test "bloodshot.reveal: grapheme clusters stay intact and incremental advances m
 
 test "bloodshot.reveal: pre-measured offsets drive FrameBuffers rects and clips across variants" {
     let tb = rv_test_tb(20.0)
-    let sp = ui.motion.Spring { duration: 0.4, bounce: 0.0 }
+    let sp = motion.Spring { duration: 0.4, bounce: 0.0 }
     let hot = ui.Color.srgb(255u8, 140u8, 120u8, 1.0)
     let bg = ui.Color.srgb(12u8, 12u8, 16u8, 1.0)
 
@@ -322,7 +322,7 @@ test "bloodshot.reveal: pre-measured offsets drive FrameBuffers rects and clips 
 
 test "bloodshot.reveal: rv_mask and its soft edge preserve negative signed coordinates inside a bleed scope" {
     let tb = rv_test_tb(20.0)
-    let sp = ui.motion.Spring { duration: 0.4, bounce: 0.0 }
+    let sp = motion.Spring { duration: 0.4, bounce: 0.0 }
     let bg = ui.Color.srgb(12u8, 12u8, 16u8, 1.0)
     let lr_rev = TextReveal.LetterRise { at_ns: 0, lag_ms: 10, sp, bg }
 
@@ -375,7 +375,7 @@ test "bloodshot.reveal: all six painters clear Segoe UI descenders without shift
     let words = "Happy glyphs, every day"
     let pt: f32 = 64.0
     let tb = rv_test_tb(pt)
-    let sp = ui.motion.Spring { duration: 0.30, bounce: 0.0 }
+    let sp = motion.Spring { duration: 0.30, bounce: 0.0 }
     let hot = ui.Color.srgb(255u8, 143u8, 122u8, 1.0)
     let bg = ui.Color.srgb(12u8, 12u8, 16u8, 1.0)
     // Every run measures shorter than its box here, so none grows wider.
@@ -550,7 +550,7 @@ test "bloodshot.reveal: a line crossing its slot dissolves through a soft edge t
     let lh = line_height(40.0)
     assert slot_presence(0.0, lh) == 1.0 && slot_presence(0.15 * lh, lh) == 1.0
     assert slot_presence(0.6 * lh, lh) < 0.55 && slot_presence(1.01 * lh, lh) == 0.0 && slot_presence(-1.01 * lh, lh) == 0.0
-    let sp = ui.motion.Spring { duration: 0.5, bounce: 0.0 }
+    let sp = motion.Spring { duration: 0.5, bounce: 0.0 }
     let bg = ui.Color.srgb(12u8, 12u8, 16u8, 1.0)
     let roll = TextReveal.RollUp { at_ns: 0, sp, lift_em: 0.8 }
     let rise = TextReveal.LetterRise { at_ns: 0, lag_ms: 20, sp, bg }

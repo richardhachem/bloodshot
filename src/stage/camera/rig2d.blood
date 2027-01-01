@@ -57,7 +57,7 @@ pub struct CameraPushSpec {
 
 /// Smoothly pans the camera focal point to `center` using `ui.motion.CAMERA.enter`.
 pub fn CameraRig.pan(cam: CameraRig, mut tl: Timeline, at_ns: u64, center: ui.canvas.Pt, beat_ns: u64) -> Span {
-    let cue = SpringCue { at_ns, spring: ui.motion.CAMERA.enter, beat_ns }
+    let cue = SpringCue { at_ns, spring: motion.CAMERA.enter, beat_ns }
     let sx = tl.spring(cam.x, center.x, cue)
     let sy = tl.spring(cam.y, center.y, cue)
     Span.join(sx, sy)
@@ -65,7 +65,7 @@ pub fn CameraRig.pan(cam: CameraRig, mut tl: Timeline, at_ns: u64, center: ui.ca
 
 /// Smoothly pushes in or pulls out to `spec.zoom` around `(spec.center_x, spec.center_y)`.
 pub fn CameraRig.push_in(cam: CameraRig, mut tl: Timeline, spec: CameraPushSpec) -> Span {
-    let cue = SpringCue { at_ns: spec.at_ns, spring: ui.motion.CAMERA.enter, beat_ns: spec.beat_ns }
+    let cue = SpringCue { at_ns: spec.at_ns, spring: motion.CAMERA.enter, beat_ns: spec.beat_ns }
     let sx = tl.spring(cam.x, spec.center_x, cue)
     let sy = tl.spring(cam.y, spec.center_y, cue)
     let sz = tl.spring(cam.zoom, spec.zoom, cue)
@@ -490,8 +490,8 @@ pub fn CameraPose.apply_layer_shown(p: CameraPose, mut shown: ui.engine.Shown) {
 /// Transforms encoded `FrameBuffers` in place under camera `p` with zero heap allocations.
 /// Text keeps its exact transformed rect and lets go of the pixel grid by the larger of its own
 /// `loose` and the camera's, so it glides while carried and settles without a pop. A zoom other
-/// than 1 re-quantizes CoreText font sizes to exact sixteenths of a point
-/// (`floor(size_pt * 16 + 0.5)`), which can step glyph advances: never zoom a camera over
+/// than 1 re-quantizes CoreText font sizes to exact sixty-fourths of a point
+/// (`floor(size_pt * 64 + 0.5)`), which can step glyph advances: never zoom a camera over
 /// text; pan at `zoom == 1` and choreograph the layout instead.
 /// The clip table (`fb.clips`) that strokes, triangles and glyphs index rides along, cut to the
 /// viewport (`xform_clip4`); the frame's shader stamps follow through `apply_shaders` and its
@@ -513,10 +513,10 @@ pub fn CameraPose.apply_layer_buffers(p: CameraPose, mut fb: ui.engine.FrameBuff
 priv fn quantize_size_milli(size_pt: f32) -> u16 {
     if !(size_pt > 0.0) {
         0u16
-    } else if size_pt >= 4095.9375 {
+    } else if size_pt >= 1023.984375 {
         65535u16
     } else {
-        let q = std.f32.floor(size_pt * 16.0 + 0.5)
+        let q = std.f32.floor(size_pt * 64.0 + 0.5)
         if q < 1.0 { 1u16 } else if q >= 65535.0 { 65535u16 } else { q.to_u16() }
     }
 }
@@ -557,7 +557,7 @@ priv fn apply_buffers_cut(p: CameraPose, mut fb: ui.engine.FrameBuffers, cut: bo
             let a = std.simd.f32x4.to_array(tr.rect)
             let sh = std.simd.f32x2.to_array(tr.shift)
             let moved_r = p.rect(ui.Rect.new(a[0] + sh[0], a[1] + sh[1], a[2], a[3]))
-            let new_size_pt: f32 = (tr.size_milli.to_f32() / 16.0) * z
+            let new_size_pt: f32 = (tr.size_milli.to_f32() / 64.0) * z
             let new_milli: u16 = quantize_size_milli(new_size_pt)
             let loose = std.num.max<f32>(p.loose, tr.loose)
             // Indexed/banded runs pack `[slot, band|style, sx, sy]` in `clip`; `fb.clips` rides below.
@@ -612,7 +612,7 @@ priv fn apply_buffers_cut(p: CameraPose, mut fb: ui.engine.FrameBuffers, cut: bo
     for i in 0..fb.icons.len() {
         let ic = fb.icons[i]
         if (ic.kind & ui.engine.ICON_OVERLAY) == 0u8 {
-            let new_pt: f32 = (ic.size_milli.to_f32() / 16.0) * z
+            let new_pt: f32 = (ic.size_milli.to_f32() / 64.0) * z
             let new_milli: u16 = quantize_size_milli(new_pt)
             let next_clip = if (ic.kind & ui.engine.ICON_CLIP_INDEX) != 0u8 { ic.clip } else { xform_clip4(p, ic.clip, cut) }
             fb.icons[i] = ui.engine.IconRun {

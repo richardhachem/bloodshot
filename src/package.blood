@@ -7,13 +7,17 @@ Package {
         Dep { name: "abi" }
         Dep { name: "ui", allow_ffi: true }
         Dep { name: "ui.tokens" }
-        Dep { name: "audio", caps: [.Fs] }
-        Dep { name: "audio.sfx", caps: [.Fs] }
+        Dep { name: "audio" }
+        Dep { name: "audio.sfx" }
         Dep { name: "color" }
+        Dep { name: "image" }
         Dep { name: "timeline" }
         Dep { name: "noise" }
         Dep { name: "materials" }
+        Dep { name: "math" }
         Dep { name: "motion" }
+        Dep { name: "text.font" }
+        Dep { name: "xml" }
     ]
     ffi: .Some { value: Ffi {
         symbols: ["bloodshot_*"]

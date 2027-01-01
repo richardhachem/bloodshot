@@ -289,7 +289,7 @@ priv fn kit_stamp_glyph(
 /// Computes the slam spring scale (`1.7 -> 1.0`) for `draw_rubber_stamp` at timestamp `t_ns`.
 pub fn rubber_stamp_slam_scale(t_ns: u64, slam_ns: u64) -> f32 {
     if t_ns <= slam_ns { return 1.7 }
-    let sp = ui.motion.Spring { duration: 0.22, bounce: 0.14 }
+    let sp = motion.Spring { duration: 0.22, bounce: 0.14 }
     let u = spring01(t_ns, slam_ns, sp)
     1.7 - 0.7 * u
 }
@@ -557,7 +557,7 @@ pub struct ThumbnailReflowSpec {
     pub to_index: u32 = 0u32
     pub t_ns: u64 = 0u64
     pub start_ns: u64 = 0u64
-    pub spring: ui.motion.Spring = ui.motion.Spring { duration: 0.35, bounce: 0.0 }
+    pub spring: motion.Spring = motion.Spring { duration: 0.35, bounce: 0.0 }
 }
 
 /// Smoothly interpolates a page thumbnail from slot `spec.from_index` to slot `spec.to_index`

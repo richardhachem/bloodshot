@@ -1,6 +1,6 @@
 // Builds the standalone Bloodshot CLI from source.
 //
-// Uses the pinned official Blood 0.0.23 compiler and std-store from
+// Uses the pinned official Blood 0.0.30 compiler and std-store from
 // anomalyco/blood GitHub Releases plus the matching pkg/ source snapshot.
 const version = thorn.version ?? "0.1.0"
 const mac = thorn.platform === "darwin-arm64"
@@ -8,12 +8,12 @@ if (!mac && thorn.platform !== "linux-amd64") throw new Error("bloodshot support
 
 const sysrootRelease = "https://github.com/anomalyco/bloodshot/releases/download/toolchain-0.0.16-6c2d55e2c"
 const sourceRelease = `https://github.com/anomalyco/bloodshot/releases/download/v${version}`
-const bloodVer = "0.0.23"
-const bloodSha = "f3fc22cb0beab5bef698feaf274a7d472deb61af"
+const bloodVer = "0.0.30"
+const bloodSha = "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"
 const toolchainUrl = `https://github.com/anomalyco/blood/releases/download/v${bloodVer}/blood-${bloodVer}-${mac ? "macos-arm64" : "linux-x86_64"}.tar.gz`
 const toolchainSha = mac
-  ? "f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355"
-  : "22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a"
+  ? "302e8fa1c7cdf15822870f8c4577eb7fd1f4796f06beedba6f545f2ac55007ed"
+  : "634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab"
 
 const toolchain = thorn.build({
   name: "bloodshot-toolchain",
@@ -32,18 +32,18 @@ const bloodPkg = thorn.build({
   version: bloodVer,
   source: {
     url: `https://github.com/anomalyco/blood/archive/${bloodSha}.tar.gz`,
-    sha256: "c60354962c04f70e8a442c07977edf244d5383e2d626469df023f9e4fc55b4f9",
+    sha256: "39f95ef60700209a4df1aeeafbdec9ff245df5aa92a552646ff920bee9222ed2",
     strip: 1,
   },
   script: String.raw`
     set -e
     mkdir -p "$out/pkg"
-    for d in abi ui audio color timeline noise math materials motion; do
+    for d in abi gpu ui audio color image timeline noise math materials motion text xml; do
       cp -a "pkg/$d" "$out/pkg/$d"
     done
     find "$out/pkg" -type d -name tests -prune -exec rm -rf {} +
     find "$out/pkg" -type f -name '*_tests.blood' -delete
-    rm -rf "$out/pkg/abi/export_tests" "$out/pkg/math/tex" \
+    rm -rf "$out/pkg/abi/export_tests" "$out/pkg/image/cabi" "$out/pkg/math/tex" \
       "$out/pkg/ui/android" "$out/pkg/ui/app" "$out/pkg/ui/desktop" "$out/pkg/ui/examples" \
       "$out/pkg/ui/inbox" "$out/pkg/ui/ios" "$out/pkg/ui/terminal" "$out/pkg/ui/web"
     for m in $(find "$out/pkg" -name package.blood | sort); do

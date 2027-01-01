@@ -143,7 +143,7 @@ test "bloodshot.player_common: preview key handler guards total_frames <= 1 and 
     // total_frames == 0 and 1: Left/Right must not underflow or dirty scene/ui.
     let counts: [u64; 2] = [0, 1]
     for ci in 0..2 {
-        let ctx = PreviewKeyCtx { fps, total_frames: counts[ci], has_3d: false, now_ev: 10u64 }
+        let ctx = PreviewKeyContext { fps, total_frames: counts[ci], has_3d: false, now_ev: 10u64 }
         let st = PreviewKeyState {}
         assert pv_handle_key(pc_key_ev(ui.engine.HOST_KEY_RIGHT, 0u32), tl.beats.view_of(), ctx, mut st) is .Idle
         assert pv_handle_key(pc_key_ev(ui.engine.HOST_KEY_RIGHT, PLAYER_MOD_SHIFT), tl.beats.view_of(), ctx, mut st) is .Idle
@@ -153,11 +153,11 @@ test "bloodshot.player_common: preview key handler guards total_frames <= 1 and 
 
     // R replays the current beat and starts playback; 0 jumps to start.
     let st = PreviewKeyState { cur_frame: 90 }
-    let ctx_r = PreviewKeyCtx { fps, total_frames: 120, has_3d: false, now_ev: 77u64 }
+    let ctx_r = PreviewKeyContext { fps, total_frames: 120, has_3d: false, now_ev: 77u64 }
     assert pv_handle_key(pc_text_ev(114, 0u32), tl.beats.view_of(), ctx_r, mut st) is .Idle
     assert st.cur_frame == 60 && st.playing && st.last_tick_ns == 77u64 && st.scene_dirty && st.ui_dirty
     st.scene_dirty = false
-    let ctx_0 = PreviewKeyCtx { fps, total_frames: 120, has_3d: false, now_ev: 80u64 }
+    let ctx_0 = PreviewKeyContext { fps, total_frames: 120, has_3d: false, now_ev: 80u64 }
     assert pv_handle_key(pc_text_ev(48, 0u32), tl.beats.view_of(), ctx_0, mut st) is .Idle
     assert st.cur_frame == 0 && st.scene_dirty
 }

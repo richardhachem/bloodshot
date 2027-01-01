@@ -338,8 +338,7 @@ priv fn add_bm16_height(mut g: Geometry3D, data: [u8]) -> Map3D fails { Error } 
 test "bloodshot.mesh3d_io: encoded_image stores PNG/JPEG records and rejects invalid input" {
     let g = Geometry3D {}
     let png = std.bytes.Bytes.new()
-    let row: [u8; 5] = [0u8, 128u8, 64u8, 32u8, 255u8]
-    glbe_append_png_filtered(mut png, 1u32, 1u32, row)
+    glbe_append_png_rgba(mut png, 1u32, 1u32, [128u8, 64u8, 32u8, 255u8])?
     let id_png = g.encoded_image(png.view_of())?
     assert id_png.index == 1u32 && g.map_count == 1u32
     assert g.maps[0] == 0u32 && g.maps[1] == png.len().to_u32()

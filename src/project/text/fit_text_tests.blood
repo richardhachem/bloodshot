@@ -155,7 +155,7 @@ priv fn caption_map_of(label: str, size: i64, row: PJson) -> Map<str, PJson> {
 
 test "project measure: Segoe UI descenders fit the widened TextRun box with exact baseline" {
     let wrap_ratio = ui.engine.RUN_WRAP_HEIGHT_RATIO.to_f64()
-    // Worst-case 1/16 pt downward rounding at the 6 pt minimum stays strictly below 2.2 em.
+    // Worst-case 1/64 pt downward rounding at the 6 pt minimum (6.03124 covers up to 1/32 pt) stays strictly below 2.2 em.
     assert text_run_box_height(6.03124) < 6.0 * wrap_ratio
     assert text_run_box_height(64.0) == 128.0
     assert text_run_box_height(1024.0) < 1024.0 * wrap_ratio
