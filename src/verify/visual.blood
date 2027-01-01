@@ -318,6 +318,7 @@ priv struct VisualAuditState {
 }
 
 priv fn scene_declares_font(fonts: [FontSpec], slot: u8) -> bool {
+    if slot == TABULAR_SLOT && std.os.target_os() == 2u8 { return true }
     for i in 0..fonts.len() {
         if fonts[i].slot == slot && !fonts[i].spec.is_empty() { return true }
     }

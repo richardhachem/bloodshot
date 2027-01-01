@@ -64,7 +64,8 @@ test "bloodshot.coretext-ffi: metrics, size bucketing, faces, and cache parity" 
         assert w_rnd > 0.0 && w_ser > 0.0
         // Serif and italic faces produce genuinely distinct metrics/advances from regular sans.
         assert w_ser != w_reg || exact_font_metrics(28.0, FACE_SERIF).x_height != exact_font_metrics(28.0, ui.FACE_REGULAR).x_height
-        assert w_rnd != w_reg || exact_ink("g", 28.0, FACE_ROUNDED).width != exact_ink("g", 28.0, ui.FACE_REGULAR).width
+        // Windows has no rounded system face and draws the regular one.
+        assert std.os.target_os() == 2u8 || w_rnd != w_reg || exact_ink("g", 28.0, FACE_ROUNDED).width != exact_ink("g", 28.0, ui.FACE_REGULAR).width
     }
 }
 

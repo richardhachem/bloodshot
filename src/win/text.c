@@ -42,6 +42,8 @@
 #endif
 #define BS_FACE_SLOTS 256u
 #define BS_FACE_USER 16u
+#define BS_FACE_TABULAR 6u
+#define BS_FACE_TABULAR_SLOT 253u // TABULAR_SLOT in src/stage/draw.blood
 #define BS_PATH_CAP 4096u
 #define BS_RUN_SCRIPTS 64u
 
@@ -137,28 +139,25 @@ static bool bs_default_face(uint32_t slot, DWRITE_FONT_WEIGHT weight,
          (b && bs_family_face(b, weight, style, &bs_faces[slot]));
 }
 
+#include "text_optical.h"
+
 static void bs_init_defaults(void) {
   if (!bs_init()) return;
-  bs_default_face(0, DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_STYLE_NORMAL,
-                  L"Segoe UI", L"Arial");
-  bs_default_face(1, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_STYLE_NORMAL,
-                  L"Segoe UI", L"Arial");
-  bs_default_face(2, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
-                  L"Segoe UI", L"Arial");
-  bs_default_face(3, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL,
-                  L"Segoe UI", L"Arial");
+  bs_default_sans(0, DWRITE_FONT_WEIGHT_REGULAR);
+  bs_default_sans(1, DWRITE_FONT_WEIGHT_MEDIUM);
+  bs_default_sans(2, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+  bs_default_sans(3, DWRITE_FONT_WEIGHT_BOLD);
   bs_default_face(4, DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_STYLE_NORMAL,
                   L"Cascadia Mono", L"Consolas");
-  bs_default_face(5, DWRITE_FONT_WEIGHT_LIGHT, DWRITE_FONT_STYLE_NORMAL,
+  bs_default_sans(5, DWRITE_FONT_WEIGHT_LIGHT);
+  // Tabular: the digits of Segoe UI share one advance, those of Segoe UI Variable do not.
+  bs_default_face(BS_FACE_TABULAR, DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_STYLE_NORMAL,
                   L"Segoe UI", L"Arial");
-  bs_default_face(6, DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_STYLE_NORMAL,
-                  L"Segoe UI", L"Arial"); // tabular as it is: its digits share one advance
   bs_default_face(7, DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_STYLE_ITALIC,
                   L"Segoe UI", L"Arial");
   bs_default_face(8, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_ITALIC,
                   L"Segoe UI", L"Arial");
-  bs_default_face(9, DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_STYLE_NORMAL,
-                  L"Segoe UI Variable Display", L"Segoe UI");
+  bs_default_sans(9, DWRITE_FONT_WEIGHT_REGULAR); // Windows has no rounded face: the UI draws the regular one
   bs_default_face(10, DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_STYLE_NORMAL,
                   L"Cambria", L"Georgia");
 }
@@ -179,8 +178,9 @@ static BsFace *bs_face_slot(uint32_t slot, float size) {
     bs_defaults_tried = true;
     bs_init_defaults();
   }
+  if (slot == BS_FACE_TABULAR_SLOT && !bs_faces[slot].set) slot = BS_FACE_TABULAR;
   BsFace *f = &bs_faces[slot];
-  return f->set ? f : NULL;
+  return f->set ? bs_optical_face(slot, size) : NULL;
 }
 
 #include "text_ink.h"

@@ -204,13 +204,17 @@ priv fn fit_auto_text_heights(fits: [AutoTextFit], decl: ui.engine.Decl, mut lai
     }
 }
 
+/// The user slot every Windows window holds Segoe UI in (`apply_scene_fonts`), to draw the tabular face
+/// with. A film that declares a font of its own in this slot gets that font for both.
+priv const TABULAR_SLOT: u8 = 253u8
+
 /// The slot the native text host draws `face` from. Measurement gives the tabular face the system
 /// face with equal digits, as the macOS host draws it. The Windows host opens a monospaced font in
-/// that slot instead, up to a quarter wider, so there the regular slot draws the measured line:
-/// every digit of Segoe UI has one advance.
+/// that slot instead, up to a quarter wider, and the digits of its regular face, Segoe UI Variable,
+/// differ in width. Every digit of Segoe UI has one advance.
 @inline @budget(max_heap_allocs: 0)
 priv fn native_text_face(face: u8) -> u8 {
-    if face == ui.FACE_TABULAR_MONO && std.os.target_os() == 2u8 { ui.FACE_REGULAR } else { face }
+    if face == ui.FACE_TABULAR_MONO && std.os.target_os() == 2u8 { TABULAR_SLOT } else { face }
 }
 
 /// Queues the text node just declared (nothing if the declaration count is still `before`) for a fit
