@@ -261,7 +261,7 @@ const char *pt_prepare(Scene *s,Input in,const Patch *pose,unsigned control) {
       Material m;
       memcpy(&m,q,sizeof m);
       Material mv=m;
-      if (m.finish.w==BS_DRAW_FOG) mv.media=mv.scatter=mv.fuzz=mv.surface=(V4){0};
+      if (m.finish.w==BS_DRAW_FOG) { mv.media=mv.scatter=mv.fuzz=mv.surface=(V4){0}; mv.lamp.y=mv.lamp.z=0.f; }
       char why[256];
       if (!pt_material_validate(&mv, why, sizeof why)) {
         static _Thread_local char msg[384];
