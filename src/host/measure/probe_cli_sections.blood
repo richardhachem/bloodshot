@@ -292,6 +292,10 @@ priv fn probe_env_json() -> str {
             desc: "MetalRT SAOH many-light BVH (auto enables at >= 16 finite lights; 0 = flat CDF; 1 = force on).",
         }),
         probe_env_item(ProbeEnvItem {
+            name: "BLOODSHOT_LIGHT_PICK", values: "local|power", def_val: "local", scope: "linux,windows",
+            desc: "How a point chooses among 2..16 lamps: by what each gives there, or by power alone (faster, noisier with uneven lamps).",
+        }),
+        probe_env_item(ProbeEnvItem {
             name: "BLOODSHOT_AOV_DIR", values: "directory path", def_val: "unset", scope: "pathtrace",
             desc: "Writes linear ZIP HALF EXR AOVs as f<tick>_<name>.exr.",
         }),

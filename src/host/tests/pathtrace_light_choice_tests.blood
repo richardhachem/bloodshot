@@ -1,0 +1,53 @@
+/// `BLOODSHOT_LIGHT_PICK` on the processor and `wgpu`: `local` is the default, bit for bit, `power`
+/// traces other paths to the same light, and anything else is refused.
+namespace bloodshot
+
+priv fn light_choice_child(tracer: str, pick: str, name: str) -> std.sys.Output
+    needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let set: Vec<(str, str)> = [("BLOODSHOT_TRACE", tracer.clone()), ("BLOODSHOT_LIGHT_CHOICE_OUT", "target/light_choice/$name.bin")]
+    if pick.len() > 0 { set.push(("BLOODSHOT_LIGHT_PICK", pick.clone())) }
+    reexec_self_with_env(
+        ["BLOODSHOT_LIGHT_PICK", "BLOODSHOT_LIGHT_TREE", "BLOODSHOT_SPP", "BLOODSHOT_BOUNCES", "BLOODSHOT_ADAPTIVE_ERROR"],
+        set.view_of(),
+    )?
+}
+
+test "bloodshot.gpu: BLOODSHOT_LIGHT_PICK chooses among a few lamps and keeps their light" {
+    if std.os.target_os() == 1u8 { return }
+    provide { Host, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio } {
+        let path = std.sys.Env.var("BLOODSHOT_LIGHT_CHOICE_OUT") ?? ""
+        if path.len() > 0 {
+            let g = Geometry3D {}
+            let panel = g.add(Mesh3D.panel())
+            let px = try { trace_size(g, linux_light_tree_small_scene(panel, 7u64, 1024u32, 11u64), 16u32, 16u32)? } catch {
+                Error { kind, detail } => {
+                    std.sys.Stdio.eprintln(detail)
+                    fail err(kind, detail)
+                }
+            }
+            linux_light_tree_write_f32s(path, px.view_of())?
+            return
+        }
+        let _ = linux_light_tree_rm_dir("target/light_choice")
+        std.sys.Fs.make_dir_all("target/light_choice")?
+        defer { let _ = linux_light_tree_rm_dir("target/light_choice") }
+        for tracer in ["cpu", "wgpu"] {
+            let bad = light_choice_child(tracer, "wrong", "bad")?
+            assert !(bad.status is std.sys.Exit.Code { code: 0u8 })
+            assert bad.stderr.contains("BLOODSHOT_LIGHT_PICK must be local or power")
+            for (name, pick) in [("plain", ""), ("local", "local"), ("power", "power")] {
+                let out = light_choice_child(tracer, pick, name)?
+                if !(out.status is std.sys.Exit.Code { code: 0u8 }) { std.sys.Stdio.eprintln(out.stderr) }
+                assert out.status is std.sys.Exit.Code { code: 0u8 }
+            }
+            let plain = linux_light_tree_read_f32s("target/light_choice/plain.bin")?
+            let local = linux_light_tree_read_f32s("target/light_choice/local.bin")?
+            let power = linux_light_tree_read_f32s("target/light_choice/power.bin")?
+            let drift = linux_light_tree_luma_drift_pct(local.view_of(), power.view_of())
+            std.sys.Stdio.eprintln("light choice on $tracer: power is $drift % brighter than local")
+            assert linux_light_tree_bits_eq(plain.view_of(), local.view_of())
+            assert !linux_light_tree_bits_eq(local.view_of(), power.view_of())
+            assert linux_light_tree_mean_luma(local.view_of()) > 0.05 && drift.abs() < 1.0
+        }
+    }
+}

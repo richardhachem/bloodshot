@@ -142,6 +142,7 @@ typedef struct {
   struct PtNullVol *null_vols;
   uint32_t null_vol_count;
   void *light_tree;
+  bool pick_by_power; // BLOODSHOT_LIGHT_PICK=power: 2..16 lamps by their power alone
   float env_p,map_pitch;
 } World;
 static inline bool pt_is_sphere_hit(const World *w,uint32_t id) {

@@ -61,6 +61,9 @@ const char *pt_light_tree(World *w) {
   w->light_tree=NULL;
   BsLightTreeMode mode=BS_LIGHT_TREE_MODE_AUTO;
   if (!bs_light_tree_parse_env(&mode,NULL,0)) return "BLOODSHOT_LIGHT_TREE must be auto, 0, or 1";
+  const char *pick=getenv("BLOODSHOT_LIGHT_PICK");
+  w->pick_by_power=pick && !strcmp(pick,"power");
+  if (pick && *pick && !w->pick_by_power && strcmp(pick,"local")) return "BLOODSHOT_LIGHT_PICK must be local or power";
   if (mode==BS_LIGHT_TREE_MODE_OFF || !w->light_count) return NULL;
   const float rest=1.f-w->env_p;
   if (!(rest>0.f)) return NULL;

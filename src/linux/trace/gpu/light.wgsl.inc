@@ -46,7 +46,7 @@ fn distantDisk(o:Object,d:vec3f,pdf:f32,scale:vec3f)->vec3f {
 fn distantDisks(d:vec3f,pdf:f32,scale:vec3f)->vec3f {
     var sum=vec3f(0);
     let base=cam.lightTree;
-    if(base!=0u) {
+    if(hasTree) {
         let count=indexAt(base+3u);
         let off=base+indexAt(base+6u);
         for(var j=0u;j<count;j++) {sum+=distantDisk(objects[indexAt(off+2u*j)],d,pdf,scale);}
@@ -100,11 +100,11 @@ fn lampIgnore(m:Object)->u32 {
 // Conservative, unbiased local importance picking for 2..16 lights. Mirrors
 // src/linux/trace/light_pick.h so away-facing spotlights, one-sided studio
 // panels, and distant high-power lamps cannot starve weak local lights. When
-// cam.lightTree != 0, the SAOH light tree (light_tree.wgsl.inc) runs instead.
+// hasTree, the SAOH light tree (light_tree.wgsl.inc) runs instead. hasPick is off for
+// one lamp, and with BLOODSHOT_LIGHT_PICK=power.
 const smallLightPickMax: u32 = 16u;
 struct LightPick { id:u32, pmf:f32, }
 fn isFiniteF32(x:f32)->bool {return (bitcast<u32>(x)&0x7f800000u)!=0x7f800000u;}
-fn smallLightActive()->bool {return cam.lights>1u && cam.lights<=smallLightPickMax;}
 fn ltCosSub(sa:f32,ca:f32,sb:f32,cb:f32)->f32 {
     return select(clamp(ca*cb+sa*sb,-1.,1.),1.,ca>=cb);
 }
@@ -244,13 +244,13 @@ fn smallLightPmf(targetId:u32,p:vec3f,n:vec3f)->f32 {
     return select(0.,out,out>0.);
 }
 fn finiteLightPmf(id:u32,ltP:vec3f,ltN:vec3f)->f32 {
-    if(cam.lightTree!=0u) {return ltPmf(id,ltP,ltN);}
-    if(smallLightActive()) {return smallLightPmf(id,ltP,ltN);}
+    if(hasTree) {return ltPmf(id,ltP,ltN);}
+    if(hasPick) {return smallLightPmf(id,ltP,ltN);}
     return (1.-cam.envP)*objects[id].ny.w;
 }
 fn pickEmitter(ltP:vec3f,ltN:vec3f,choice:f32)->LightPick {
-    if(cam.lightTree!=0u) {return ltSample(ltP,ltN,choice);}
-    if(smallLightActive()) {return smallLightSample(ltP,ltN,choice);}
+    if(hasTree) {return ltSample(ltP,ltN,choice);}
+    if(hasPick) {return smallLightSample(ltP,ltN,choice);}
     var low=0u;var high=cam.lights-1u;
     while(low<high) {
         let mid=(low+high)/2u;
@@ -412,7 +412,7 @@ fn evaluateCandidate(s:Surface,l:Closure,u:vec3f,last:bool,pilot:bool)->Candidat
     // Keep one query point across translucent-sheet flips so NEE and BSDF-hit
     // MIS evaluate the exact same selection PMF.
     let ltP=select(surfOffset(s,s.geometric),s.point,hasFiber && l.fiber);
-    let ltN=select(vec3f(0),lightPickNormal(s,l),cam.lightTree!=0u || smallLightActive());
+    let ltN=select(vec3f(0),lightPickNormal(s,l),hasTree || hasPick);
     var p=ltP;
     var light:Light;
     for(var side=0u;side<2u;side++) {

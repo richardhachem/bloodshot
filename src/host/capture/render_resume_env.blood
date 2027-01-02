@@ -31,6 +31,7 @@ priv fn resume_env_override_names() -> Vec<str> {
         "BLOODSHOT_DENOISE_QUALITY",
         "BLOODSHOT_FILTER_GLOSSY",
         "BLOODSHOT_IMPACT_CONTROL",
+        "BLOODSHOT_LIGHT_PICK",
         "BLOODSHOT_LIGHT_TREE",
         "BLOODSHOT_SPP",
         "BLOODSHOT_TRACE",

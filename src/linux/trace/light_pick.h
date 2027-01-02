@@ -12,7 +12,7 @@
 enum { PT_SMALL_LIGHT_PICK_MAX = 16u };
 
 static inline bool pt_small_light_active(const World *w) {
-  return w->light_count>1u && w->light_count<=PT_SMALL_LIGHT_PICK_MAX;
+  return !w->pick_by_power && w->light_count>1u && w->light_count<=PT_SMALL_LIGHT_PICK_MAX;
 }
 
 static inline bool pt_is_distant_light(const Object *o) {

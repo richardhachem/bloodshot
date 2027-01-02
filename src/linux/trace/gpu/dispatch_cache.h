@@ -2,6 +2,8 @@
 // and the per-thread cache of compiled entry points. Only dispatch.c includes this.
 #pragma once
 
+#include "../light_pick.h"
+
 static const char tables[]={
 #embed "tables.wgsl.inc"
 ,0};
@@ -102,6 +104,7 @@ enum : uint64_t {
   Paged=1ull<<23, FireOn=1ull<<24, MediaOn=1ull<<25, VolumeOn=1ull<<26, HullsOn=1ull<<28,
   MatteOn=1ull<<30, FogAirExtOn=1ull<<31, SpheresOn=1ull<<33, MatExtOn=1ull<<34, // 32 is LampsOn in lamps.h
   QueryOn=1ull<<35, FilmOn=1ull<<36, MotionOn=1ull<<37, CatcherOn=1ull<<38, MeanOn=1ull<<39,
+  PickOn=1ull<<42, TreeOn=1ull<<43,
 };
 enum { Cache=12, HeadBytes=1536 };
 typedef struct {
@@ -270,6 +273,8 @@ static uint64_t capability(const Exposure *e) {
   if (w->spheres) key|=SpheresOn;
   if (pt_has_fog_air_ext(w)) key|=FogAirExtOn;
   if (w->holdout) key|=HoldoutOn;
+  if (w->light_tree) key|=TreeOn;
+  else if (pt_small_light_active(w)) key|=PickOn;
   if (w->dome && c[BS_CAM_HDRI_SOURCE]>0.f && c[BS_CAM_HDRI_SOURCE]!=floorf(c[BS_CAM_HDRI_SOURCE])) key|=EnvLinearOn;
   return key;
 }
@@ -335,13 +340,13 @@ static Kernels *compile(Compute *g,SharedCache *sc,uint64_t key,bool seed,bool b
     if (!source) return NULL;
     int n=snprintf(source,HeadBytes,"%s%sconst hasQuery=%s;\nconst hasMotion=%s;\nconst hasPrio=%s;\n"
                    "const hasAlpha=%s;\nconst hasTriplanar=%s;\nconst hasSpecAa=%s;\nconst hasMatte=%s;\nconst hasFogAirExt=%s;\n"
-                   "const meanGuides=%s;\nconst hasHoldout=%s;\nconst hasEnvLinear=%s;\n",
+                   "const meanGuides=%s;\nconst hasHoldout=%s;\nconst hasEnvLinear=%s;\nconst hasPick=%s;\nconst hasTree=%s;\n",
                    key&QueryOn ? "enable wgpu_ray_query;\n" : "",film_hdr,key&QueryOn ? "true" : "false",
                    key&MotionOn ? "true" : "false",key&PrioOn ? "true" : "false",
                    key&AlphaOn ? "true" : "false",key&TriOn ? "true" : "false",key&SpecAaOn ? "true" : "false",
                    key&MatteOn ? "true" : "false",key&FogAirExtOn ? "true" : "false",
                    key&MeanOn ? "true" : "false",key&HoldoutOn ? "true" : "false",
-                   key&EnvLinearOn ? "true" : "false");
+                   key&EnvLinearOn ? "true" : "false",key&PickOn ? "true" : "false",key&TreeOn ? "true" : "false");
     for (unsigned i=0;i<sizeof flags/sizeof flags[0];i++) {
       int written=snprintf(source+n,HeadBytes-n,"const has%s=%s;\n",flags[i],key&(1u<<i) ? "true" : "false");
       if (written<0 || n+written>=HeadBytes) { free(source); return NULL; }
