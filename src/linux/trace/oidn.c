@@ -6,6 +6,7 @@
 #include "../rows.h"
 #include "../stages.h"
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -62,6 +63,10 @@ static int quality_mode(void) {
   const char *text=getenv("BLOODSHOT_DENOISE_QUALITY");
   return text && !strcmp(text,"fast") ? OidnFast : text && !strcmp(text,"balanced") ? OidnBalanced : OidnHigh;
 }
+bool pt_oidn_groups(void) {
+  const char *text=getenv("BLOODSHOT_DENOISE_GROUPS");
+  return text && !strcmp(text,"1");
+}
 static void clear(const Oidn *o) {
   if (plan.beauty) o->api.release_filter(plan.beauty);
   for (unsigned i=0;i<Planes;i++) {
@@ -113,7 +118,12 @@ static bool prepare(const Oidn *o,unsigned width,unsigned height,Aux aux,char *e
   return bs_oidn_ok("making the filters",err,cap);
 }
 
-typedef struct { const Exposure *e; float *plane[Planes]; } Copy;
+typedef struct {
+  const Exposure *e;
+  float *plane[Planes];
+  unsigned group;
+  atomic_bool lit; // the group has light somewhere
+} Copy;
 static void put(float *to,V v,float least,float most) {
   for (int k=0;k<3;k++) to[k]=isfinite(v[k]) ? bound(v[k],least,most) : 0;
 }
@@ -144,7 +154,72 @@ static void unpack(void *ptr,unsigned y) {
     e->output[at]=out;
   }
 }
-static bool run(Oidn *o,Exposure *e,Aux aux,char *err,size_t cap) {
+static void pack_group(void *ptr,unsigned y) {
+  Copy *c=ptr;
+  const Exposure *e=c->e;
+  size_t at=(size_t)(e->roi_y+y)*e->width+e->roi_x,to=3*(size_t)y*e->roi_w;
+  bool lit=false;
+  for (unsigned x=0;x<e->roi_w;x++,at++,to+=3) {
+    V light=e->groups[at].g[c->group];
+    lit|=light.x>0 || light.y>0 || light.z>0;
+    put(c->plane[Color]+to,light,0,65000);
+  }
+  if (lit) atomic_store_explicit(&c->lit,true,memory_order_relaxed);
+}
+static void unpack_group(void *ptr,unsigned y) {
+  const Copy *c=ptr;
+  const Exposure *e=c->e;
+  size_t at=(size_t)(e->roi_y+y)*e->width+e->roi_x,from=3*(size_t)y*e->roi_w;
+  for (unsigned x=0;x<e->roi_w;x++,at++,from+=3)
+    if (!e->film || !(e->film[at].clear>0))
+      put((float *)&e->groups[at].g[c->group],load3(c->plane[Color]+from),0,65000);
+}
+// Cleaned one by one, the groups add up to a little more or less than the cleaned picture, which had
+// more light to go by. They share the difference by the square of their light, as their errors do, and
+// none moves by more than a tenth: a faint group would otherwise pay for a bright one.
+static void settle(void *ptr,unsigned y) {
+  const Copy *c=ptr;
+  const Exposure *e=c->e;
+  size_t at=(size_t)(e->roi_y+y)*e->width+e->roi_x;
+  for (unsigned x=0;x<e->roi_w;x++,at++) {
+    if (e->film && e->film[at].clear>0) continue;
+    V *g=e->groups[at].g,sum=rgb(0),squares=rgb(0);
+    for (unsigned k=0;k<PtLightGroupCount;k++) { sum+=g[k]; squares+=g[k]*g[k]; }
+    V rest=e->output[at].xyz-sum;
+    for (int i=0;i<3;i++)
+      for (unsigned k=0;k<PtLightGroupCount && squares[i]>0;k++)
+        g[k][i]*=1+bound(rest[i]*g[k][i]/squares[i],-.1f,.1f);
+  }
+}
+// What is still to clean, so a second try on the CPU doesn't clean anything twice.
+typedef struct { bool picture; unsigned groups; } Left;
+// After the picture, while the cleaned guides are still in place. The picture's filter serves every
+// group: it finds the exposure of each by itself. A black group stays as it is.
+static bool run_groups(Oidn *o,Copy *c,Left *left,bool whole,char *err,size_t cap) {
+  const Exposure *e=c->e;
+  size_t bytes=(size_t)e->roi_w*e->roi_h*3*sizeof(float);
+  double t0=bs_clock_ms();
+  unsigned count=0;
+  for (unsigned k=0;k<PtLightGroupCount;k++) {
+    if (!(left->groups>>k&1u)) continue;
+    c->group=k;
+    atomic_store(&c->lit,false);
+    bs_rows(e->roi_h,pack_group,c);
+    if (!atomic_load(&c->lit)) continue;
+    if (plan.card[Color]) o->api.write_buffer(plan.card[Color],0,bytes,c->plane[Color]);
+    o->api.execute(plan.beauty);
+    if (plan.card[Color]) o->api.read_buffer(plan.card[Color],0,bytes,c->plane[Color]);
+    if (!bs_oidn_ok("cleaning a light group",err,cap)) return false;
+    bs_rows(e->roi_h,unpack_group,c);
+    left->groups&=~(1u<<k);
+    count++;
+  }
+  if (whole) bs_rows(e->roi_h,settle,c);
+  if (getenv("BLOODSHOT_GPU_INFO"))
+    fprintf(stderr,"trace: oidn cleaned %u light groups in %.2f ms\n",count,bs_clock_ms()-t0);
+  return true;
+}
+static bool run(Oidn *o,Exposure *e,Aux aux,Left *left,bool whole,char *err,size_t cap) {
   double t0=bs_clock_ms();
   if (!prepare(o,e->roi_w,e->roi_h,aux,err,cap)) return false;
   Copy c={.e=e};
@@ -159,35 +234,43 @@ static bool run(Oidn *o,Exposure *e,Aux aux,char *err,size_t cap) {
   double t3=bs_clock_ms();
   for (unsigned i=Albedo;i<Planes;i++)
     if (plan.guide[i]) o->api.execute(plan.guide[i]);
-  o->api.execute(plan.beauty);
+  if (left->picture) o->api.execute(plan.beauty);
   double t4=bs_clock_ms();
   if (plan.card[Color]) o->api.read_buffer(plan.card[Color],0,bytes,c.plane[Color]);
   if (!bs_oidn_ok("cleaning the picture",err,cap)) return false;
   double t5=bs_clock_ms();
-  bs_rows(e->roi_h,unpack,&c);
+  if (left->picture) bs_rows(e->roi_h,unpack,&c);
+  left->picture=false;
   double t6=bs_clock_ms();
   if (getenv("BLOODSHOT_GPU_INFO"))
     fprintf(stderr,"trace: oidn %ux%u %.2f ms (oidn_init_ms=%.2f, pack=%.2f, upload=%.2f, oidn_exec_ms=%.2f, "
             "download=%.2f, unpack=%.2f, aux=%s, quality=%s) on %s\n",e->roi_w,e->roi_h,t6-t0,t1-t0,t2-t1,t3-t2,
             t4-t3,t5-t4,t6-t5,aux==AuxClean ? "clean" : aux==AuxNoisy ? "noisy" : "prefilter",
             plan.quality==OidnFast ? "fast" : plan.quality==OidnBalanced ? "balanced" : "high",o->name);
-  return true;
+  return !left->groups || run_groups(o,&c,left,whole,err,cap);
 }
-const char *pt_oidn(Exposure *e,OidnMode *mode) {
+const char *pt_oidn(Exposure *e,OidnMode *mode,unsigned groups) {
   char err[768]="",why[768];
   Oidn *o;
   Aux aux=aux_mode();
+  Left left={true,groups};
+  // Caustics are in the picture but in no group, so with them the two can't be made to agree.
+  bool whole=groups==0xffu && !(e->world->c[BS_CAM_PHOTONS] && e->world->glass);
   bs_oidn_lock();
-  bool ok=bs_oidn_open(&o,err,sizeof err) && run(o,e,aux,err,sizeof err);
+  bool ok=bs_oidn_open(&o,err,sizeof err) && run(o,e,aux,&left,whole,err,sizeof err);
   if (!ok && o->device) {
     // A full card, most likely.
     memcpy(why,err,sizeof why);
     clear(o);
-    ok=bs_oidn_to_cpu(why,err,sizeof err) && run(o,e,aux,err,sizeof err);
+    ok=bs_oidn_to_cpu(why,err,sizeof err) && run(o,e,aux,&left,whole,err,sizeof err);
   }
   bs_oidn_unlock();
   if (ok) return NULL;
   if (*mode==OidnAsked) return explain("%s",err);
+  if (!left.picture) {
+    fprintf(stderr,"denoise: Open Image Denoise failed (%s); light groups stay as traced\n",err);
+    return NULL;
+  }
   fprintf(stderr,"denoise: Open Image Denoise failed (%s); using the built-in filter\n",err);
   *mode=OidnOff;
   return NULL;

@@ -324,6 +324,10 @@ priv fn probe_env_json() -> str {
             desc: "Use float32 OIDN buffers instead of float16 when set to 1.",
         }),
         probe_env_item(ProbeEnvItem {
+            name: "BLOODSHOT_DENOISE_GROUPS", values: "1", def_val: "0", scope: "linux,windows",
+            desc: "Also clean the light_groups AOVs with Open Image Denoise, each by itself; needs BLOODSHOT_DENOISE=oidn.",
+        }),
+        probe_env_item(ProbeEnvItem {
             name: "BLOODSHOT_OIDN_LIB", values: "absolute file path", def_val: "auto-search", scope: "pathtrace",
             desc: "Explicit absolute path to libOpenImageDenoise.dylib, libOpenImageDenoise.so or OpenImageDenoise.dll.",
         }),

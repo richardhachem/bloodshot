@@ -85,6 +85,11 @@ const char *pt_render(Scene *s,unsigned w,unsigned h,const float *backdrop,float
   bool need_media=(aov.mask&PtAovMedia)!=0;
   bool need_matte=(aov.mask&PtAovMatte)!=0;
   bool need_groups=(aov.mask&PtAovLightGroups)!=0;
+  bool clean_groups=need_groups && pt_oidn_groups();
+  if (clean_groups && !oidn) {
+    error="BLOODSHOT_DENOISE_GROUPS=1 cleans light groups with Open Image Denoise; set BLOODSHOT_DENOISE=oidn too";
+    goto done;
+  }
   if ((ps=plate_acquire(n))) {
     owned=false;
     void *po=plate_grow(ps->output,&ps->out_cap,sizeof(V4)*n);
@@ -149,7 +154,7 @@ const char *pt_render(Scene *s,unsigned w,unsigned h,const float *backdrop,float
   // so a caught shadow is still to come: its own filter then runs at least three passes.
   bool early=oidn!=OidnOff;
   unsigned passes=filter_here ? (unsigned)c[BS_CAM_DENOISE_PASSES] : 0u;
-  if (early && ((error=pt_photons(&e)) || (error=pt_oidn(&e,&oidn)))) goto done;
+  if (early && ((error=pt_photons(&e)) || (error=pt_oidn(&e,&oidn,clean_groups && e.has_groups ? aov.mask/PtAovGroup0&0xffu : 0u)))) goto done;
   if (filter_here && need_denoise && !oidn) pt_filter(&e,tmp);
   if (e.caught && (error=pt_catch_film(&e,oidn && passes<3 ? 3 : passes))) goto done;
   if (!early && (error=pt_photons(&e))) goto done;

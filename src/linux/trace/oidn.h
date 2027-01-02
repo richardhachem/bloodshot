@@ -9,6 +9,8 @@ typedef enum { OidnOff, OidnAuto, OidnAsked } OidnMode;
 const char *pt_oidn_begin(OidnMode *mode);
 // Cleans the plate in place, joining its glossy light to it. When that fails the plate stays as it
 // was: OidnAsked returns the error, OidnAuto says so and turns to OidnOff.
-// `mist`: a lit medium is in the scene, whose scattered paths leave noisy guides.
-const char *pt_oidn(Exposure *e,OidnMode *mode);
+// `groups`: a bit for each light group to clean as well, by itself, with the same guides.
+const char *pt_oidn(Exposure *e,OidnMode *mode,unsigned groups);
+// BLOODSHOT_DENOISE_GROUPS=1: the light group plates are to come out clean.
+bool pt_oidn_groups(void);
 #pragma GCC visibility pop

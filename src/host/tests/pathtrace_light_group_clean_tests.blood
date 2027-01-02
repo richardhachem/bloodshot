@@ -1,0 +1,103 @@
+/// `BLOODSHOT_DENOISE_GROUPS=1` on Linux and Windows: every lit light group comes out closer to the
+/// truth, black groups stay black, and together they are as good as the cleaned picture, which
+/// doesn't change.
+/// Asking for it without Open Image Denoise is an error. Passed over where the library isn't installed.
+namespace bloodshot
+
+priv const LG_CLEAN_SIZE: u32 = 128u32
+
+priv fn light_group_clean_child(name: str, env: [(str, str)]) -> std.sys.Output
+    needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let set: Vec<(str, str)> = [
+        ("BLOODSHOT_LG_CLEAN_OUT", "target/lg_clean/$name.bin"), ("BLOODSHOT_GPU_INFO", "1")
+        ("BLOODSHOT_AOV", "light_groups"), ("BLOODSHOT_AOV_DIR", "target/lg_clean/$name")
+    ]
+    for (k, v) in env { set.push((k.clone(), v.clone())) }
+    reexec_self_with_env(
+        ["BLOODSHOT_DENOISE", "BLOODSHOT_DENOISE_AUX", "BLOODSHOT_DENOISE_GROUPS", "BLOODSHOT_DENOISE_QUALITY"
+            "BLOODSHOT_OIDN_DEVICE", "BLOODSHOT_SPP", "BLOODSHOT_BOUNCES"],
+        set.view_of(),
+    )?
+}
+
+priv fn light_group_clean_plate(name: str, group: u64) -> Vec<f32> needs { Host, std.sys.Fs, std.sys.Env } fails { Error } {
+    decode_exr_rgba("target/lg_clean/$name/f77_group$group.exr")?.rgba
+}
+
+/// Root mean square difference of the light in two plates, highlights held to 1.
+priv fn light_group_clean_gap(a: Vec<f32>, b: Vec<f32>) -> f64 {
+    let sum = 0.0f64
+    for i in 0..a.len() {
+        if i % 4 == 3 { continue }
+        let d = std.f32.min(a[i], 1.0) - std.f32.min(b[i], 1.0)
+        sum += (d * d).to_f64()
+    }
+    std.f64.sqrt(sum / (a.len() / 4 * 3).to_f64())
+}
+
+test "bloodshot.gpu: Open Image Denoise cleans light groups on Linux and Windows when asked" {
+    if std.os.target_os() == 1u8 { return }
+    provide { Host, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio, std.os.Libc } {
+        let path = std.sys.Env.var("BLOODSHOT_LG_CLEAN_OUT") ?? ""
+        if path.len() > 0 {
+            let (g, s) = light_group_surface_scene(true, false, 77u64)
+            let plate = try { trace_size(g, s, LG_CLEAN_SIZE, LG_CLEAN_SIZE)? } catch {
+                Error { kind, detail } => {
+                    std.sys.Stdio.eprintln(detail)
+                    fail err(kind, detail)
+                }
+            }
+            light_group_write_f32s(path, plate.view_of())?
+            return
+        }
+        let _ = light_group_rm_dir("target/lg_clean")
+        std.sys.Fs.make_dir_all("target/lg_clean")?
+        defer { let _ = light_group_rm_dir("target/lg_clean") }
+
+        let alone = light_group_clean_child("alone", [("BLOODSHOT_DENOISE_GROUPS", "1")])?
+        assert !(alone.status is std.sys.Exit.Code { code: 0u8 })
+        assert alone.stderr.contains("set BLOODSHOT_DENOISE=oidn too")
+
+        let first = light_group_clean_child("raw", [("BLOODSHOT_SPP", "8"), ("BLOODSHOT_DENOISE", "oidn")])?
+        if !(first.status is std.sys.Exit.Code { code: 0u8 }) {
+            std.sys.Stdio.eprintln("light groups: passed over, ${first.stderr}")
+            assert first.stderr.contains("BLOODSHOT_DENOISE=oidn: ")
+            return
+        }
+        assert !first.stderr.contains("light groups in")
+        for (name, tracer) in [("clean", "auto"), ("cpu", "cpu")] {
+            let out = light_group_clean_child(name, [
+                ("BLOODSHOT_SPP", "8"), ("BLOODSHOT_DENOISE", "oidn"), ("BLOODSHOT_DENOISE_GROUPS", "1")
+                ("BLOODSHOT_TRACE", tracer.clone())
+            ])?
+            assert out.status is std.sys.Exit.Code { code: 0u8 }
+            assert out.stderr.contains("cleaned 4 light groups")
+        }
+        let truth = light_group_clean_child("truth", [("BLOODSHOT_SPP", "1024")])?
+        assert truth.status is std.sys.Exit.Code { code: 0u8 }
+
+        // The same picture, with and without its groups cleaned.
+        let before = std.sys.Fs.read("target/lg_clean/raw.bin")?
+        let after = std.sys.Fs.read("target/lg_clean/clean.bin")?
+        assert std.bytes.eq(before.view_of(), after.view_of())
+        let sum: Vec<f32> = []
+        for _ in 0..(after.len() / 4) { sum.push(0.0) }
+        for k in 0u64..8u64 {
+            let raw = light_group_clean_plate("raw", k)?
+            let clean = light_group_clean_plate("clean", k)?
+            let cpu = light_group_clean_plate("cpu", k)?
+            let want = light_group_clean_plate("truth", k)?
+            for i in 0..clean.len() { sum[i] += clean[i] }
+            let had = light_group_clean_gap(raw, want)
+            let has = light_group_clean_gap(clean, want)
+            let apart = light_group_clean_gap(clean, cpu)
+            std.sys.Stdio.eprintln("light group $k: raw=$had clean=$has CPU tracer=$apart")
+            if k < 4u64 { assert has < 0.7 * had && apart < 0.01 } else { assert had == 0.0 && has == 0.0 }
+        }
+        let want = light_group_read_f32s("target/lg_clean/truth.bin")?
+        let whole = light_group_clean_gap(light_group_read_f32s("target/lg_clean/clean.bin")?, want)
+        let parts = light_group_clean_gap(sum, want)
+        std.sys.Stdio.eprintln("light groups together: $parts, the picture: $whole")
+        assert parts < 1.2 * whole
+    }
+}
